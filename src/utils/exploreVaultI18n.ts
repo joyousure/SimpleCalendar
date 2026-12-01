@@ -92,7 +92,7 @@ export interface ExploreVaultI18n {
 }
 
 const ZH_CN: ExploreVaultI18n = {
-  headerTitle: '探索 · 英语全库精研',
+  headerTitle: '雅思 · 英语全库精研',
   headerSubtitle: '雅思 · 四六级考研 · 托福GRE · IT极客 · 金融实务 · 新概念1–4精讲',
   tabVault: '全库背词',
   tabNce: '新概念NCE',
@@ -203,7 +203,7 @@ const ZH_CN: ExploreVaultI18n = {
 };
 
 const ZH_TW: ExploreVaultI18n = {
-  headerTitle: '探索 · 英語全庫精研',
+  headerTitle: '雅思 · 英語全庫精研',
   headerSubtitle: '雅思 · 四六級考研 · 托福GRE · IT極客 · 金融實務 · 新概念1–4精講',
   tabVault: '全庫背詞',
   tabNce: '新概念NCE',
@@ -314,7 +314,7 @@ const ZH_TW: ExploreVaultI18n = {
 };
 
 const EN: ExploreVaultI18n = {
-  headerTitle: 'Explore · English Vault & IELTS',
+  headerTitle: 'IELTS · English Vault',
   headerSubtitle: 'IELTS · CET/Kaoyan · TOEFL/GRE · IT Systems · Finance · New Concept 1–4',
   tabVault: 'Vocab Vault',
   tabNce: 'NCE 1–4',
@@ -426,7 +426,7 @@ const EN: ExploreVaultI18n = {
 
 const JA: ExploreVaultI18n = {
   ...EN,
-  headerTitle: '探索 · 英語全領域ボキャブラリー庫',
+  headerTitle: 'IELTS · 英語全領域ボキャブラリー庫',
   headerSubtitle: 'IELTS · CET/大学院 · TOEFL/GRE · IT工学 · 金融経済 · New Concept 1–4',
   tabVault: '語彙庫',
   tabNce: 'NCE精読',

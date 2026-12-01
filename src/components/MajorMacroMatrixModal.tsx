@@ -2,21 +2,29 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { RefreshCw, X } from 'lucide-react';
 import { Language } from '../types/calendar';
 import {
+  DEFAULT_MACRO_INDICATORS,
+  MacroIndicator,
   MajorMacroGroup,
   MajorMacroMatrixDataset,
   MajorMacroRow,
+  buildMatrixAnalysisBundle,
   evaluateMajorMacroRow,
   fetchLiveMajorMacroMatrix,
   loadCachedMajorMacroMatrix,
 } from '../utils/financeService';
 import { isChineseLocale, isRtlLanguage } from '../utils/i18n';
 import { BACK_PRIORITY, useSystemBackLayer } from '../utils/systemBack';
-import { MajorMacroDetailModal } from './MajorMacroDetailModal';
+import { MacroAnalysisModal } from './MacroAnalysisModal';
+import { HouseholdLoansModal } from './HouseholdLoansModal';
+import { MacroComparisonModal, MacroComparisonMode } from './MacroComparisonModal';
 
 interface MajorMacroMatrixModalProps {
   open: boolean;
   language: Language;
   onClose: () => void;
+  liveIndicators?: MacroIndicator[];
+  onRefreshMacro?: () => void;
+  embedded?: boolean;
 }
 
 const LIGHT_HEATMAP_BINS = [
@@ -106,6 +114,9 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
   open,
   language,
   onClose,
+  liveIndicators,
+  onRefreshMacro,
+  embedded = false,
 }) => {
   const isRtl = isRtlLanguage(language);
   const isZh = isChineseLocale(language);
@@ -118,6 +129,9 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
   const [isSyncing, setIsSyncing] = useState(false);
   const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
   const [detailRowId, setDetailRowId] = useState<string | null>(null);
+  const [matrixHouseholdOpen, setMatrixHouseholdOpen] = useState(false);
+  const [matrixSubLoanIndicator, setMatrixSubLoanIndicator] = useState<MacroIndicator | null>(null);
+  const [matrixComparisonMode, setMatrixComparisonMode] = useState<MacroComparisonMode | null>(null);
   const lastTapRef = useRef<{ rowId: string; ts: number }>({ rowId: '', ts: 0 });
 
   const syncMatrix = useCallback(async (forceRefresh: boolean = false) => {
@@ -133,6 +147,9 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
   useEffect(() => {
     if (!open) {
       setDetailRowId(null);
+      setMatrixHouseholdOpen(false);
+      setMatrixSubLoanIndicator(null);
+      setMatrixComparisonMode(null);
       return;
     }
     setDataset(loadCachedMajorMacroMatrix());
@@ -148,7 +165,12 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
   }, []);
 
   useSystemBackLayer(
-    open && !detailRowId,
+    !embedded &&
+      open &&
+      !detailRowId &&
+      !matrixHouseholdOpen &&
+      !matrixSubLoanIndicator &&
+      !matrixComparisonMode,
     onClose,
     BACK_PRIORITY.NESTED_MODAL,
     'major-macro-matrix-modal'
@@ -173,19 +195,15 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
     return null;
   }, [selectedRowId, dataset.groups, language]);
 
-  const detailContext = useMemo<{
-    group: MajorMacroGroup;
-    row: MajorMacroRow;
-  } | null>(() => {
+  const analysisBundle = useMemo(() => {
     if (!detailRowId) return null;
-    for (const grp of dataset.groups) {
-      const hit = grp.rows.find((r) => r.id === detailRowId);
-      if (hit) {
-        return { group: grp, row: hit };
-      }
-    }
-    return null;
-  }, [detailRowId, dataset.groups]);
+    return buildMatrixAnalysisBundle(
+      detailRowId,
+      dataset,
+      liveIndicators && liveIndicators.length > 0 ? liveIndicators : DEFAULT_MACRO_INDICATORS,
+      language
+    );
+  }, [detailRowId, dataset, liveIndicators, language]);
 
   if (!open) return null;
 
@@ -213,27 +231,25 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
     setSelectedRowId((prev) => (prev === rowId ? null : rowId));
   };
 
-  return (
+  const matrixBody = (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-1 sm:p-3 pt-[max(0.35rem,env(safe-area-inset-top))] pb-[max(0.35rem,env(safe-area-inset-bottom))] bg-black/55 backdrop-blur-md select-none animate-modal-backdrop"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      dir={isRtl ? 'rtl' : 'ltr'}
+      role={embedded ? undefined : 'dialog'}
+      aria-modal={embedded ? undefined : true}
+      aria-label={titleText}
+      className={
+        embedded
+          ? 'econ-modal-cq w-full h-full min-h-0 flex flex-col justify-between overflow-hidden gap-1 sm:gap-1.5 [@media(max-height:560px)]:gap-1'
+          : 'econ-modal-cq w-full max-w-6xl max-h-[calc(100dvh-0.7rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col justify-between overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/85 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2 sm:p-3.5 [@media(max-height:560px)]:p-2 gap-1 sm:gap-1.5 [@media(max-height:560px)]:gap-1 animate-modal-sheet'
+      }
     >
-      <div
-        dir={isRtl ? 'rtl' : 'ltr'}
-        role="dialog"
-        aria-modal="true"
-        aria-label={titleText}
-        className="econ-modal-cq w-full max-w-6xl max-h-[calc(100dvh-0.7rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col justify-between overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/85 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2 sm:p-3.5 [@media(max-height:560px)]:p-2 gap-1 sm:gap-1.5 [@media(max-height:560px)]:gap-1 animate-modal-sheet"
-      >
-        {/* Top Compact Header Band */}
-        <div className="shrink-0 flex items-start justify-between gap-2">
-          <div className="min-w-0 space-y-0.5">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-              <h2 className="text-sm sm:text-base [@media(max-height:560px)]:text-xs font-extrabold tracking-tight text-neutral-900 dark:text-neutral-50 leading-none">
-                {titleText}
-              </h2>
+      {/* Top Compact Header Band */}
+      <div className="shrink-0 flex items-start justify-between gap-2">
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <h2 className="econ-modal-title font-extrabold tracking-tight text-neutral-900 dark:text-neutral-50 leading-none">
+              {titleText}
+            </h2>
               <span className="text-[10px] sm:text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
                 {isZh ? '近一年月度景气矩阵 (13个月)' : 'Trailing 1-Year Heatmap'}
               </span>
@@ -300,10 +316,10 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
 
               {/* Row 2: Trailing 1-Year Month Headers */}
               <tr>
-                <th className="sticky start-0 z-30 bg-neutral-100/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black px-1 py-0.5 [@media(max-height:560px)]:py-[1px] text-start text-[9.5px] font-medium text-neutral-500 dark:text-neutral-400 w-[52px] min-w-[52px] max-w-[52px] sm:w-[74px] sm:min-w-[74px] sm:max-w-[74px]">
+                <th className="econ-matrix-sticky-1 sticky start-0 z-30 bg-neutral-100/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black px-1 py-0.5 [@media(max-height:560px)]:py-[1px] text-start text-[9.5px] font-medium text-neutral-500 dark:text-neutral-400">
                   {isZh ? '口径' : 'Type'}
                 </th>
-                <th className="sticky start-[52px] sm:start-[74px] z-30 bg-neutral-100/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black px-1.5 py-0.5 [@media(max-height:560px)]:py-[1px] text-start text-[9.5px] font-medium text-neutral-500 dark:text-neutral-400 min-w-[84px] sm:min-w-[106px]">
+                <th className="econ-matrix-sticky-2 sticky z-30 bg-neutral-100/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black px-1.5 py-0.5 [@media(max-height:560px)]:py-[1px] text-start text-[9.5px] font-medium text-neutral-500 dark:text-neutral-400">
                   {isZh ? '指标名称' : 'Metric'}
                 </th>
                 {dataset.columns.map((col, colIdx) => {
@@ -354,7 +370,7 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
                       {isFirstInGroup && (
                         <td
                           rowSpan={group.rows.length}
-                          className={`sticky start-0 z-10 bg-white dark:bg-neutral-900 [.amoled-mode_&]:bg-black px-1 py-0.5 align-middle w-[52px] min-w-[52px] max-w-[52px] sm:w-[74px] sm:min-w-[74px] sm:max-w-[74px] border-s-[3px] ${
+                          className={`econ-matrix-sticky-1 sticky start-0 z-10 bg-white dark:bg-neutral-900 [.amoled-mode_&]:bg-black px-1 py-0.5 align-middle border-s-[3px] ${
                             grpIdx > 0
                               ? 'border-t border-t-neutral-200/85 dark:border-t-neutral-800'
                               : ''
@@ -377,7 +393,7 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
 
                       {/* Sticky Indicator Name */}
                       <td
-                        className={`sticky start-[52px] sm:start-[74px] z-10 bg-white dark:bg-neutral-900 [.amoled-mode_&]:bg-black px-1.5 py-[2px] sm:py-[3px] [@media(max-height:560px)]:py-[1px] text-neutral-900 dark:text-neutral-100 font-semibold whitespace-nowrap ${
+                        className={`econ-matrix-sticky-2 sticky z-10 bg-white dark:bg-neutral-900 [.amoled-mode_&]:bg-black px-1.5 py-[2px] sm:py-[3px] [@media(max-height:560px)]:py-[1px] text-neutral-900 dark:text-neutral-100 font-semibold whitespace-nowrap ${
                           isFirstInGroup && grpIdx > 0
                             ? 'border-t border-neutral-200/85 dark:border-neutral-800'
                             : ''
@@ -524,19 +540,102 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
           </div>
         </div>
       </div>
+  );
 
-      {/* Double-Click Deep-Dive Analysis Modal */}
-      <MajorMacroDetailModal
-        open={Boolean(detailContext)}
-        row={detailContext?.row || null}
-        group={detailContext?.group || null}
-        dataset={dataset}
+  const drillDownModals = (
+    <>
+      {/* Double-Click Unified Deep-Dive Analysis Modal */}
+      {analysisBundle && (
+        <MacroAnalysisModal
+          indicator={analysisBundle.indicator}
+          language={language}
+          zIndexClass="z-[55]"
+          backPriority={BACK_PRIORITY.INNER_OVERLAY}
+          suspendBackLayer={
+            matrixHouseholdOpen ||
+            Boolean(matrixSubLoanIndicator) ||
+            Boolean(matrixComparisonMode)
+          }
+          unpublishedNotice={analysisBundle.unpublishedNotice}
+          siblingPeers={analysisBundle.siblingPeers}
+          onSelectSibling={(rowId) => {
+            setMatrixHouseholdOpen(false);
+            setMatrixSubLoanIndicator(null);
+            setMatrixComparisonMode(null);
+            setSelectedRowId(rowId);
+            setDetailRowId(rowId);
+          }}
+          onOpenHouseholdLoans={
+            analysisBundle.indicator.id === 'tsf'
+              ? () => setMatrixHouseholdOpen(true)
+              : undefined
+          }
+          onOpenComparison={(mode) => setMatrixComparisonMode(mode)}
+          onRefreshMacro={() => {
+            void syncMatrix(true);
+            onRefreshMacro?.();
+          }}
+          onClose={() => {
+            setMatrixHouseholdOpen(false);
+            setMatrixSubLoanIndicator(null);
+            setMatrixComparisonMode(null);
+            setDetailRowId(null);
+          }}
+        />
+      )}
+
+      {/* Multi-Level Drill-Down: TSF -> 住户贷款 */}
+      <HouseholdLoansModal
+        open={matrixHouseholdOpen}
         language={language}
-        onCloseAll={() => {
-          setDetailRowId(null);
-          onClose();
-        }}
+        zIndexClass="z-[60]"
+        backPriority={BACK_PRIORITY.INNER_OVERLAY + 2}
+        suspendBackLayer={Boolean(matrixSubLoanIndicator)}
+        onClose={() => setMatrixHouseholdOpen(false)}
+        onSelectSubIndicator={(subIndicator) => setMatrixSubLoanIndicator(subIndicator)}
       />
+
+      {/* Nested Sub-Loan Detail Modal (supports further drill-down to 当月变动) */}
+      {matrixSubLoanIndicator && (
+        <MacroAnalysisModal
+          indicator={matrixSubLoanIndicator}
+          language={language}
+          isNested={true}
+          zIndexClass="z-[65]"
+          backPriority={BACK_PRIORITY.INNER_OVERLAY + 5}
+          onClose={() => setMatrixSubLoanIndicator(null)}
+        />
+      )}
+
+      {/* Comparison Modal Triggered from Matrix Analysis (Official/Private PMI, PPI/CPI, TSF Sectors, CN/US 10Y) */}
+      <MacroComparisonModal
+        mode={matrixComparisonMode}
+        language={language}
+        zIndexClass="z-[70]"
+        backPriority={BACK_PRIORITY.INNER_OVERLAY + 10}
+        onClose={() => setMatrixComparisonMode(null)}
+      />
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <>
+        {matrixBody}
+        {drillDownModals}
+      </>
+    );
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-1 sm:p-3 pt-[max(0.35rem,env(safe-area-inset-top))] pb-[max(0.35rem,env(safe-area-inset-bottom))] bg-black/55 backdrop-blur-md select-none animate-modal-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      {matrixBody}
+      {drillDownModals}
     </div>
   );
 };

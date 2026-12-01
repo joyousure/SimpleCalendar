@@ -6,6 +6,7 @@ import {
   HouseholdLoanSubIndicator,
   MacroChartSeries,
   MacroTimeframeKey,
+  MatrixSiblingPeer,
   fetchMacroChartSeries,
   formatMacroChangeMoM,
   getMarketTrendTheme,
@@ -24,7 +25,14 @@ interface MacroAnalysisModalProps {
   onClose: () => void;
   onRefreshMacro?: () => void;
   onOpenComparison?: (mode: MacroComparisonMode) => void;
+  onOpenHouseholdLoans?: () => void;
+  unpublishedNotice?: string;
+  siblingPeers?: MatrixSiblingPeer[];
+  onSelectSibling?: (rowId: string) => void;
   isNested?: boolean;
+  zIndexClass?: string;
+  suspendBackLayer?: boolean;
+  backPriority?: number;
 }
 
 const MACRO_TIMEFRAMES: MacroTimeframeKey[] = ['6M', '1Y', '2Y', '5Y', 'MAX'];
@@ -223,7 +231,14 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
   onClose,
   onRefreshMacro,
   onOpenComparison,
+  onOpenHouseholdLoans,
+  unpublishedNotice,
+  siblingPeers,
+  onSelectSibling,
   isNested = false,
+  zIndexClass,
+  suspendBackLayer = false,
+  backPriority,
 }) => {
   const ui = getExtraLabels(language);
   const isZh = isChineseLocale(language);
@@ -269,9 +284,9 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
   }, [indicator, timeframe]);
 
   useSystemBackLayer(
-    Boolean(indicator),
+    Boolean(indicator) && !suspendBackLayer,
     onClose,
-    isNested ? BACK_PRIORITY.INNER_OVERLAY : BACK_PRIORITY.NESTED_MODAL,
+    backPriority ?? (isNested ? BACK_PRIORITY.INNER_OVERLAY : BACK_PRIORITY.NESTED_MODAL),
     'macro-analysis-modal'
   );
 
@@ -346,7 +361,8 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
     : undefined;
   const isUp = periodDelta >= 0;
   // For unemployment, an increase is negative macro signal; invert semantic direction before applying regional color convention
-  const isFavorableTrend = indicator.id === 'unemployment' ? !isUp : isUp;
+  const isFavorableTrend =
+    indicator.id === 'unemployment' || indicator.id === 'urban_unemp' ? !isUp : isUp;
   const trendTheme = getMarketTrendTheme(language, isFavorableTrend);
   const strokeColor = hhAccentHex || trendTheme.strokeHex;
   const trendTextClass = trendTheme.textClass;
@@ -418,7 +434,7 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
 
   return (
     <div
-      className={`fixed inset-0 ${isNested ? 'z-[60]' : 'z-50'} flex items-center justify-center p-2 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:p-4 bg-black/55 backdrop-blur-md select-none animate-modal-backdrop`}
+      className={`fixed inset-0 ${zIndexClass || (isNested ? 'z-[60]' : 'z-50')} flex items-center justify-center p-2 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:p-4 bg-black/55 backdrop-blur-md select-none animate-modal-backdrop`}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -428,12 +444,12 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={indicator.officialName}
-        className="econ-modal-cq w-full max-w-xl sm:max-w-2xl [@media(max-height:560px)]:max-w-4xl max-h-[calc(100dvh-0.8rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/90 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2.5 sm:p-3.5 [@media(max-height:560px)]:p-2 gap-1.5 sm:gap-2 [@media(max-height:560px)]:gap-1.5 animate-modal-sheet"
+        className="econ-modal-cq w-full max-w-xl sm:max-w-2xl lg:max-w-3xl [@media(max-height:560px)]:max-w-5xl max-h-[calc(100dvh-0.8rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/90 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2.5 sm:p-3.5 [@media(max-height:560px)]:p-2 gap-1.5 sm:gap-2 [@media(max-height:560px)]:gap-1.5 animate-modal-sheet"
       >
         {/* Top Title Header */}
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <h2 className="text-base sm:text-lg [@media(max-height:560px)]:text-sm font-bold tracking-tight text-neutral-900 dark:text-neutral-50 leading-tight truncate">
+            <h2 className="econ-modal-title [@media(max-height:560px)]:text-sm font-bold tracking-tight text-neutral-900 dark:text-neutral-50 leading-tight truncate">
               {indicator.officialName}
             </h2>
             <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10.5px] sm:text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
@@ -466,14 +482,14 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
           </div>
         </div>
 
-        {/* Main Compact Card Container (Single-Column Portrait / Split 2-Column Landscape) */}
-        <div className="flex-1 min-h-0 rounded-2xl bg-neutral-100/85 dark:bg-neutral-800/75 [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/75 dark:border-neutral-700/70 [.amoled-mode_&]:border-white/12 p-2 sm:p-3 [@media(max-height:560px)]:p-2 flex flex-col justify-between gap-1.5 sm:gap-2 [@media(max-height:560px)]:grid [@media(max-height:560px)]:grid-cols-12 [@media(max-height:560px)]:gap-2.5 [@media(max-height:560px)]:items-stretch overflow-hidden">
+        {/* Main Compact Card Container (Single-Column Portrait / Container-Query Split Panel) */}
+        <div className="econ-split-panel flex-1 min-h-0 rounded-2xl bg-neutral-100/85 dark:bg-neutral-800/75 [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/75 dark:border-neutral-700/70 [.amoled-mode_&]:border-white/12 p-2 sm:p-3 [@media(max-height:560px)]:p-2 flex flex-col justify-between gap-1.5 sm:gap-2 [@media(max-height:560px)]:grid [@media(max-height:560px)]:grid-cols-12 [@media(max-height:560px)]:gap-2.5 [@media(max-height:560px)]:items-stretch overflow-hidden">
           {/* Left Pane: Hero Readout + Timeframe Switcher + Chart */}
-          <div className="min-w-0 flex-1 min-h-0 flex flex-col justify-between gap-1.5 [@media(max-height:560px)]:col-span-7">
+          <div className="econ-split-main min-w-0 flex-1 min-h-0 flex flex-col justify-between gap-1.5 [@media(max-height:560px)]:col-span-7">
             {/* Hero Value + Period Delta + Release Date */}
             <div className="space-y-1">
               <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                <span className="text-2xl sm:text-3xl [@media(max-height:560px)]:text-xl font-extrabold tracking-tight text-neutral-950 dark:text-white font-mono tabular-nums leading-none">
+                <span className="econ-hero-val [@media(max-height:560px)]:text-xl font-extrabold tracking-tight text-neutral-950 dark:text-white font-mono tabular-nums leading-none">
                   {formatMetricValue(displayNumeric)}
                 </span>
 
@@ -519,6 +535,12 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
                 </button>
               </div>
 
+              {unpublishedNotice && (
+                <div className="text-[10px] sm:text-[10.5px] font-medium text-amber-700 dark:text-amber-300/90 tabular-nums leading-snug">
+                  {unpublishedNotice}
+                </div>
+              )}
+
               {showDisclaimer && (
                 <p className="text-[10px] text-neutral-500 dark:text-neutral-400 bg-white/80 dark:bg-neutral-900/80 [.amoled-mode_&]:bg-neutral-900 rounded-xl px-2.5 py-1 border border-neutral-200/70 dark:border-neutral-800">
                   {ui.gfDisclaimerText}
@@ -551,7 +573,7 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
             </div>
 
             {/* Interactive SVG Area Chart */}
-            <div className="econ-chart-cq relative w-full flex-1 min-h-[96px] sm:min-h-[124px] [@media(max-height:560px)]:min-h-[96px] flex items-center">
+            <div className="econ-chart-cq relative w-full flex-1 min-h-[96px] sm:min-h-[124px] [@media(max-height:560px)]:min-h-[92px] flex items-center justify-center overflow-hidden">
               {isLoading && points.length === 0 ? (
                 <div className="w-full h-24 sm:h-32 [@media(max-height:560px)]:h-24 flex flex-col items-center justify-center gap-1.5 text-xs text-neutral-400">
                   <RefreshCw className="w-4 h-4 animate-spin text-blue-500" />
@@ -561,7 +583,8 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
                 <svg
                   ref={svgRef}
                   viewBox={`0 0 ${VB_W} ${VB_H}`}
-                  className="econ-svg-responsive econ-svg-area overflow-visible touch-none cursor-crosshair"
+                  preserveAspectRatio="xMidYMid meet"
+                  className="econ-svg-responsive econ-svg-area touch-none cursor-crosshair"
                   onMouseMove={(e) => handlePointerMove(e.clientX)}
                   onMouseLeave={() => setHoverIdx(null)}
                   onTouchMove={(e) => {
@@ -761,7 +784,7 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
           </div>
 
           {/* Right Pane: Key Stats Grid + Macro Interpretation + Drill-Down Comparison */}
-          <div className="min-w-0 shrink-0 flex flex-col justify-between gap-1.5 [@media(max-height:560px)]:col-span-5 [@media(max-height:560px)]:border-s [@media(max-height:560px)]:border-neutral-200/80 dark:[@media(max-height:560px)]:border-neutral-700/70 [.amoled-mode_&]:[@media(max-height:560px)]:border-white/12 [@media(max-height:560px)]:ps-2.5">
+          <div className="econ-split-side min-w-0 shrink-0 flex flex-col justify-between gap-1.5 [@media(max-height:560px)]:col-span-5 [@media(max-height:560px)]:border-s [@media(max-height:560px)]:border-neutral-200/80 dark:[@media(max-height:560px)]:border-neutral-700/70 [.amoled-mode_&]:[@media(max-height:560px)]:border-white/12 [@media(max-height:560px)]:ps-2.5">
             {/* Bottom / Right 2-Column Key Stats Grid */}
             <div className="pt-1.5 border-t border-neutral-200/90 dark:border-neutral-700/70 [.amoled-mode_&]:border-white/10 [@media(max-height:560px)]:pt-0 [@media(max-height:560px)]:border-t-0 grid grid-cols-2 gap-x-2.5 sm:gap-x-4 gap-y-0.5 text-[10px] sm:text-xs">
               <div className="space-y-1 min-w-0">
@@ -849,7 +872,7 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
             {indicator.id === 'cpi' && (
               <div
                 className={`pt-1 border-t border-neutral-200/75 dark:border-neutral-700/70 [.amoled-mode_&]:border-white/10 ${
-                  onOpenComparison ? 'grid grid-cols-2 gap-1.5' : 'flex justify-center'
+                  onOpenComparison ? 'econ-action-grid grid grid-cols-2 gap-1.5' : 'flex justify-center'
                 }`}
               >
                 {onOpenComparison && (
@@ -907,7 +930,7 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
             {indicator.id === 'rscg' && (
               <div
                 className={`pt-1 border-t border-neutral-200/75 dark:border-neutral-700/70 [.amoled-mode_&]:border-white/10 ${
-                  onOpenComparison ? 'grid grid-cols-2 gap-1.5' : 'flex justify-center'
+                  onOpenComparison ? 'econ-action-grid grid grid-cols-2 gap-1.5' : 'flex justify-center'
                 }`}
               >
                 {onOpenComparison && (
@@ -943,29 +966,51 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
               </div>
             )}
 
-            {indicator.id === 'tsf' && onOpenComparison && (
-              <div className="pt-1 border-t border-neutral-200/75 dark:border-neutral-700/70 [.amoled-mode_&]:border-white/10 flex justify-center">
-                <button
-                  type="button"
-                  onClick={() => onOpenComparison('tsf_sectors_compare')}
-                  className="w-full min-h-[38px] sm:min-h-[42px] [@media(max-height:560px)]:min-h-[32px] px-3 py-1.5 rounded-xl bg-blue-500/10 hover:bg-blue-500/18 active:scale-[0.99] border border-blue-500/25 text-blue-700 dark:text-blue-300 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-                >
-                  <span>
-                    {language === 'zh-TW'
-                      ? '各部門規模'
-                      : isZh
-                      ? '各部门规模'
-                      : 'Sector Breakdown'}
-                  </span>
-                  <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
-                </button>
+            {indicator.id === 'tsf' && (onOpenComparison || onOpenHouseholdLoans) && (
+              <div
+                className={`pt-1 border-t border-neutral-200/75 dark:border-neutral-700/70 [.amoled-mode_&]:border-white/10 ${
+                  onOpenComparison && onOpenHouseholdLoans ? 'econ-action-grid grid grid-cols-2 gap-1.5' : 'flex justify-center'
+                }`}
+              >
+                {onOpenComparison && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenComparison('tsf_sectors_compare')}
+                    className="w-full min-h-[38px] sm:min-h-[42px] [@media(max-height:560px)]:min-h-[32px] px-2.5 py-1.5 rounded-xl bg-blue-500/10 hover:bg-blue-500/18 active:scale-[0.99] border border-blue-500/25 text-blue-700 dark:text-blue-300 text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition-all cursor-pointer truncate"
+                  >
+                    <span className="truncate">
+                      {language === 'zh-TW'
+                        ? '各部門規模'
+                        : isZh
+                        ? '各部门规模'
+                        : 'Sector Breakdown'}
+                    </span>
+                    <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+                  </button>
+                )}
+                {onOpenHouseholdLoans && (
+                  <button
+                    type="button"
+                    onClick={onOpenHouseholdLoans}
+                    className="w-full min-h-[38px] sm:min-h-[42px] [@media(max-height:560px)]:min-h-[32px] px-2.5 py-1.5 rounded-xl bg-indigo-500/10 hover:bg-indigo-500/18 active:scale-[0.99] border border-indigo-500/25 text-indigo-700 dark:text-indigo-300 text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition-all cursor-pointer truncate"
+                  >
+                    <span className="truncate">
+                      {language === 'zh-TW'
+                        ? '住戶貸款'
+                        : isZh
+                        ? '住户贷款'
+                        : 'Household Loans'}
+                    </span>
+                    <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+                  </button>
+                )}
               </div>
             )}
 
             {(indicator.id === 'cn10y' || indicator.id === 'us10y') && (
               <div
                 className={`pt-1 border-t border-neutral-200/75 dark:border-neutral-700/70 [.amoled-mode_&]:border-white/10 ${
-                  onOpenComparison ? 'grid grid-cols-2 gap-1.5' : 'flex justify-center'
+                  onOpenComparison ? 'econ-action-grid grid grid-cols-2 gap-1.5' : 'flex justify-center'
                 }`}
               >
                 {onOpenComparison && (
@@ -1021,6 +1066,32 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
             )}
           </div>
         </div>
+
+        {/* Same-Category Sibling Hyperlinks Footer for Seamless In-Modal Switching */}
+        {siblingPeers && siblingPeers.length > 0 && onSelectSibling && (
+          <div className="shrink-0 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 pt-0.5 text-[11px] sm:text-xs">
+            <span className="text-neutral-500 dark:text-neutral-400 font-medium shrink-0">
+              {language === 'zh-TW'
+                ? '同分類指標'
+                : isZh
+                ? '同分类指标'
+                : 'Same Category'}
+            </span>
+            <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 min-w-0">
+              {siblingPeers.map((peer) => (
+                <button
+                  key={peer.rowId}
+                  type="button"
+                  onClick={() => onSelectSibling(peer.rowId)}
+                  className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 font-semibold font-mono tabular-nums underline decoration-indigo-400/60 underline-offset-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                >
+                  <span className="font-sans">{peer.name}</span>
+                  <span>{peer.formattedVal}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {isHouseholdSub && (

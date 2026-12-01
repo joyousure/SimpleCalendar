@@ -231,7 +231,7 @@ export const ConsumptionExpenditureModal: React.FC<ConsumptionExpenditureModalPr
   const rowCount = Math.max(1, publishedItems.length);
   const VB_W = 620;
   const PAD_L = isZh ? 128 : 158;
-  const PAD_R = 26;
+  const PAD_R = 48;
   const PAD_T = 12;
   const PAD_B = 30;
   const ROW_STEP = rowCount <= 6 ? 44 : rowCount === 7 ? 38 : 34;
@@ -283,12 +283,12 @@ export const ConsumptionExpenditureModal: React.FC<ConsumptionExpenditureModalPr
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="econ-modal-cq w-full max-w-2xl [@media(max-height:560px)]:max-w-5xl max-h-[calc(100dvh-0.8rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/90 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2.5 sm:p-4 [@media(max-height:560px)]:p-2.5 gap-1.5 sm:gap-2 animate-modal-sheet"
+        className="econ-modal-cq w-full max-w-2xl lg:max-w-4xl [@media(max-height:560px)]:max-w-5xl max-h-[calc(100dvh-0.8rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/90 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2.5 sm:p-4 [@media(max-height:560px)]:p-2.5 gap-1.5 sm:gap-2 animate-modal-sheet"
       >
         {/* Header Title + Divider */}
         <div className="shrink-0 flex items-center justify-between gap-2 pb-1.5 border-b border-neutral-900/75 dark:border-neutral-200/25 [.amoled-mode_&]:border-white/25">
           <div className="min-w-0 flex-1 flex items-baseline gap-2.5 flex-wrap">
-            <h2 className="text-sm sm:text-lg [@media(max-height:560px)]:text-sm font-bold tracking-tight text-neutral-900 dark:text-neutral-50 leading-tight truncate">
+            <h2 className="econ-modal-title [@media(max-height:560px)]:text-sm font-bold tracking-tight text-neutral-900 dark:text-neutral-50 leading-tight truncate">
               {title}
             </h2>
             {activeItem && (
@@ -365,7 +365,7 @@ export const ConsumptionExpenditureModal: React.FC<ConsumptionExpenditureModalPr
 
         {/* Chart Panel */}
         <div className="flex-1 min-h-0 rounded-2xl bg-neutral-50/90 dark:bg-neutral-800/70 [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/80 dark:border-neutral-700/70 [.amoled-mode_&]:border-white/12 p-2 sm:p-3 [@media(max-height:560px)]:p-2 flex flex-col justify-between gap-1 overflow-hidden">
-          <div className="econ-chart-cq flex-1 min-h-0 flex items-center justify-center">
+          <div className="econ-chart-cq flex-1 min-h-0 flex items-center justify-center overflow-hidden">
             {publishedItems.length === 0 ? (
               <p className="text-xs sm:text-sm text-neutral-500 dark:text-neutral-400 text-center px-4">
                 {isTw
@@ -377,7 +377,8 @@ export const ConsumptionExpenditureModal: React.FC<ConsumptionExpenditureModalPr
             ) : (
               <svg
                 viewBox={`0 0 ${VB_W} ${VB_H}`}
-                className="econ-svg-responsive econ-svg-tall overflow-visible touch-none"
+                preserveAspectRatio="xMidYMid meet"
+                className="econ-svg-responsive econ-svg-tall touch-none"
                 onMouseLeave={() => setHoveredId(null)}
               >
                 {/* Vertical Dotted X-Axis Gridlines & X-Axis Labels */}

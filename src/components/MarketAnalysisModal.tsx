@@ -243,12 +243,12 @@ export const MarketAnalysisModal: React.FC<MarketAnalysisModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={officialTitle}
-        className="econ-modal-cq w-full max-w-xl sm:max-w-2xl [@media(max-height:560px)]:max-w-4xl max-h-[calc(100dvh-0.8rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-neutral-950 backdrop-blur-2xl border border-neutral-200/90 dark:border-neutral-800 shadow-2xl p-2.5 sm:p-4 [@media(max-height:560px)]:p-2 gap-1.5 sm:gap-2 [@media(max-height:560px)]:gap-1.5 animate-modal-sheet"
+        className="econ-modal-cq w-full max-w-xl sm:max-w-2xl lg:max-w-3xl [@media(max-height:560px)]:max-w-5xl max-h-[calc(100dvh-0.8rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-neutral-950 backdrop-blur-2xl border border-neutral-200/90 dark:border-neutral-800 shadow-2xl p-2.5 sm:p-4 [@media(max-height:560px)]:p-2 gap-1.5 sm:gap-2 [@media(max-height:560px)]:gap-1.5 animate-modal-sheet"
       >
         {/* Top Title Header */}
         <div className="shrink-0 flex items-center justify-between gap-2.5">
           <div className="min-w-0 flex items-baseline gap-2 flex-wrap">
-            <h2 className="text-base sm:text-lg [@media(max-height:560px)]:text-sm font-bold tracking-tight text-neutral-900 dark:text-neutral-50 leading-tight truncate">
+            <h2 className="econ-modal-title [@media(max-height:560px)]:text-sm font-bold tracking-tight text-neutral-900 dark:text-neutral-50 leading-tight truncate">
               {officialTitle}
             </h2>
             <span className="text-[11px] font-mono tracking-wide text-neutral-500 dark:text-neutral-400">
@@ -280,12 +280,12 @@ export const MarketAnalysisModal: React.FC<MarketAnalysisModalProps> = ({
         </div>
 
         {/* Main Compact Card Container */}
-        <div className="flex-1 min-h-0 rounded-2xl bg-neutral-100/85 dark:bg-neutral-800/75 [.amoled-mode_&]:bg-neutral-900/90 border border-neutral-200/75 dark:border-neutral-700/70 p-2.5 sm:p-3.5 [@media(max-height:560px)]:p-2 flex flex-col justify-between gap-2 [@media(max-height:560px)]:grid [@media(max-height:560px)]:grid-cols-12 [@media(max-height:560px)]:gap-3 overflow-hidden">
-          <div className="min-w-0 flex-1 min-h-0 flex flex-col justify-between gap-1.5 sm:gap-2 [@media(max-height:560px)]:col-span-8">
+        <div className="econ-split-panel flex-1 min-h-0 rounded-2xl bg-neutral-100/85 dark:bg-neutral-800/75 [.amoled-mode_&]:bg-neutral-900/90 border border-neutral-200/75 dark:border-neutral-700/70 p-2.5 sm:p-3.5 [@media(max-height:560px)]:p-2 flex flex-col justify-between gap-2 [@media(max-height:560px)]:grid [@media(max-height:560px)]:grid-cols-12 [@media(max-height:560px)]:gap-3 overflow-hidden">
+          <div className="econ-split-main min-w-0 flex-1 min-h-0 flex flex-col justify-between gap-1.5 sm:gap-2 [@media(max-height:560px)]:col-span-8">
           {/* Price + Change + Timestamp */}
           <div className="space-y-1">
             <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-              <span className="text-2xl sm:text-3xl font-extrabold tracking-tight text-neutral-950 dark:text-white font-mono tabular-nums leading-none">
+              <span className="econ-hero-val font-extrabold tracking-tight text-neutral-950 dark:text-white font-mono tabular-nums leading-none">
                 {formatPrice(displayPrice)}
               </span>
 
@@ -402,7 +402,7 @@ export const MarketAnalysisModal: React.FC<MarketAnalysisModalProps> = ({
           </div>
 
           {/* Interactive SVG Area Chart */}
-          <div className="econ-chart-cq relative w-full flex-1 min-h-[104px] sm:min-h-[132px] [@media(max-height:560px)]:min-h-[96px] flex items-center">
+          <div className="econ-chart-cq relative w-full flex-1 min-h-[100px] sm:min-h-[128px] [@media(max-height:560px)]:min-h-[92px] flex items-center justify-center overflow-hidden">
             {isLoading && points.length === 0 ? (
               <div className="w-full h-28 sm:h-36 [@media(max-height:560px)]:h-24 flex flex-col items-center justify-center gap-1.5 text-xs text-neutral-400">
                 <RefreshCw className="w-4 h-4 animate-spin text-blue-500" />
@@ -412,7 +412,8 @@ export const MarketAnalysisModal: React.FC<MarketAnalysisModalProps> = ({
               <svg
                 ref={svgRef}
                 viewBox={`0 0 ${VB_W} ${VB_H}`}
-                className="econ-svg-responsive econ-svg-area overflow-visible touch-none cursor-crosshair"
+                preserveAspectRatio="xMidYMid meet"
+                className="econ-svg-responsive econ-svg-area touch-none cursor-crosshair"
                 onMouseMove={(e) => handlePointerMove(e.clientX)}
                 onMouseLeave={() => setHoverIdx(null)}
                 onTouchMove={(e) => {
@@ -609,7 +610,7 @@ export const MarketAnalysisModal: React.FC<MarketAnalysisModalProps> = ({
           </div>
 
           {/* Bottom / Side 2-Column Key Stats Grid */}
-          <div className="shrink-0 pt-2 border-t border-neutral-200/90 dark:border-neutral-700/70 [@media(max-height:560px)]:col-span-4 [@media(max-height:560px)]:pt-0 [@media(max-height:560px)]:border-t-0 [@media(max-height:560px)]:border-s [@media(max-height:560px)]:ps-2.5 [@media(max-height:560px)]:flex [@media(max-height:560px)]:flex-col [@media(max-height:560px)]:justify-center grid grid-cols-2 [@media(max-height:560px)]:grid-cols-1 gap-x-3 sm:gap-x-5 gap-y-1 text-[10.5px] sm:text-xs">
+          <div className="econ-split-side shrink-0 pt-2 border-t border-neutral-200/90 dark:border-neutral-700/70 [@media(max-height:560px)]:col-span-4 [@media(max-height:560px)]:pt-0 [@media(max-height:560px)]:border-t-0 [@media(max-height:560px)]:border-s [@media(max-height:560px)]:ps-2.5 [@media(max-height:560px)]:flex [@media(max-height:560px)]:flex-col [@media(max-height:560px)]:justify-center grid grid-cols-2 [@media(max-height:560px)]:grid-cols-1 gap-x-3 sm:gap-x-5 gap-y-1 text-[10.5px] sm:text-xs">
             <div className="space-y-1 min-w-0">
               <div className="flex items-center justify-between gap-1.5">
                 <span className="text-neutral-500 dark:text-neutral-400 truncate">{ui.gfOpen}</span>

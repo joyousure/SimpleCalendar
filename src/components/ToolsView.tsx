@@ -18,6 +18,7 @@ import {
   ForexPairSeries,
   ForexPairTimeframe,
   LiveBenchmarkRates,
+  Big4DepositRatesSnapshot,
   MacroIndicator,
   fetchAllLiveMarketQuotes,
   loadCachedMarketQuotes,
@@ -26,10 +27,11 @@ import {
   fetchForexPairSeries,
   fetchLiveBenchmarkRates,
   loadCachedBenchmarkRates,
+  fetchLiveBig4DepositRates,
+  loadCachedBig4DepositRates,
   fetchLiveMacroIndicators,
   loadCachedMacroIndicators,
   fetchLiveMajorMacroMatrix,
-  formatMacroChangeMoM,
   getQuoteShortName,
   getMarketTrendTheme,
 } from '../utils/financeService';
@@ -44,15 +46,6 @@ import { BACK_PRIORITY, useSystemBackLayer } from '../utils/systemBack';
 const MarketAnalysisModal = lazy(() =>
   import('./MarketAnalysisModal').then((m) => ({ default: m.MarketAnalysisModal }))
 );
-const MacroAnalysisModal = lazy(() =>
-  import('./MacroAnalysisModal').then((m) => ({ default: m.MacroAnalysisModal }))
-);
-const HouseholdLoansModal = lazy(() =>
-  import('./HouseholdLoansModal').then((m) => ({ default: m.HouseholdLoansModal }))
-);
-const MacroComparisonModal = lazy(() =>
-  import('./MacroComparisonModal').then((m) => ({ default: m.MacroComparisonModal }))
-);
 const MajorMacroMatrixModal = lazy(() =>
   import('./MajorMacroMatrixModal').then((m) => ({ default: m.MajorMacroMatrixModal }))
 );
@@ -62,10 +55,8 @@ const OpinionsHubPanel = lazy(() =>
 const LifeGuidePanel = lazy(() =>
   import('./LifeGuidePanel').then((m) => ({ default: m.LifeGuidePanel }))
 );
-import type { MacroComparisonMode } from './MacroComparisonModal';
 import { saveFileToDevice } from '../utils/fileTransfer';
 import {
-  BarChart3,
   Activity,
   Clock,
   Calculator,
@@ -105,6 +96,7 @@ import {
   LoanMethod,
   LoanPortfolioType,
   PrepayStrategy,
+  DepositDayCountRule,
   calculateSingleLoanSchedule,
   mergeLoanSummaries,
   simulatePrepayment,
@@ -298,6 +290,37 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   };
 
   const [benchmarkRates, setBenchmarkRates] = useState<LiveBenchmarkRates>(() => loadCachedBenchmarkRates());
+  const [big4RatesSnapshot, setBig4RatesSnapshot] = useState<Big4DepositRatesSnapshot>(() => loadCachedBig4DepositRates());
+  type SelectedBig4BankKey = 'consensus' | 'ICBC' | 'ABC' | 'CCB' | 'BOC';
+  const [selectedBig4Bank, setSelectedBig4Bank] = useState<SelectedBig4BankKey>(() => {
+    try {
+      const saved = localStorage.getItem('tools_selected_big4_bank_v1');
+      if (saved === 'consensus' || saved === 'ICBC' || saved === 'ABC' || saved === 'CCB' || saved === 'BOC') {
+        return saved;
+      }
+    } catch {}
+    return 'consensus';
+  });
+  const selectedBig4BankRef = useRef<SelectedBig4BankKey>(selectedBig4Bank);
+  selectedBig4BankRef.current = selectedBig4Bank;
+  const [depositCalcRule, setDepositCalcRule] = useState<DepositDayCountRule>(() => {
+    try {
+      const saved = localStorage.getItem('tools_deposit_calc_rule_v1');
+      if (saved === 'legacy_360' || saved === 'pboc_2026_365') return saved;
+    } catch {}
+    return 'pboc_2026_365';
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('tools_selected_big4_bank_v1', selectedBig4Bank);
+    } catch {}
+  }, [selectedBig4Bank]);
+  useEffect(() => {
+    try {
+      localStorage.setItem('tools_deposit_calc_rule_v1', depositCalcRule);
+    } catch {}
+  }, [depositCalcRule]);
+
   const [isRatesRefreshing, setIsRatesRefreshing] = useState(false);
   const hasCustomLoanRateRef = useRef(false);
   const hasCustomHpfRateRef = useRef(false);
@@ -305,8 +328,13 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   const [depositTerm, setDepositTerm] = useState<DepositTermKey>('3y');
   const depositTermRef = useRef<DepositTermKey>('3y');
   depositTermRef.current = depositTerm;
-  const [depositCustomRate, setDepositCustomRate] = useState(() => loadCachedBenchmarkRates().depositRates?.['3y'] ?? 1.75);
-  const [depositCustomRateInput, setDepositCustomRateInput] = useState(() => (loadCachedBenchmarkRates().depositRates?.['3y'] ?? 1.75).toFixed(2));
+  const getInitialDepositRate = () => {
+    const snap = loadCachedBig4DepositRates();
+    const bankHit = snap.banks.find((b) => b.bankCode === selectedBig4BankRef.current);
+    return (bankHit ? bankHit.rates['3y'] : snap.consensusRates['3y']) ?? 1.25;
+  };
+  const [depositCustomRate, setDepositCustomRate] = useState(getInitialDepositRate);
+  const [depositCustomRateInput, setDepositCustomRateInput] = useState(() => getInitialDepositRate().toFixed(2));
   const [loanYears, setLoanYears] = useState(30); // 30年
   const [loanYearsInput, setLoanYearsInput] = useState('30');
   const [loanRatePct, setLoanRatePct] = useState(() => loadCachedBenchmarkRates().lpr5Y);
@@ -318,8 +346,12 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     const shouldForce = manual || forceSync;
     if (shouldForce) setIsRatesRefreshing(true);
     try {
-      const updated = await fetchLiveBenchmarkRates(shouldForce);
+      const [updated, big4Updated] = await Promise.all([
+        fetchLiveBenchmarkRates(shouldForce),
+        fetchLiveBig4DepositRates(shouldForce),
+      ]);
       setBenchmarkRates(updated);
+      setBig4RatesSnapshot(big4Updated);
       if (!hasCustomLoanRateRef.current) {
         const autoRate = loanYears > 5 ? updated.lpr5Y : updated.lpr1Y;
         setLoanRatePct(autoRate);
@@ -330,7 +362,9 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
         setHpfRateInput(updated.providentFundRate.toFixed(2));
       }
       if (!hasCustomDepositRateRef.current) {
-        const autoDepositRate = updated.depositRates?.[depositTermRef.current] ?? 1.75;
+        const bankEntry = big4Updated.banks.find((b) => b.bankCode === selectedBig4BankRef.current);
+        const sourceMap = bankEntry ? bankEntry.rates : (big4Updated.consensusRates || updated.depositRates);
+        const autoDepositRate = sourceMap?.[depositTermRef.current] ?? 1.25;
         setDepositCustomRate(autoDepositRate);
         setDepositCustomRateInput(autoDepositRate.toFixed(2));
       }
@@ -355,34 +389,23 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   }, [loanYears, benchmarkRates.lpr1Y, benchmarkRates.lpr5Y]);
 
   // -------------------------------------------------------------
-  // Tool 2: 📊 经济指标 (CPI, PCE, PPI, PMI, TSF, MLF, 10Y Yield, 青年失业率)
+  // Tool 2: 📊 经济指标 (直达主要宏观经济指标第一屏)
   // -------------------------------------------------------------
   const [macroIndicators, setMacroIndicators] = useState<MacroIndicator[]>(() => loadCachedMacroIndicators());
-  const [isMacroRefreshing, setIsMacroRefreshing] = useState(false);
-  const [activeTrendModal, setActiveTrendModal] = useState<MacroIndicator | null>(null);
-  const [showHouseholdLoansModal, setShowHouseholdLoansModal] = useState(false);
-  const [showMajorMacroModal, setShowMajorMacroModal] = useState(false);
-  const [macroComparisonMode, setMacroComparisonMode] = useState<MacroComparisonMode | null>(null);
 
   const refreshLiveMacro = useCallback(async (manual = false, forceSync = false) => {
-    if (manual) setIsMacroRefreshing(true);
     const shouldForce = manual || forceSync;
-    try {
-      const [updated] = await Promise.all([
-        fetchLiveMacroIndicators(shouldForce),
-        fetchLiveMajorMacroMatrix(shouldForce),
-      ]);
-      if (manual) {
-        fetchAllLiveMarketQuotes(true).then(setLiveQuotes);
-        fetchLiveForexRates(true).then(setForexSnapshot);
-      }
-      setMacroIndicators(updated);
-      setActiveTrendModal((prev) => (prev ? updated.find((u) => u.id === prev.id) || prev : null));
-      if (manual) {
-        showToast(ui.toolToastMacroSynced);
-      }
-    } finally {
-      if (manual) setIsMacroRefreshing(false);
+    const [updated] = await Promise.all([
+      fetchLiveMacroIndicators(shouldForce),
+      fetchLiveMajorMacroMatrix(shouldForce),
+    ]);
+    if (manual) {
+      fetchAllLiveMarketQuotes(true).then(setLiveQuotes);
+      fetchLiveForexRates(true).then(setForexSnapshot);
+    }
+    setMacroIndicators(updated);
+    if (manual) {
+      showToast(ui.toolToastMacroSynced);
     }
   }, [showToast, ui.toolToastMacroSynced]);
 
@@ -410,7 +433,9 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
       setNetInfo(cachedNet);
       setForexSnapshot(loadCachedForexRates());
       const latestRates = loadCachedBenchmarkRates();
+      const latestBig4 = loadCachedBig4DepositRates();
       setBenchmarkRates(latestRates);
+      setBig4RatesSnapshot(latestBig4);
       if (!hasCustomLoanRateRef.current) {
         const autoRate = loanYears > 5 ? latestRates.lpr5Y : latestRates.lpr1Y;
         setLoanRatePct(autoRate);
@@ -421,7 +446,9 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
         setHpfRateInput(latestRates.providentFundRate.toFixed(2));
       }
       if (!hasCustomDepositRateRef.current) {
-        const autoDepRate = latestRates.depositRates?.[depositTermRef.current] ?? 1.75;
+        const bankEntry = latestBig4.banks.find((b) => b.bankCode === selectedBig4BankRef.current);
+        const sourceMap = bankEntry ? bankEntry.rates : (latestBig4.consensusRates || latestRates.depositRates);
+        const autoDepRate = sourceMap?.[depositTermRef.current] ?? 1.25;
         setDepositCustomRate(autoDepRate);
         setDepositCustomRateInput(autoDepRate.toFixed(2));
       }
@@ -653,6 +680,16 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     setDepositCustomRateInput(clamped.toFixed(2));
   };
 
+  const activeBig4Entry = useMemo(
+    () => big4RatesSnapshot.banks.find((b) => b.bankCode === selectedBig4Bank) || null,
+    [big4RatesSnapshot.banks, selectedBig4Bank]
+  );
+
+  const activeDepositRates = useMemo(
+    () => activeBig4Entry?.rates || big4RatesSnapshot.consensusRates || benchmarkRates.depositRates,
+    [activeBig4Entry, big4RatesSnapshot.consensusRates, benchmarkRates.depositRates]
+  );
+
   const depositRateTable: Record<DepositTermKey, { label: string; rate: number; months: number }> = useMemo(() => {
     const lang = settings.language;
     const labels: Record<string, [string, string, string, string, string, string, string, string]> = {
@@ -668,18 +705,18 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
       en: ['Demand', '3M Fixed', '6M Fixed', '1Y Fixed', '2Y Fixed', '3Y Fixed', '5Y Fixed', 'CD 3Y'],
     };
     const l = labels[lang] || labels.en;
-    const dr = benchmarkRates.depositRates;
+    const dr = activeDepositRates;
     return {
-      demand: { label: l[0], rate: dr?.demand ?? 0.15, months: 12 },
-      '3m': { label: l[1], rate: dr?.['3m'] ?? 1.05, months: 3 },
-      '6m': { label: l[2], rate: dr?.['6m'] ?? 1.25, months: 6 },
-      '1y': { label: l[3], rate: dr?.['1y'] ?? 1.35, months: 12 },
-      '2y': { label: l[4], rate: dr?.['2y'] ?? 1.45, months: 24 },
-      '3y': { label: l[5], rate: dr?.['3y'] ?? 1.75, months: 36 },
-      '5y': { label: l[6], rate: dr?.['5y'] ?? 1.80, months: 60 },
-      cd3y: { label: l[7], rate: dr?.cd3y ?? 2.15, months: 36 },
+      demand: { label: l[0], rate: dr?.demand ?? 0.05, months: 12 },
+      '3m': { label: l[1], rate: dr?.['3m'] ?? 0.65, months: 3 },
+      '6m': { label: l[2], rate: dr?.['6m'] ?? 0.85, months: 6 },
+      '1y': { label: l[3], rate: dr?.['1y'] ?? 0.95, months: 12 },
+      '2y': { label: l[4], rate: dr?.['2y'] ?? 1.05, months: 24 },
+      '3y': { label: l[5], rate: dr?.['3y'] ?? 1.25, months: 36 },
+      '5y': { label: l[6], rate: dr?.['5y'] ?? 1.30, months: 60 },
+      cd3y: { label: l[7], rate: activeBig4Entry?.cd3y ?? dr?.cd3y ?? 1.55, months: 36 },
     };
-  }, [settings.language, benchmarkRates.depositRates]);
+  }, [settings.language, activeDepositRates, activeBig4Entry]);
 
   const loanSummary = useMemo(() => {
     if (loanPortfolioType === 'commercial') {
@@ -783,13 +820,26 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     const item = depositRateTable[depositTerm];
     return calculateAdvancedDeposit({
       mode: 'lump',
+      depositProduct: depositTerm === 'demand' ? 'demand' : depositTerm === 'cd3y' ? 'cd' : 'time',
       principalOrMonthly: depositAmount,
       months: item.months,
       annualRatePct: depositCustomRate,
+      demandRatePct: activeDepositRates?.demand ?? 0.05,
       rolloverCycles: depositRolloverCycles,
       startDateStr: depositStartDate || todayStr,
+      dayCountRule: depositCalcRule,
     });
-  }, [depositAmount, depositRateTable, depositTerm, depositCustomRate, depositRolloverCycles, depositStartDate, todayStr]);
+  }, [
+    depositAmount,
+    depositRateTable,
+    depositTerm,
+    depositCustomRate,
+    activeDepositRates,
+    depositRolloverCycles,
+    depositStartDate,
+    todayStr,
+    depositCalcRule,
+  ]);
 
   const depositTermComparisons = useMemo(() => {
     const compareKeys: DepositTermKey[] = ['1y', '2y', '3y', '5y', 'cd3y'];
@@ -797,11 +847,14 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
       const cfg = depositRateTable[key];
       const res = calculateAdvancedDeposit({
         mode: 'lump',
+        depositProduct: key === 'cd3y' ? 'cd' : 'time',
         principalOrMonthly: depositAmount,
         months: cfg.months,
         annualRatePct: cfg.rate,
+        demandRatePct: activeDepositRates?.demand ?? 0.05,
         rolloverCycles: depositRolloverCycles,
         startDateStr: depositStartDate || todayStr,
+        dayCountRule: depositCalcRule,
       });
       return {
         key,
@@ -811,7 +864,15 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
         total: res.total,
       };
     });
-  }, [depositAmount, depositRateTable, depositRolloverCycles, depositStartDate, todayStr]);
+  }, [
+    depositAmount,
+    depositRateTable,
+    activeDepositRates,
+    depositRolloverCycles,
+    depositStartDate,
+    todayStr,
+    depositCalcRule,
+  ]);
 
   const handleAddDepositMaturityToCalendar = () => {
     const newEvent: CalendarEvent = {
@@ -2294,7 +2355,6 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   );
 
   const stocksSyncActive = isStockRefreshing || isGlobalSyncing;
-  const macroSyncActive = isMacroRefreshing || isGlobalSyncing;
 
   const toolCloseBtn = (
     <button
@@ -2308,10 +2368,14 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     </button>
   );
 
+  const isOpinionsDetail = viewMode === 'detail' && activeTab === 'opinions';
+
   return (
     <div
       dir={isRtl ? 'rtl' : 'ltr'}
-      className="flex-1 flex flex-col h-dvh pt-[max(0.5rem,env(safe-area-inset-top))] sm:pt-[max(0.85rem,env(safe-area-inset-top))] overflow-hidden relative select-none px-2 pb-2 sm:px-4 sm:pb-4 max-w-7xl mx-auto w-full gap-2 bg-[#F2F2F7] dark:bg-black"
+      className={`flex-1 flex flex-col h-dvh pt-[max(0.4rem,env(safe-area-inset-top))] sm:pt-[max(0.75rem,env(safe-area-inset-top))] [@media(max-height:560px)]:pt-1 overflow-hidden relative px-2 pb-1.5 sm:px-4 sm:pb-3 [@media(max-height:560px)]:px-2 [@media(max-height:560px)]:pb-1 mx-auto w-full gap-1.5 sm:gap-2 bg-[#F2F2F7] dark:bg-black ${
+        isOpinionsDetail ? 'max-w-[1440px] select-text' : 'max-w-7xl select-none'
+      }`}
     >
       {/* Toast Feedback */}
       {toastMessage && (
@@ -2322,25 +2386,25 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
       )}
 
       {viewMode === 'hub' ? (
-        /* Single-Viewport 11-Tile Frosted Glass Hub */
-        <div className="flex-1 min-h-0 flex flex-col justify-center pb-[72px] sm:pb-[84px] overflow-y-auto">
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 auto-rows-[minmax(108px,1fr)] gap-2.5 sm:gap-4 my-auto py-1">
+        /* Single-Viewport 12-Tile Frosted Glass Hub */
+        <div className="flex-1 min-h-0 flex flex-col justify-center pb-[72px] sm:pb-[84px] [@media(max-height:560px)]:pb-[60px] overflow-y-auto">
+          <div className="grid grid-cols-3 sm:grid-cols-4 [@media(max-height:560px)]:grid-cols-4 auto-rows-[minmax(88px,1fr)] sm:auto-rows-[minmax(108px,1fr)] [@media(max-height:560px)]:auto-rows-[minmax(68px,1fr)] gap-2 sm:gap-3.5 [@media(max-height:560px)]:gap-1.5 my-auto py-0.5">
             {allToolTiles.map((tab) => (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => openToolDetail(tab.id)}
                 style={sharedTransitionStyle(`hero-tool-${tab.id}`)}
-                className="group relative h-full min-h-0 rounded-2xl sm:rounded-3xl bg-white/75 dark:bg-neutral-900/60 [.amoled-mode_&]:bg-neutral-950/90 backdrop-blur-2xl border border-white/85 dark:border-white/10 hover:border-blue-400/55 dark:hover:border-blue-400/45 shadow-[0_6px_20px_rgba(0,0,0,0.03)] hover:shadow-[0_12px_28px_rgba(37,99,235,0.1)] p-3 sm:p-5 flex flex-col items-center justify-center gap-2 sm:gap-3 text-center transition-all duration-200 active:scale-[0.97] cursor-pointer overflow-hidden"
+                className="group relative h-full min-h-0 rounded-2xl sm:rounded-3xl bg-white/75 dark:bg-neutral-900/60 [.amoled-mode_&]:bg-neutral-950/90 backdrop-blur-2xl border border-white/85 dark:border-white/10 hover:border-blue-400/55 dark:hover:border-blue-400/45 shadow-[0_6px_20px_rgba(0,0,0,0.03)] hover:shadow-[0_12px_28px_rgba(37,99,235,0.1)] p-2 sm:p-5 [@media(max-height:560px)]:p-1.5 flex flex-col items-center justify-center gap-1.5 sm:gap-3 [@media(max-height:560px)]:gap-1 text-center transition-all duration-200 active:scale-[0.97] cursor-pointer overflow-hidden"
               >
                 <span
                   aria-hidden="true"
                   className={`pointer-events-none absolute inset-0 bg-gradient-to-br ${tab.aura} opacity-0 group-hover:opacity-100 transition-opacity duration-200`}
                 />
-                <span className="relative text-[28px] sm:text-[36px] leading-none select-none transition-transform duration-200 group-hover:scale-110">
+                <span className="relative text-[24px] sm:text-[36px] [@media(max-height:560px)]:text-[22px] leading-none select-none transition-transform duration-200 group-hover:scale-110">
                   {tab.icon}
                 </span>
-                <span className="relative text-[13px] sm:text-[15px] font-bold text-neutral-900 dark:text-neutral-50 tracking-tight truncate max-w-full">
+                <span className="relative text-[12px] sm:text-[15px] [@media(max-height:560px)]:text-[11px] font-bold text-neutral-900 dark:text-neutral-50 tracking-tight truncate max-w-full">
                   {tab.label}
                 </span>
               </button>
@@ -2349,10 +2413,16 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
         </div>
       ) : (
         /* Detail Mode: Integrated X Close Button inside Tool Card & System Back Support */
-        <div key={activeTab} className="flex-1 min-h-0 flex flex-col animate-tool-expand pb-[80px] sm:pb-[92px]">
+        <div key={activeTab} className="flex-1 min-h-0 flex flex-col animate-tool-expand pb-[74px] sm:pb-[86px] [@media(max-height:560px)]:pb-[62px]">
           <div
             style={sharedTransitionStyle(`hero-tool-${activeTab}`)}
-            className="flex-1 min-h-0 overflow-hidden flex flex-col justify-between rounded-3xl bg-white/85 dark:bg-white/[0.06] backdrop-blur-2xl border border-white/85 dark:border-white/12 p-3 sm:p-5 shadow-xs"
+            className={`flex-1 min-h-0 overflow-hidden flex flex-col justify-between rounded-3xl bg-white/85 dark:bg-white/[0.06] backdrop-blur-2xl border border-white/85 dark:border-white/12 shadow-xs ${
+              isOpinionsDetail
+                ? 'p-2.5 sm:p-4 lg:p-5'
+                : activeTab === 'macro'
+                ? 'p-2 sm:p-3 lg:p-3.5 [@media(max-height:560px)]:p-1.5'
+                : 'p-2.5 sm:p-4 lg:p-5 [@media(max-height:560px)]:p-2'
+            }`}
           >
         {/* ================= TAB 1: 📈 股市能源 (3大独立分类卡片 + 点击展开Google财经交互图表) ================= */}
         {activeTab === 'stocks' && (
@@ -2460,7 +2530,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
             )}
 
             {/* Clean Stacked Quote Cards */}
-            <div className="flex-1 min-h-0 overflow-y-auto space-y-2.5 py-0.5 pb-16 md:pb-1 pe-0.5">
+            <div className="flex-1 min-h-0 overflow-y-auto space-y-2.5 py-0.5 pb-1 pe-0.5">
               {(marketCategoryTab === 'index'
                 ? liveQuotes.filter(
                     (q) =>
@@ -2582,80 +2652,18 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           </div>
         )}
 
-        {/* ================= TAB 2: 📊 经济指标 (12大宏观与热力矩阵指标) ================= */}
+        {/* ================= TAB 2: 📊 经济指标 (直接展示主要宏观经济指标第一屏) ================= */}
         {activeTab === 'macro' && (
-          <div className="h-full flex flex-col justify-between overflow-hidden gap-1 [@media(max-height:560px)]:gap-0.5">
-            <div className="flex items-center justify-between gap-2 border-b border-neutral-200/75 dark:border-neutral-800 [.amoled-mode_&]:border-white/12 pb-1.5 [@media(max-height:560px)]:pb-1 shrink-0">
-              <div className="flex items-center gap-2 min-w-0">
-                <h2 className="text-sm sm:text-[15px] font-black text-neutral-900 dark:text-neutral-100 flex items-center gap-1.5 truncate">
-                  <BarChart3 className="w-4 h-4 text-indigo-500 shrink-0" />
-                  <span className="truncate">{ui.toolTabMacro}</span>
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => refreshLiveMacro(true)}
-                  disabled={macroSyncActive}
-                  title={ui.toolRefreshLive}
-                  aria-label={ui.toolRefreshLive}
-                  className="relative w-7 h-7 rounded-xl bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20 flex items-center justify-center transition-all active:scale-95 cursor-pointer shrink-0"
-                >
-                  {macroSyncActive && (
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute -inset-1 rounded-2xl border border-indigo-400/55 animate-sync-halo"
-                    />
-                  )}
-                  <RefreshCw className={`w-3.5 h-3.5 ${macroSyncActive ? 'animate-spin' : ''}`} />
-                </button>
-              </div>
-              {toolCloseBtn}
-            </div>
-
-            <div className="flex-1 min-h-0 overflow-y-auto py-0.5 pb-14 md:pb-0.5 [@media(max-height:560px)]:pb-12 pr-0.5 flex flex-col justify-center">
-              {/* Balanced 12 Macro Indicator Cards: 2x6 portrait, 4x3 landscape/tablet/desktop */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 [@media(max-height:560px)]:grid-cols-4 gap-1.5 sm:gap-2.5 [@media(max-height:560px)]:gap-1.5 content-center">
-                {macroIndicators.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      void refreshLiveMacro(false, true);
-                      if (item.id === 'household_loans') {
-                        setShowHouseholdLoansModal(true);
-                      } else if (item.id === 'major_macro') {
-                        setShowMajorMacroModal(true);
-                      } else {
-                        setActiveTrendModal(item);
-                      }
-                    }}
-                    className="text-start p-2 sm:p-2.5 [@media(max-height:560px)]:p-1.5 rounded-xl bg-neutral-50/90 dark:bg-neutral-800/70 [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/75 dark:border-neutral-700/65 [.amoled-mode_&]:border-white/12 cursor-pointer hover:border-indigo-400 dark:hover:border-indigo-500/70 hover:bg-white dark:hover:bg-neutral-800 [.amoled-mode_&]:hover:bg-neutral-900 transition-all active:scale-[0.98] shadow-2xs flex flex-col justify-between gap-0.5 sm:gap-1"
-                  >
-                    <div className="flex items-center justify-between gap-1 text-[10.5px] sm:text-[11px] font-bold text-neutral-700 dark:text-neutral-200 leading-tight">
-                      <span className="truncate">{item.title.split(' ')[0]}</span>
-                      <span className={`text-[9px] sm:text-[9.5px] font-semibold shrink-0 ${item.statusColor.split(' ')[0]}`}>
-                        {item.statusTag}
-                      </span>
-                    </div>
-
-                    <div className="text-base sm:text-xl [@media(max-height:560px)]:text-sm font-black font-mono tabular-nums text-neutral-900 dark:text-neutral-50 tracking-tight leading-tight">
-                      {item.latestVal}
-                    </div>
-
-                    <div className="space-y-0.5">
-                      <div className="flex items-center justify-between gap-1 text-[9.5px] sm:text-[10px] text-neutral-500 dark:text-neutral-400 tabular-nums leading-tight">
-                        <span className="truncate">{formatMacroChangeMoM(item.changeMoM, settings.language)}</span>
-                        <span className="text-indigo-500 font-bold shrink-0">↗</span>
-                      </div>
-
-                      <div className="text-[9px] text-neutral-400 dark:text-neutral-500 font-mono truncate border-t border-neutral-200/60 dark:border-neutral-700/50 [.amoled-mode_&]:border-white/10 pt-0.5">
-                        {item.updateDate} · {item.code}
-                      </div>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
+          <Suspense fallback={null}>
+            <MajorMacroMatrixModal
+              open={true}
+              embedded={true}
+              language={settings.language}
+              liveIndicators={macroIndicators}
+              onRefreshMacro={() => refreshLiveMacro(true)}
+              onClose={closeToolDetail}
+            />
+          </Suspense>
         )}
 
         {/* ================= TAB 3: 💰 存贷测算 (商贷/公积金/组合贷 + LPR基点 + 提前还贷 + 分期明细 + 复利定存) ================= */}
@@ -2718,7 +2726,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               </button>
             </div>
 
-            <div className="flex-1 min-h-0 overflow-y-auto pb-16 md:pb-1 space-y-3 pe-0.5">
+            <div className="flex-1 min-h-0 overflow-y-auto pb-1 space-y-2.5 pe-0.5">
               {rateCalcType === 'loan' ? (
                 <>
                   {/* 3-Column Portfolio Switcher: 商业贷款 | 公积金贷 | 组合贷款 */}
@@ -3163,10 +3171,62 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                   )}
                 </>
               ) : (
-                <div className="space-y-3 py-0.5">
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                    {/* Left Column: Principal, Rate, Term & Rollover Controls */}
-                    <div className="p-4 rounded-2xl bg-neutral-50/85 dark:bg-neutral-800/60 [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/60 dark:border-neutral-700/60 [.amoled-mode_&]:border-white/12 space-y-3">
+                <div className="space-y-2.5 py-0.5">
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5 sm:gap-3">
+                    {/* Left Column: Big-4 Live Sync + Principal + Term + PBOC 2026 Rule Option */}
+                    <div className="p-3 sm:p-4 rounded-2xl bg-neutral-50/85 dark:bg-neutral-800/60 [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/60 dark:border-neutral-700/60 [.amoled-mode_&]:border-white/12 space-y-2.5">
+                      {/* Big-4 Real-Time Bank Switcher (ICBC, ABC, CCB, BOC + Consensus) */}
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-neutral-500 dark:text-neutral-400">
+                          <span>{isChinese ? '挂牌银行 (四大行实时同步)' : 'Big-4 Deposit Benchmark'}</span>
+                          <span className="text-[10px] font-mono tabular-nums text-emerald-600 dark:text-emerald-400 shrink-0">
+                            {activeBig4Entry?.effectiveDate || benchmarkRates.publishDate}
+                            {big4RatesSnapshot.syncedAt ? ` · ${big4RatesSnapshot.syncedAt}` : ''}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-5 gap-1">
+                          {(
+                            [
+                              { id: 'consensus' as const, label: isChinese ? '四大行均价' : 'Avg' },
+                              { id: 'ICBC' as const, label: isChinese ? '工商银行' : 'ICBC' },
+                              { id: 'ABC' as const, label: isChinese ? '农业银行' : 'ABC' },
+                              { id: 'CCB' as const, label: isChinese ? '建设银行' : 'CCB' },
+                              { id: 'BOC' as const, label: isChinese ? '中国银行' : 'BOC' },
+                            ]
+                          ).map((bankOpt) => {
+                            const isBankActive = selectedBig4Bank === bankOpt.id;
+                            return (
+                              <button
+                                key={bankOpt.id}
+                                type="button"
+                                onClick={() => {
+                                  setSelectedBig4Bank(bankOpt.id);
+                                  hasCustomDepositRateRef.current = false;
+                                  const hit = big4RatesSnapshot.banks.find((b) => b.bankCode === bankOpt.id);
+                                  const nextRate =
+                                    depositTerm === 'cd3y'
+                                      ? hit?.cd3y ?? (hit ? hit.rates.cd3y : big4RatesSnapshot.consensusRates.cd3y)
+                                      : hit
+                                      ? hit.rates[depositTerm]
+                                      : big4RatesSnapshot.consensusRates[depositTerm];
+                                  if (typeof nextRate === 'number') {
+                                    setDepositCustomRate(nextRate);
+                                    setDepositCustomRateInput(nextRate.toFixed(2));
+                                  }
+                                }}
+                                className={`px-1 py-1.5 rounded-lg border text-[10.5px] sm:text-[11px] whitespace-nowrap text-center truncate transition-all cursor-pointer ${
+                                  isBankActive
+                                    ? 'bg-emerald-600 text-white border-emerald-600 font-bold shadow-xs'
+                                    : 'bg-white dark:bg-neutral-700 text-neutral-700 dark:text-neutral-200 border-neutral-200 dark:border-neutral-600 hover:border-emerald-400 font-semibold'
+                                }`}
+                              >
+                                {bankOpt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
                       <div className="space-y-1.5">
                         <div className="flex justify-between items-center text-xs font-bold">
                           <span>{ui.toolRatesDepositPrincipal}</span>
@@ -3188,14 +3248,14 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                             />
                           </div>
                           <div className="flex items-center gap-1 bg-white dark:bg-neutral-700 border border-neutral-200/80 dark:border-neutral-600 rounded-xl px-2 py-1 shrink-0">
-                            <span className="text-[10px] font-bold text-neutral-400">{ratesPro.customRateLabel}</span>
+                            <span className="text-[10px] font-bold text-neutral-400 whitespace-nowrap">{ratesPro.customRateLabel}</span>
                             <input
                               type="text"
                               inputMode="decimal"
                               value={depositCustomRateInput}
                               onChange={(e) => handleDepositCustomRateChange(e.target.value)}
                               onBlur={handleDepositCustomRateBlur}
-                              className="w-12 text-end font-mono font-black text-emerald-600 dark:text-emerald-400 text-xs bg-transparent focus:outline-none"
+                              className="w-12 text-end font-mono font-black text-emerald-600 dark:text-emerald-400 text-xs bg-transparent focus:outline-none tabular-nums"
                             />
                           </div>
                         </div>
@@ -3204,9 +3264,11 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between text-xs font-bold text-neutral-500 dark:text-neutral-400">
                           <span>{ui.toolRatesDepositTermRef}</span>
-                          <span className="text-[10px] font-mono text-neutral-400">{benchmarkRates.publishDate}</span>
+                          <span className="text-[10px] font-mono tabular-nums text-neutral-400">
+                            {activeBig4Entry ? activeBig4Entry.shortName : isChinese ? '工农建中均价' : 'Big-4 Avg'}
+                          </span>
                         </div>
-                        <div className="flex flex-nowrap items-stretch gap-1 overflow-x-auto no-scrollbar sm:grid sm:grid-cols-4 sm:gap-1.5 sm:overflow-visible">
+                        <div className="grid grid-cols-4 gap-1 sm:gap-1.5">
                           {(Object.keys(depositRateTable) as DepositTermKey[]).map((k) => (
                             <button
                               key={k}
@@ -3218,14 +3280,14 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                                 setDepositCustomRate(r);
                                 setDepositCustomRateInput(r.toFixed(2));
                               }}
-                              className={`shrink-0 min-w-[68px] sm:min-w-0 px-2 py-1 sm:p-1.5 rounded-xl text-center border transition-all cursor-pointer ${
+                              className={`min-w-0 px-1.5 py-1 sm:p-1.5 rounded-xl text-center border transition-all cursor-pointer ${
                                 depositTerm === k
                                   ? 'bg-emerald-600 text-white font-bold border-emerald-600 shadow-xs'
                                   : 'bg-white dark:bg-neutral-700 text-neutral-600 dark:text-neutral-300 border-neutral-200 dark:border-neutral-600 hover:border-emerald-400'
                               }`}
                             >
                               <div className="text-[10px] font-bold truncate">{depositRateTable[k].label}</div>
-                              <div className="text-xs font-mono tabular-nums font-black">{depositRateTable[k].rate}%</div>
+                              <div className="text-[11px] sm:text-xs font-mono tabular-nums font-black">{depositRateTable[k].rate}%</div>
                             </button>
                           ))}
                         </div>
@@ -3235,7 +3297,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                         <div className="sm:col-span-7 space-y-1">
                           <div className="flex items-center justify-between text-xs font-bold text-neutral-500 dark:text-neutral-400">
                             <span>{ratesPro.rolloverCyclesLabel}</span>
-                            <span className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 font-bold">
+                            <span className="text-[10px] font-mono tabular-nums text-emerald-600 dark:text-emerald-400 font-bold">
                               {depositCalculationResult.totalMonths} {ratesPro.monthsUnit}
                             </span>
                           </div>
@@ -3245,7 +3307,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                                 key={cyc}
                                 type="button"
                                 onClick={() => setDepositRolloverCycles(cyc)}
-                                className={`text-[11px] py-1 px-1 rounded-lg border font-mono font-bold cursor-pointer text-center min-w-0 transition-all ${
+                                className={`text-[11px] py-1 px-1 rounded-lg border font-mono tabular-nums font-bold cursor-pointer text-center min-w-0 transition-all ${
                                   depositRolloverCycles === cyc
                                     ? 'bg-emerald-600 text-white border-emerald-600'
                                     : 'bg-white dark:bg-neutral-700 text-neutral-600 dark:text-neutral-300 border-neutral-200 dark:border-neutral-600 hover:border-emerald-400'
@@ -3282,22 +3344,74 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                           />
                         </div>
                       </div>
+
+                      {/* PBOC 2026-10-30 Rule vs Legacy Calculation Method Selector */}
+                      <div className="space-y-1 pt-1 border-t border-neutral-200/70 dark:border-neutral-700/60">
+                        <div className="flex items-center justify-between text-[11px] font-bold text-neutral-500 dark:text-neutral-400">
+                          <span>
+                            {settings.language === 'zh-TW'
+                              ? '收益計算方式'
+                              : isChinese
+                              ? '收益计算方式'
+                              : 'Interest Calculation Method'}
+                          </span>
+                          <span className="text-[10px] text-neutral-400 truncate">
+                            {settings.language === 'zh-TW'
+                              ? '2026.10.30 人行新規可選'
+                              : isChinese
+                              ? '2026.10.30 央行新规可选'
+                              : 'PBOC Oct 30, 2026 Option'}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-neutral-200/70 dark:bg-neutral-900/80 border border-neutral-200/80 dark:border-neutral-700">
+                          <button
+                            type="button"
+                            onClick={() => setDepositCalcRule('pboc_2026_365')}
+                            className={`px-2 py-1.5 rounded-lg text-[10.5px] sm:text-[11px] whitespace-nowrap text-center truncate transition-all cursor-pointer ${
+                              depositCalcRule === 'pboc_2026_365'
+                                ? 'bg-white dark:bg-neutral-700 text-emerald-700 dark:text-emerald-300 font-bold shadow-xs'
+                                : 'text-neutral-600 dark:text-neutral-400 font-medium hover:text-neutral-900 dark:hover:text-neutral-200'
+                            }`}
+                          >
+                            {settings.language === 'zh-TW'
+                              ? '2026新規 (年利率=日利率×365)'
+                              : isChinese
+                              ? '2026新规 (年利率=日利率×365)'
+                              : '2026 PBOC (Annual = Daily × 365)'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDepositCalcRule('legacy_360')}
+                            className={`px-2 py-1.5 rounded-lg text-[10.5px] sm:text-[11px] whitespace-nowrap text-center truncate transition-all cursor-pointer ${
+                              depositCalcRule === 'legacy_360'
+                                ? 'bg-white dark:bg-neutral-700 text-neutral-900 dark:text-white font-bold shadow-xs'
+                                : 'text-neutral-600 dark:text-neutral-400 font-medium hover:text-neutral-900 dark:hover:text-neutral-200'
+                            }`}
+                          >
+                            {settings.language === 'zh-TW'
+                              ? '原計算方式'
+                              : isChinese
+                              ? '原计算方式'
+                              : 'Legacy Calculation'}
+                          </button>
+                        </div>
+                      </div>
                     </div>
 
                     {/* Right Column: Yield Breakdown + Principal/Interest Ratio + Multi-Term Matrix */}
-                    <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex flex-col justify-between gap-2.5">
+                    <div className="p-3 sm:p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex flex-col justify-between gap-2.5">
                       <div className="text-center space-y-1">
                         <div className="text-xs font-bold text-emerald-700 dark:text-emerald-300">
                           {ui.toolRatesDepositTotalInterest}
                         </div>
-                        <div className="text-3xl font-black font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                        <div className="text-2xl sm:text-3xl font-black font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
                           ¥{depositCalculationResult.interest.toLocaleString('en-US')}
                         </div>
                         <div className="text-xs text-neutral-500 dark:text-neutral-400 font-mono tabular-nums">
                           {ui.toolRatesDepositDailyEst.replace('{amount}', depositCalculationResult.dailyInterest)}
                         </div>
                         {depositCalculationResult.compoundExtraInterest > 0 && (
-                          <div className="inline-block px-2.5 py-0.5 rounded-full bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold font-mono">
+                          <div className="inline-block px-2.5 py-0.5 rounded-full bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold font-mono tabular-nums">
                             {ratesPro.rolloverBonusLabel}: +¥{depositCalculationResult.compoundExtraInterest.toLocaleString('en-US')}
                           </div>
                         )}
@@ -3310,7 +3424,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                         const interestPct = Math.max(0, Math.round((100 - principalPct) * 10) / 10);
                         return (
                           <div className="space-y-1">
-                            <div className="flex items-center justify-between text-[10px] font-bold text-neutral-600 dark:text-neutral-300">
+                            <div className="flex items-center justify-between text-[10px] font-bold text-neutral-600 dark:text-neutral-300 tabular-nums">
                               <span>
                                 {ratesPro.principalRatioLabel} {principalPct}%
                               </span>
@@ -3337,7 +3451,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                           <div className="text-[10px] text-neutral-500 dark:text-neutral-400 font-bold truncate">
                             {ratesPro.maturityDateLabel}
                           </div>
-                          <div className="text-xs font-black font-mono text-neutral-800 dark:text-neutral-100 truncate">
+                          <div className="text-xs font-black font-mono tabular-nums text-neutral-800 dark:text-neutral-100 truncate">
                             {depositCalculationResult.maturityDateStr}
                           </div>
                         </div>
@@ -3345,7 +3459,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                           <div className="text-[10px] text-neutral-500 dark:text-neutral-400 font-bold truncate">
                             {ratesPro.annualYieldLabel}
                           </div>
-                          <div className="text-xs font-black font-mono text-emerald-600 dark:text-emerald-400 truncate">
+                          <div className="text-xs font-black font-mono tabular-nums text-emerald-600 dark:text-emerald-400 truncate">
                             {depositCalculationResult.annualizedYieldPct.toFixed(2)}%
                           </div>
                         </div>
@@ -3360,6 +3474,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                               key={cmp.key}
                               type="button"
                               onClick={() => {
+                                hasCustomDepositRateRef.current = false;
                                 setDepositTerm(cmp.key);
                                 setDepositCustomRate(cmp.rate);
                                 setDepositCustomRateInput(cmp.rate.toFixed(2));
@@ -3371,7 +3486,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                               }`}
                             >
                               <div className="text-[9.5px] font-bold truncate">{cmp.label.replace('定存', '')}</div>
-                              <div className={`text-[10px] font-mono font-black truncate ${isCurrent ? 'text-white' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                              <div className={`text-[10px] font-mono tabular-nums font-black truncate ${isCurrent ? 'text-white' : 'text-emerald-600 dark:text-emerald-400'}`}>
                                 +¥{cmp.interest >= 10000 ? `${(cmp.interest / 10000).toFixed(2)}w` : cmp.interest.toLocaleString('en-US')}
                               </div>
                             </button>
@@ -3379,14 +3494,14 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                         })}
                       </div>
 
-                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 p-3 rounded-xl bg-white/80 dark:bg-neutral-800/80">
+                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 p-2.5 sm:p-3 rounded-xl bg-white/80 dark:bg-neutral-800/80">
                         <div className="font-mono tabular-nums font-black text-sm text-neutral-800 dark:text-neutral-100 truncate">
                           {ui.toolRatesDepositTotalMaturity.replace('{amount}', depositCalculationResult.total.toLocaleString('en-US'))}
                         </div>
                         <button
                           type="button"
                           onClick={handleAddDepositMaturityToCalendar}
-                          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1 cursor-pointer shrink-0 active:scale-95 transition-all"
+                          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1 cursor-pointer shrink-0 whitespace-nowrap active:scale-95 transition-all"
                         >
                           <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
                           <span>{ratesPro.addMaturityReminder}</span>
@@ -3399,9 +3514,14 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
             </div>
 
             <div className="text-[10px] text-neutral-400 flex flex-wrap items-center justify-between gap-2 shrink-0 pt-1">
-              <span>{ui.toolRatesSourceLabel} {benchmarkRates.sourceName}</span>
-              {rateCalcType === 'loan' && benchmarkRates.publishDate && (
-                <span className="font-mono tabular-nums">{benchmarkRates.publishDate}</span>
+              <span className="truncate">
+                {ui.toolRatesSourceLabel}{' '}
+                {rateCalcType === 'deposit' && activeBig4Entry
+                  ? `${activeBig4Entry.bankName}官网挂牌 (${activeBig4Entry.effectiveDate})`
+                  : benchmarkRates.sourceName}
+              </span>
+              {benchmarkRates.publishDate && (
+                <span className="font-mono tabular-nums shrink-0">{benchmarkRates.publishDate}</span>
               )}
             </div>
           </div>
@@ -3494,7 +3614,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               </div>
 
               {/* Compact 1-Page Adaptive Workspace (Converter + Full-Size Chart on Left, 12-Currency Matrix on Right on Desktop/Landscape) */}
-              <div className="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-12 gap-2 py-0.5 overflow-y-auto lg:overflow-hidden pb-12 md:pb-0.5">
+              <div className="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-12 gap-2 py-0.5 overflow-y-auto lg:overflow-hidden pb-1">
                 {/* Left Column: Converter + Full-Size ECB Trend Chart */}
                 <div className="lg:col-span-6 flex flex-col gap-2 min-h-0">
                   {/* Bidirectional Dual-Currency Converter Card */}
@@ -3985,7 +4105,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
             </div>
 
             {/* Quick entry / edit + Filtered Records or Category Analytics */}
-            <div className="flex-1 min-h-0 overflow-y-auto grid grid-cols-1 lg:grid-cols-3 gap-3 py-0.5 pb-16 md:pb-1 pe-0.5 content-start">
+            <div className="flex-1 min-h-0 overflow-y-auto grid grid-cols-1 lg:grid-cols-3 gap-3 py-0.5 pb-1 pe-0.5 content-start">
               <div className="p-3 rounded-2xl bg-neutral-50/85 dark:bg-neutral-800/60 border border-neutral-200/60 dark:border-neutral-700/60 space-y-2 h-fit">
                 <div className="grid grid-cols-2 gap-1 p-1 rounded-full bg-neutral-100/95 dark:bg-white/[0.08] border border-neutral-200/75 dark:border-white/10 text-xs w-full">
                   <button
@@ -5328,9 +5448,9 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               const ulDisplay = formatSpeedDisplay(speedMetrics.upload);
 
               return (
-                <>
-                  <div className="relative flex flex-col items-center justify-center py-3 sm:py-4 px-3 my-auto rounded-3xl bg-gradient-to-b from-neutral-50/90 via-white to-neutral-100/75 dark:from-neutral-800/50 dark:via-neutral-900/85 dark:to-neutral-950/95 border border-neutral-200/75 dark:border-neutral-800 shadow-2xs">
-                    <div className="relative w-full max-w-[360px] aspect-[360/274]">
+                <div className="flex-1 min-h-0 flex flex-col justify-between gap-1.5 sm:gap-2 overflow-y-auto md:overflow-hidden">
+                  <div className="relative flex-1 min-h-0 flex flex-col items-center justify-center py-2 sm:py-3 [@media(max-height:560px)]:py-1 px-3 rounded-3xl bg-gradient-to-b from-neutral-50/90 via-white to-neutral-100/75 dark:from-neutral-800/50 dark:via-neutral-900/85 dark:to-neutral-950/95 border border-neutral-200/75 dark:border-neutral-800 shadow-2xs">
+                    <div className="relative w-full max-w-[min(320px,38dvh)] sm:max-w-[min(360px,42dvh)] [@media(max-height:560px)]:max-w-[180px] aspect-[360/274]">
                       <svg className="w-full h-full overflow-visible" viewBox="0 0 360 274">
                         <defs>
                           <linearGradient id="speedtestDownGrad" x1="0%" y1="100%" x2="100%" y2="0%">
@@ -5583,7 +5703,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                   </div>
 
                   {/* Bottom 4 Key Metric Cards */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 shrink-0">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 [@media(max-height:560px)]:grid-cols-4 gap-1.5 sm:gap-2 shrink-0">
                     <div className="p-2.5 rounded-2xl bg-emerald-500/8 dark:bg-emerald-500/10 border border-emerald-500/20 text-center flex flex-col justify-between">
                       <div className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center justify-center gap-1">
                         <Download className="w-3.5 h-3.5" />
@@ -5637,7 +5757,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                       </div>
                     </div>
                   </div>
-                </>
+                </div>
               );
             })()}
 
@@ -5730,7 +5850,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
             </div>
 
             {/* Active Date Calc Sub-Module Content */}
-            <div className="flex-1 min-h-0 overflow-y-auto py-0.5 pb-16 md:pb-1">
+            <div className="flex-1 min-h-0 overflow-y-auto py-0.5 pb-1">
               {dateCalcSubTab === 'diff' && (
                 <div className="max-w-xl mx-auto p-4 sm:p-5 rounded-2xl bg-neutral-50/85 dark:bg-neutral-800/60 border border-neutral-200/70 dark:border-neutral-700/60 space-y-4">
                   <div className="flex items-center justify-between pb-2 border-b border-neutral-200/60 dark:border-neutral-700/60">
@@ -6045,9 +6165,9 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               </div>
             </div>
 
-            <div className="flex-1 min-h-0 overflow-y-auto grid grid-cols-1 lg:grid-cols-3 gap-3 py-1 pb-16 md:pb-1 pe-0.5 content-start">
+            <div className="flex-1 min-h-0 overflow-y-auto grid grid-cols-1 lg:grid-cols-3 gap-3 py-1 pb-1 pe-0.5 content-start">
               {/* Input */}
-              <div className="p-3 rounded-2xl bg-neutral-50/80 dark:bg-neutral-800/60 border border-neutral-200/60 dark:border-neutral-700/60 space-y-2">
+              <div className="p-3 rounded-2xl bg-neutral-50/80 dark:bg-neutral-800/60 border border-neutral-200/60 dark:border-neutral-700/60 space-y-2 h-fit">
                 <input
                   ref={memoTitleInputRef}
                   type="text"
@@ -6071,7 +6191,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               </div>
 
               {/* List */}
-              <div className="lg:col-span-2 space-y-2 overflow-y-auto max-h-[170px]">
+              <div className="lg:col-span-2 space-y-2 overflow-y-auto min-h-[140px]">
                 {memoList.length === 0 ? (
                   <div className="p-6 text-center text-xs text-neutral-400">{ui.toolMemosEmpty}</div>
                 ) : (
@@ -6172,46 +6292,6 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
             usdToCny={usdToCny}
             onClose={() => setSelectedQuote(null)}
             onRefreshQuote={handleRefreshStockMarket}
-          />
-        )}
-
-        {/* ================= HOUSEHOLD LOANS 4-PANEL MODAL ================= */}
-        {showHouseholdLoansModal && (
-          <HouseholdLoansModal
-            open={showHouseholdLoansModal}
-            language={settings.language}
-            onClose={() => setShowHouseholdLoansModal(false)}
-            onSelectSubIndicator={(subIndicator) => setActiveTrendModal(subIndicator)}
-          />
-        )}
-
-        {/* ================= MAJOR MACRO HEATMAP MATRIX MODAL ================= */}
-        {showMajorMacroModal && (
-          <MajorMacroMatrixModal
-            open={showMajorMacroModal}
-            language={settings.language}
-            onClose={() => setShowMajorMacroModal(false)}
-          />
-        )}
-
-        {/* ================= GOOGLE FINANCE STYLE INTERACTIVE MACRO ANALYSIS MODAL ================= */}
-        {activeTrendModal && (
-          <MacroAnalysisModal
-            indicator={activeTrendModal}
-            language={settings.language}
-            onClose={() => setActiveTrendModal(null)}
-            onRefreshMacro={() => refreshLiveMacro(true)}
-            onOpenComparison={(mode) => setMacroComparisonMode(mode)}
-            isNested={showHouseholdLoansModal && activeTrendModal.id.startsWith('hh_')}
-          />
-        )}
-
-        {/* ================= MACRO COMPARISON MODAL (PMI OFFICIAL VS S&P / PPI VS CPI) ================= */}
-        {macroComparisonMode && (
-          <MacroComparisonModal
-            mode={macroComparisonMode}
-            language={settings.language}
-            onClose={() => setMacroComparisonMode(null)}
           />
         )}
       </Suspense>

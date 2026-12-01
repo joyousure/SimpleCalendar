@@ -140,16 +140,25 @@ export const VoiceModal: React.FC<VoiceModalProps> = ({
     ) {
       executeAction('agenda', t.navAgenda);
     } else if (
+      raw.includes('探索') ||
+      raw.includes('学习') ||
+      raw.includes('课程') ||
+      raw.includes('explore') ||
+      raw.includes('study') ||
+      raw.includes('learn') ||
+      raw === (t.navFocus || '').toLowerCase()
+    ) {
+      executeAction('explore', t.navFocus || '探索');
+    } else if (
       raw.includes('专注') ||
       raw.includes('番茄') ||
       raw.includes('集中') ||
       raw.includes('집중') ||
       raw.includes('фокус') ||
       raw.includes('focus') ||
-      raw.includes('pomodoro') ||
-      raw === (t.navFocus || '').toLowerCase()
+      raw.includes('pomodoro')
     ) {
-      executeAction('focus', t.navFocus || t.pomoFocusSession);
+      executeAction('focus', t.pomodoroTitle || t.pomoFocusSession);
     } else if (
       raw.includes('工具') ||
       raw.includes('ツール') ||
@@ -356,7 +365,7 @@ export const VoiceModal: React.FC<VoiceModalProps> = ({
             { action: 'view_day', label: t.today },
             { action: 'calendar', label: t.navCalendar },
             { action: 'agenda', label: t.navAgenda },
-            { action: 'focus', label: t.navFocus || t.pomoFocusSession },
+            { action: 'explore', label: t.navFocus || '探索' },
             { action: 'tools', label: t.navTools },
             { action: 'laws', label: ui.fabLaws },
             { action: 'weather', label: t.weatherQuickBtn },

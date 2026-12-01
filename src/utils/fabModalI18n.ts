@@ -2525,7 +2525,7 @@ export interface ExploreEnglishI18n {
 
 const EXPLORE_ENGLISH_I18N: Record<Language, ExploreEnglishI18n> = {
   'zh-CN': {
-    title: '探索 · 雅思全阶体系',
+    title: '雅思全阶体系',
     ieltsBadge: 'Band 5.5 → 8.0+',
     subtitle: '逻辑词汇 · 听力179/核心语料 · 口语Part1-3 · 阅读538 · ABC写作 · 核心语法',
     close: '关闭',
@@ -2624,7 +2624,7 @@ const EXPLORE_ENGLISH_I18N: Record<Language, ExploreEnglishI18n> = {
     quizHintPrefix: '考点解析：',
   },
   'zh-TW': {
-    title: '探索 · 雅思全階體系',
+    title: '雅思全階體系',
     ieltsBadge: 'Band 5.5 → 8.0+',
     subtitle: '詞彙邏輯 · 聽力179/核心語料 · 口說Part1-3 · 閱讀538 · ABC寫作 · 核心語法',
     close: '關閉',
@@ -2723,7 +2723,7 @@ const EXPLORE_ENGLISH_I18N: Record<Language, ExploreEnglishI18n> = {
     quizHintPrefix: '考點解析：',
   },
   en: {
-    title: 'Explore · IELTS Systematic Prep',
+    title: 'IELTS Systematic Prep',
     ieltsBadge: 'Band 5.5 → 8.0+',
     subtitle: 'Logical Vocab · Listening 179 · Speaking P1-3 · Reading 538 · ABC Writing · Grammar',
     close: 'Close',
@@ -2822,7 +2822,7 @@ const EXPLORE_ENGLISH_I18N: Record<Language, ExploreEnglishI18n> = {
     quizHintPrefix: 'Note: ',
   },
   ja: {
-    title: '探索 · IELTS 全段階体系学習',
+    title: 'IELTS 全段階体系学習',
     ieltsBadge: 'Band 5.5 → 8.0+',
     subtitle: '論理語彙 · リスニング179 · スピーキングP1-3 · リーディング538 · ABCライティング · 文法',
     close: '閉じる',
@@ -2921,7 +2921,7 @@ const EXPLORE_ENGLISH_I18N: Record<Language, ExploreEnglishI18n> = {
     quizHintPrefix: '解説：',
   },
   ko: {
-    title: '탐색 · IELTS 전 단계 체계 학습',
+    title: 'IELTS 전 단계 체계 학습',
     ieltsBadge: 'Band 5.5 → 8.0+',
     subtitle: '논리 어휘 · 리스닝179 · 스피킹P1-3 · 리딩538 · ABC라이팅 · 핵심 문법',
     close: '닫기',
@@ -3020,7 +3020,7 @@ const EXPLORE_ENGLISH_I18N: Record<Language, ExploreEnglishI18n> = {
     quizHintPrefix: '해설: ',
   },
   fr: {
-    title: 'Explorer · Prépa IELTS Structurée',
+    title: 'Prépa IELTS Structurée',
     ieltsBadge: 'Band 5.5 → 8.0+',
     subtitle: 'Vocabulaire Logique · Écoute 179 · Oral P1-3 · Lecture 538 · Rédaction ABC · Grammaire',
     close: 'Fermer',
@@ -3119,7 +3119,7 @@ const EXPLORE_ENGLISH_I18N: Record<Language, ExploreEnglishI18n> = {
     quizHintPrefix: 'Note : ',
   },
   fa: {
-    title: 'کاوش · آمادگی جامع آیلتس',
+    title: 'آمادگی جامع آیلتس',
     ieltsBadge: 'Band 5.5 → 8.0+',
     subtitle: 'واژگان منطقی · شنیدار ۱۷۹ · مکالمه P1-3 · خواندن ۵۳۸ · نگارش ABC · گرامر',
     close: 'بستن',
@@ -3218,7 +3218,7 @@ const EXPLORE_ENGLISH_I18N: Record<Language, ExploreEnglishI18n> = {
     quizHintPrefix: 'نکته: ',
   },
   mn: {
-    title: 'Судлах · IELTS Бүрэн Систем',
+    title: 'IELTS Бүрэн Систем',
     ieltsBadge: 'Band 5.5 → 8.0+',
     subtitle: 'Логик үг · Сонсгол 179 · Яриа P1-3 · Уншлага 538 · ABC Бичиг · Дүрэм',
     close: 'Хаах',
@@ -3317,7 +3317,7 @@ const EXPLORE_ENGLISH_I18N: Record<Language, ExploreEnglishI18n> = {
     quizHintPrefix: 'Тайлбар: ',
   },
   ru: {
-    title: 'Обзор · Полный курс IELTS',
+    title: 'Полный курс IELTS',
     ieltsBadge: 'Band 5.5 → 8.0+',
     subtitle: 'Словарь · Аудирование 179 · Устная ч. P1-3 · Чтение 538 · Письмо ABC · Грамматика',
     close: 'Закрыть',
@@ -3416,7 +3416,7 @@ const EXPLORE_ENGLISH_I18N: Record<Language, ExploreEnglishI18n> = {
     quizHintPrefix: 'Пояснение: ',
   },
   ug: {
-    title: 'ئىزدىنىش · ئىئېلتىس تولۇق سىستېمىسى',
+    title: 'ئىئېلتىس تولۇق سىستېمىسى',
     ieltsBadge: 'Band 5.5 → 8.0+',
     subtitle: 'سۆز قۇرۇلمىسى · ئاڭلاش 179 · سۆزلەش P1-3 · ئوقۇش 538 · ABC يېزىقچىلىق · گرامماتىكا',
     close: 'تاقاش',

@@ -78,7 +78,7 @@ import { scheduleIdleOfflineDbPrewarm } from './utils/offlineDb';
 
 // Lazy-Loaded Heavy Views & Modals
 const AgendaView = lazy(() => import('./components/AgendaView').then((m) => ({ default: m.AgendaView })));
-const PomodoroView = lazy(() => import('./components/PomodoroView').then((m) => ({ default: m.PomodoroView })));
+const ExploreLearningView = lazy(() => import('./components/ExploreLearningView').then((m) => ({ default: m.ExploreLearningView })));
 const YearView = lazy(() => import('./components/YearView').then((m) => ({ default: m.YearView })));
 const ToolsView = lazy(() => import('./components/ToolsView').then((m) => ({ default: m.ToolsView })));
 const SettingsView = lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
@@ -135,7 +135,7 @@ export function App() {
 
   const [isWorldClockOpen, setIsWorldClockOpen] = useState(false);
   const [worldClockInitialCity, setWorldClockInitialCity] = useState<string | undefined>(undefined);
-  const [focusedTaskId, setFocusedTaskId] = useState<string | undefined>(undefined);
+  const [miniFocusRequest, setMiniFocusRequest] = useState<{ taskId?: string; seq: number } | null>(null);
   const [requestedToolTab, setRequestedToolTab] = useState<{ tab: ToolSubTab; seq: number } | null>(null);
   const [toolsResetSeq, setToolsResetSeq] = useState(0);
   const [isRefreshingAll, setIsRefreshingAll] = useState(false);
@@ -566,6 +566,14 @@ export function App() {
     [mainTab, hapticsEnabled, settings.language, settings.offlineMode, currentDate, weatherLocation]
   );
 
+  const openMiniFocusForTask = useCallback(
+    (taskId?: string) => {
+      setMiniFocusRequest({ taskId, seq: Date.now() });
+      handleTabChange('agenda');
+    },
+    [handleTabChange]
+  );
+
   const handleCalendarViewChange = useCallback(
     (nextView: ViewMode) => {
       if (nextView === viewMode) return;
@@ -860,8 +868,10 @@ export function App() {
       handleTabChange('calendar');
     } else if (action === 'agenda') {
       handleTabChange('agenda');
+    } else if (action === 'explore') {
+      handleTabChange('explore');
     } else if (action === 'focus') {
-      handleTabChange('focus');
+      openMiniFocusForTask();
     } else if (action === 'tools') {
       handleTabChange('tools');
     } else if (action === 'settings') {
@@ -919,7 +929,7 @@ export function App() {
       } else if (e.key === '2') {
         handleTabChange('agenda');
       } else if (e.key === '3') {
-        handleTabChange('focus');
+        handleTabChange('explore');
       } else if (e.key === '4') {
         handleTabChange('tools');
       } else if (e.key === '5' || e.keyCode === 170) {
@@ -1272,10 +1282,7 @@ export function App() {
                   setRequestedToolTab({ tab: 'countdowns', seq: Date.now() });
                   handleTabChange('tools');
                 }}
-                onStartFocusForTask={(taskId) => {
-                  setFocusedTaskId(taskId);
-                  handleTabChange('focus');
-                }}
+                onStartFocusForTask={(taskId) => openMiniFocusForTask(taskId)}
                 onUpdateSettings={setSettings}
                 onPrev={handlePrev}
                 onNext={handleNext}
@@ -1319,42 +1326,13 @@ export function App() {
               setViewMode('month');
               handleTabChange('calendar');
             }}
-            onStartFocusInTab={(taskId) => {
-              setFocusedTaskId(taskId);
-              handleTabChange('focus');
-            }}
+            onStartFocusInTab={(taskId) => openMiniFocusForTask(taskId)}
+            miniFocusRequest={miniFocusRequest}
           />
         )}
 
-        {/* Tab 3: Dedicated Focus Studio View */}
-        {mainTab === 'focus' && (
-          <PomodoroView
-            events={events}
-            categories={categories}
-            settings={settings}
-            activeTaskId={focusedTaskId}
-            onSelectTask={setFocusedTaskId}
-            onCompleteTask={(taskId) => {
-              const target = events.find((e) => e.id === taskId);
-              if (target) handleToggleEventComplete(target);
-            }}
-            onToggleSubtask={handleToggleChecklistFromSchedule}
-            onAddPomodoroToTask={(taskId) => {
-              setEvents((prev) =>
-                prev.map((e) =>
-                  e.id === taskId
-                    ? {
-                        ...e,
-                        completedPomodoros: (e.completedPomodoros || 0) + 1,
-                        updatedAt: Date.now(),
-                      }
-                    : e
-                )
-              );
-            }}
-            onNavigateToAgenda={() => handleTabChange('agenda')}
-          />
-        )}
+        {/* Tab 3: Khan Academy-Inspired Explore Learning Studio */}
+        {mainTab === 'explore' && <ExploreLearningView settings={settings} />}
 
         {/* Tab 4: Tools (Contains Countdowns, Stock Indices, Metals, PMI/CPI, Date Calculators) */}
         {mainTab === 'tools' && (
@@ -1501,8 +1479,7 @@ export function App() {
         onToggleChecklist={handleToggleChecklistFromSchedule}
         onStartFocus={(taskId) => {
           setIsDateScheduleModalOpen(false);
-          setFocusedTaskId(taskId);
-          handleTabChange('focus');
+          openMiniFocusForTask(taskId);
         }}
       />
 
@@ -1574,8 +1551,7 @@ export function App() {
         onUpdateEvent={handleUpdateEvent}
         onStartFocus={(taskId) => {
           closeDetailModal();
-          setFocusedTaskId(taskId);
-          handleTabChange('focus');
+          openMiniFocusForTask(taskId);
         }}
       />
 

@@ -16,6 +16,28 @@ interface HouseholdLoansModalProps {
   language: Language;
   onClose: () => void;
   onSelectSubIndicator: (indicator: MacroIndicator) => void;
+  zIndexClass?: string;
+  suspendBackLayer?: boolean;
+  backPriority?: number;
+}
+
+function formatStatPeriodLabel(statPeriod: string, language: Language): string {
+  const m = /^(\d{4})-(\d{2})$/.exec(statPeriod || '');
+  if (!m) return statPeriod || '2026-11';
+  const yr = Number(m[1]);
+  const mo = Number(m[2]);
+  if (isChineseLocale(language) || language === 'ja') {
+    return `${yr}年${mo}月`;
+  }
+  if (language === 'ko') {
+    return `${yr}년 ${mo}월`;
+  }
+  const monthsEn = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const monthsFr = ['Janv.', 'Févr.', 'Mars', 'Avr.', 'Mai', 'Juin', 'Juil.', 'Août', 'Sept.', 'Oct.', 'Nov.', 'Déc.'];
+  const monthsRu = ['Янв.', 'Фев.', 'Март', 'Апр.', 'Май', 'Июнь', 'Июль', 'Авг.', 'Сент.', 'Окт.', 'Нояб.', 'Дек.'];
+  if (language === 'fr') return `${monthsFr[mo - 1] || mo} ${yr}`;
+  if (language === 'ru') return `${monthsRu[mo - 1] || mo} ${yr}`;
+  return `${monthsEn[mo - 1] || mo} ${yr}`;
 }
 
 function getCopy(language: Language) {
@@ -28,7 +50,6 @@ function getCopy(language: Language) {
       highestSince2016: '2016年以來最高',
       peakWord: '峰值',
       avgWord: '均值',
-      latestLabel: '2026年10月',
       unpublishedSuffix: '項未公布已過濾',
       names: {
         hh_ml_consumer: '中長期消費貸款（以房貸為主）',
@@ -47,7 +68,6 @@ function getCopy(language: Language) {
       highestSince2016: '2016年以来最高',
       peakWord: '峰值',
       avgWord: '均值',
-      latestLabel: '2026年10月',
       unpublishedSuffix: '项未公布已过滤',
       names: {
         hh_ml_consumer: '中长期消费贷款（以房贷为主）',
@@ -66,7 +86,6 @@ function getCopy(language: Language) {
       highestSince2016: '2016年以降で最高',
       peakWord: 'ピーク',
       avgWord: '平均',
-      latestLabel: '2026年10月',
       unpublishedSuffix: '件未公表を除外',
       names: {
         hh_ml_consumer: '中長期消費ローン（住宅中心）',
@@ -85,7 +104,6 @@ function getCopy(language: Language) {
       highestSince2016: '2016년 이후 최고',
       peakWord: '고점',
       avgWord: '평균',
-      latestLabel: '2026년 10월',
       unpublishedSuffix: '건 미발표 제외',
       names: {
         hh_ml_consumer: '중장기 소비대출(주택담보 중심)',
@@ -104,7 +122,6 @@ function getCopy(language: Language) {
       highestSince2016: 'plus haut depuis 2016',
       peakWord: 'Pic',
       avgWord: 'Moy.',
-      latestLabel: 'Oct. 2026',
       unpublishedSuffix: 'non publiés exclus',
       names: {
         hh_ml_consumer: 'Conso moyen/long terme (immo.)',
@@ -123,7 +140,6 @@ function getCopy(language: Language) {
       highestSince2016: 'максимум с 2016 г.',
       peakWord: 'Пик',
       avgWord: 'Сред.',
-      latestLabel: 'Окт. 2026',
       unpublishedSuffix: 'неопубл. исключено',
       names: {
         hh_ml_consumer: 'Долгоср. потреб. (ипотека)',
@@ -141,7 +157,6 @@ function getCopy(language: Language) {
     highestSince2016: 'highest since 2016',
     peakWord: 'Peak',
     avgWord: 'Avg',
-    latestLabel: 'Oct 2026',
     unpublishedSuffix: 'unpublished excluded',
     names: {
       hh_ml_consumer: 'M/L Consumer Loans (Mortgages)',
@@ -320,10 +335,11 @@ const HouseholdLoanSubCard: React.FC<SubChartCardProps> = ({
       </div>
 
       {/* 2016–2026 Line Chart with Y-ticks, 0% solid baseline, auto-computed callout box & terminal marker */}
-      <div className="econ-chart-cq w-full flex-1 min-h-0 flex items-center">
+      <div className="econ-chart-cq w-full flex-1 min-h-0 flex items-center justify-center overflow-hidden">
         <svg
           viewBox={`0 0 ${VB_W} ${VB_H}`}
-          className="econ-svg-responsive econ-svg-subcard overflow-visible touch-none"
+          preserveAspectRatio="xMidYMid meet"
+          className="econ-svg-responsive econ-svg-subcard touch-none"
           onMouseMove={(e) => handleSvgPointerMove(e.clientX, e.currentTarget)}
           onMouseLeave={() => setHoveredIdx(null)}
         >
@@ -456,35 +472,52 @@ export const HouseholdLoansModal: React.FC<HouseholdLoansModalProps> = ({
   language,
   onClose,
   onSelectSubIndicator,
+  zIndexClass,
+  suspendBackLayer = false,
+  backPriority,
 }) => {
   const isRtl = isRtlLanguage(language);
   const isZh = isChineseLocale(language);
   const copy = useMemo(() => getCopy(language), [language]);
+  const [liveTick, setLiveTick] = useState(0);
 
   useEffect(() => {
     if (!open) return;
-    void fetchLiveMacroIndicators(true);
+    let active = true;
+    void fetchLiveMacroIndicators(false).then(() => {
+      if (active) setLiveTick((n) => n + 1);
+    });
+    return () => {
+      active = false;
+    };
   }, [open]);
 
   useSystemBackLayer(
-    open,
+    open && !suspendBackLayer,
     onClose,
-    BACK_PRIORITY.NESTED_MODAL,
+    backPriority ?? BACK_PRIORITY.NESTED_MODAL,
     'household-loans-modal'
   );
 
   // Aggregate dynamic unpublished period count across all 4 sub-indicators
   const totalUnpublishedCount = useMemo(() => {
+    void liveTick;
     return HOUSEHOLD_LOAN_SUB_INDICATORS.reduce((acc, item) => {
       return acc + getFilteredHouseholdLoanData(item, '2016-01').unpublishedPeriods.length;
     }, 0);
-  }, []);
+  }, [liveTick]);
+
+  const latestLabel = useMemo(() => {
+    void liveTick;
+    const rawPeriod = HOUSEHOLD_LOAN_SUB_INDICATORS[0]?.statPeriod || '2026-11';
+    return formatStatPeriodLabel(rawPeriod, language);
+  }, [language, liveTick]);
 
   if (!open) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-1.5 sm:p-3 pt-[max(0.4rem,env(safe-area-inset-top))] pb-[max(0.4rem,env(safe-area-inset-bottom))] bg-black/55 backdrop-blur-md select-none animate-modal-backdrop"
+      className={`fixed inset-0 ${zIndexClass || 'z-50'} flex items-center justify-center p-1.5 sm:p-3 pt-[max(0.4rem,env(safe-area-inset-top))] pb-[max(0.4rem,env(safe-area-inset-bottom))] bg-black/55 backdrop-blur-md select-none animate-modal-backdrop`}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -494,16 +527,16 @@ export const HouseholdLoansModal: React.FC<HouseholdLoansModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={copy.title}
-        className="econ-modal-cq w-full max-w-3xl [@media(max-height:560px)]:max-w-5xl max-h-[calc(100dvh-0.8rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/90 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2.5 sm:p-4 [@media(max-height:560px)]:p-2.5 gap-1.5 sm:gap-2.5 [@media(max-height:560px)]:gap-1.5 animate-modal-sheet"
+        className="econ-modal-cq w-full max-w-3xl lg:max-w-5xl [@media(max-height:560px)]:max-w-6xl max-h-[calc(100dvh-0.8rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/90 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2.5 sm:p-4 [@media(max-height:560px)]:p-2.5 gap-1.5 sm:gap-2.5 [@media(max-height:560px)]:gap-1.5 animate-modal-sheet"
       >
         {/* Header */}
         <div className="flex items-center justify-between gap-2 shrink-0">
           <div className="min-w-0">
-            <h2 className="text-sm sm:text-lg font-bold tracking-tight text-neutral-900 dark:text-neutral-50 leading-tight truncate">
+            <h2 className="econ-modal-title font-bold tracking-tight text-neutral-900 dark:text-neutral-50 leading-tight truncate">
               {copy.title}
             </h2>
             <p className="text-[10.5px] sm:text-[11px] font-medium text-neutral-500 dark:text-neutral-400 mt-0.5 truncate">
-              {copy.subtitle} · {copy.latestLabel}
+              {copy.subtitle} · {latestLabel}
               {totalUnpublishedCount > 0 ? ` · ${totalUnpublishedCount}${copy.unpublishedSuffix}` : ''}
             </p>
           </div>

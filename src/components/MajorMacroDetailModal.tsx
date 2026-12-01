@@ -19,6 +19,7 @@ interface MajorMacroDetailModalProps {
   group: MajorMacroGroup | null;
   dataset: MajorMacroMatrixDataset;
   language: Language;
+  onSelectRow?: (rowId: string) => void;
   onCloseAll: () => void;
 }
 
@@ -49,6 +50,7 @@ export const MajorMacroDetailModal: React.FC<MajorMacroDetailModalProps> = ({
   group,
   dataset,
   language,
+  onSelectRow,
   onCloseAll,
 }) => {
   const ui = getExtraLabels(language);
@@ -741,32 +743,94 @@ export const MajorMacroDetailModal: React.FC<MajorMacroDetailModalProps> = ({
             </div>
           </div>
 
-          {group.rows.length > 1 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar text-[10px] sm:text-[10.5px]">
-              {analysis.publishedPeers.map((peer) => (
-                <span
-                  key={peer.id}
-                  className={`px-2 py-0.5 rounded-md font-mono tabular-nums shrink-0 border ${
-                    peer.id === row.id
-                      ? 'border-indigo-500/40 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 font-bold'
-                      : 'border-neutral-200/80 dark:border-neutral-700/70 bg-neutral-50 dark:bg-neutral-800/60 text-neutral-700 dark:text-neutral-200'
-                  }`}
-                >
-                  {peer.name}{' '}
-                  {`${peer.signed && peer.value > 0 ? '+' : ''}${peer.value.toFixed(peer.decimals)}${
+          {(() => {
+            const crossLinkIds = ['cpi_row', 'ind_va', 'mfg_pmi', 'retail_sales', 'home_sales'];
+            const crossLinks =
+              group.rows.length <= 1
+                ? crossLinkIds
+                    .filter((cid) => cid !== row.id)
+                    .map((cid) => {
+                      const foundRow = dataset.groups.flatMap((g) => g.rows).find((r) => r.id === cid);
+                      if (!foundRow) return null;
+                      const colIdx = Math.min(dataset.highlightColIndex, foundRow.values.length - 1);
+                      const v = foundRow.values[colIdx];
+                      return typeof v === 'number' && Number.isFinite(v)
+                        ? {
+                            id: foundRow.id,
+                            name: foundRow.name,
+                            value: v,
+                            signed: foundRow.signed,
+                            decimals: foundRow.decimals,
+                          }
+                        : null;
+                    })
+                    .filter((x): x is NonNullable<typeof x> => x !== null)
+                : [];
+
+            const peerItems = group.rows.length > 1 ? analysis.publishedPeers : [
+              {
+                id: row.id,
+                name: row.name,
+                value: row.values[Math.min(dataset.highlightColIndex, row.values.length - 1)] ?? 0,
+                signed: row.signed,
+                decimals: row.decimals,
+              },
+              ...crossLinks,
+            ];
+
+            return (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar text-[10px] sm:text-[10.5px]">
+                <span className="text-[9.5px] font-semibold text-neutral-400 dark:text-neutral-500 shrink-0">
+                  {isZh ? (group.rows.length > 1 ? '同板块直达' : '关联指标') : 'Related'}
+                </span>
+                {peerItems.map((peer) => {
+                  const isCurrent = peer.id === row.id;
+                  const valText = `${peer.signed && peer.value > 0 ? '+' : ''}${peer.value.toFixed(peer.decimals)}${
                     peer.id === 'mfg_pmi' ? '' : '%'
-                  }`}
-                </span>
-              ))}
-              {analysis.unpublishedPeers.length > 0 && (
-                <span className="text-neutral-400 dark:text-neutral-500 shrink-0">
-                  {isZh
-                    ? `（${analysis.unpublishedPeers.map((p) => p.name).join('、')}当月未公布已排除）`
-                    : `(Unpublished: ${analysis.unpublishedPeers.map((p) => p.name).join(', ')})`}
-                </span>
-              )}
-            </div>
-          )}
+                  }`;
+                  return (
+                    <button
+                      key={peer.id}
+                      type="button"
+                      disabled={isCurrent}
+                      onClick={() => {
+                        if (!isCurrent && onSelectRow) {
+                          onSelectRow(peer.id);
+                        }
+                      }}
+                      title={
+                        isCurrent
+                          ? peer.name
+                          : isZh
+                          ? `点击切换至「${peer.name}」分析弹窗`
+                          : `Open ${peer.name} analysis`
+                      }
+                      className={`px-2 py-0.5 rounded-md font-mono tabular-nums shrink-0 border transition-all inline-flex items-center gap-1 ${
+                        isCurrent
+                          ? 'border-indigo-500/40 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 font-bold cursor-default'
+                          : 'border-neutral-200/80 dark:border-neutral-700/70 bg-neutral-50 dark:bg-neutral-800/60 text-blue-700 dark:text-blue-300 hover:border-blue-500/50 hover:bg-blue-500/10 hover:text-blue-800 dark:hover:text-blue-200 underline decoration-dotted underline-offset-2 cursor-pointer active:scale-95'
+                      }`}
+                    >
+                      <span>
+                        {peer.name} {valText}
+                      </span>
+                      {!isCurrent && <span className="text-[9px] opacity-75">↗</span>}
+                    </button>
+                  );
+                })}
+                {group.rows.length > 1 && analysis.unpublishedPeers.map((peer) => (
+                  <button
+                    key={peer.id}
+                    type="button"
+                    onClick={() => onSelectRow?.(peer.id)}
+                    className="px-2 py-0.5 rounded-md text-neutral-400 dark:text-neutral-500 border border-dashed border-neutral-300/70 dark:border-neutral-700 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-300 underline decoration-dotted underline-offset-2 shrink-0 cursor-pointer transition-colors"
+                  >
+                    {peer.name} ({isZh ? '当月未公布' : 'N/A'}) ↗
+                  </button>
+                ))}
+              </div>
+            );
+          })()}
         </div>
       </div>
     </div>

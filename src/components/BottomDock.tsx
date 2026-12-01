@@ -4,7 +4,7 @@ import {
   Plus,
   Heart,
   Scale,
-  Compass,
+  GraduationCap,
   X,
 } from 'lucide-react';
 import { AppSettings } from '../types/calendar';
@@ -12,7 +12,7 @@ import { getTranslation, getExtraLabels, isRtlLanguage } from '../utils/i18n';
 import { triggerHaptic } from '../utils/haptics';
 import { BACK_PRIORITY, useSystemBackLayer } from '../utils/systemBack';
 
-export type MainNavTab = 'calendar' | 'agenda' | 'focus' | 'tools' | 'settings';
+export type MainNavTab = 'calendar' | 'agenda' | 'explore' | 'tools' | 'settings';
 
 interface BottomDockProps {
   currentTab: MainNavTab;
@@ -70,22 +70,19 @@ const TodoDockIcon: React.FC<DockIconProps> = ({ active, className = '' }) => (
   </svg>
 );
 
-const FocusDockIcon: React.FC<DockIconProps> = ({ active, className = '' }) => (
+const ExploreDockIcon: React.FC<DockIconProps> = ({ active, className = '' }) => (
   <svg
     viewBox="0 0 24 24"
     fill="none"
     stroke="currentColor"
-    strokeWidth={active ? 1.9 : 1.65}
+    strokeWidth={active ? 1.95 : 1.7}
     strokeLinecap="round"
     strokeLinejoin="round"
     aria-hidden="true"
     className={className}
   >
-    <path d="M20.2 12A8.2 8.2 0 1 1 12 3.8" />
-    <path d="M16.8 12A4.8 4.8 0 1 1 12 7.2" />
-    <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
-    <path d="M12 12L19.8 4.2" />
-    <path d="M16.6 4.2H19.8V7.4" />
+    <circle cx="12" cy="12" r="8.5" />
+    <polygon points="15.4 8.6 13.7 13.7 8.6 15.4 10.3 10.3 15.4 8.6" />
   </svg>
 );
 
@@ -202,7 +199,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   }[] = [
     { id: 'calendar', label: t.navCalendar, icon: CalendarDockIcon },
     { id: 'agenda', label: t.navAgenda, icon: TodoDockIcon },
-    { id: 'focus', label: t.navFocus || t.pomoFocusSession, icon: FocusDockIcon },
+    { id: 'explore', label: t.navFocus || '探索', icon: ExploreDockIcon },
     { id: 'tools', label: t.navTools, icon: ToolsDockIcon },
   ];
 
@@ -347,7 +344,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     {
       id: 'explore',
       label: ui.fabExplore,
-      icon: Compass,
+      icon: GraduationCap,
       accent: 'bg-indigo-600 text-white shadow-[0_8px_22px_rgba(79,70,229,0.35)]',
       offsetX: isRtl ? 148 : -148,
       offsetY: -12,

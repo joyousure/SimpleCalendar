@@ -1,5 +1,16 @@
 import { Language } from '../types/calendar';
 import { fetchWithTimeout } from './network';
+import {
+  MACRO_OFFLINE_ARCHIVE,
+  mapRecordToHistory,
+  getArchiveLatestEntry,
+  getArchiveMonthlySeriesMap,
+} from '../data/macroOfflineArchive';
+import {
+  syncAndLoadMacroArchiveIdb,
+  saveLiveMacroSnapshotIdb,
+  loadLiveMacroSnapshotIdb,
+} from './offlineDb';
 
 export type MarketCategory = 'index' | 'energy' | 'metal';
 export type MarketRegion = 'cn' | 'eu' | 'asia' | 'us';
@@ -1978,18 +1989,278 @@ export interface LiveBenchmarkRates {
   isLive: boolean;
 }
 
-const RATES_CACHE_KEY = 'live_benchmark_rates_v1';
+const RATES_CACHE_KEY = 'live_benchmark_rates_v2';
+const BIG4_RATES_CACHE_KEY = 'big4_deposit_rates_v1';
 
 export const DEFAULT_DEPOSIT_RATES: LiveDepositBenchmarkRates = {
-  demand: 0.15,
-  '3m': 1.05,
-  '6m': 1.25,
-  '1y': 1.35,
-  '2y': 1.45,
-  '3y': 1.75,
-  '5y': 1.80,
-  cd3y: 2.15,
+  demand: 0.05,
+  '3m': 0.65,
+  '6m': 0.85,
+  '1y': 0.95,
+  '2y': 1.05,
+  '3y': 1.25,
+  '5y': 1.30,
+  cd3y: 1.55,
 };
+
+export interface Big4BankRateEntry {
+  bankCode: 'ICBC' | 'ABC' | 'CCB' | 'BOC';
+  bankName: string;
+  shortName: string;
+  rates: LiveDepositBenchmarkRates;
+  cd1y: number;
+  cd2y: number;
+  cd3y: number;
+  isLive: boolean;
+  sourceUrl: string;
+  effectiveDate: string;
+}
+
+export interface PbocDepositRegulationMeta {
+  decreeNumber: string;
+  title: string;
+  passedDate: string;
+  publishedDate: string;
+  effectiveDate: string;
+  dayCountBasis: number;
+  demandSettlementDates: string[];
+  cdPersonalMinYuan: number;
+  cdCorporateMinYuan: number;
+  keyRules: string[];
+}
+
+export interface Big4DepositRatesSnapshot {
+  banks: Big4BankRateEntry[];
+  consensusRates: LiveDepositBenchmarkRates;
+  lpr1Y: number;
+  lpr5Y: number;
+  regulation: PbocDepositRegulationMeta;
+  syncedAt: string;
+  utcIso: string;
+  isLive: boolean;
+}
+
+export const PBOC_2026_REGULATION_META: PbocDepositRegulationMeta = {
+  decreeNumber: '中国人民银行令〔2026〕第5号',
+  title: '《人民币存贷款利率管理规定》',
+  passedDate: '2026-10-30',
+  publishedDate: '2026-11-27',
+  effectiveDate: '2027-03-21',
+  dayCountBasis: 365,
+  demandSettlementDates: ['03-20', '06-20', '09-20', '12-20'],
+  cdPersonalMinYuan: 100000,
+  cdCorporateMinYuan: 5000000,
+  keyRules: [
+    '年利率与日利率按自然年365天折算（年利率 = 日利率 × 365，年利率 = 月利率 × 12），废止原360天折算口径。',
+    '活期存款按季结息，每季度末月20日为结息日，21日起并入本金计息（积数计息法）。',
+    '定期存款全部或部分提前支取的，支取部分按支取日挂牌活期利率计息，未提前支取部分仍按原存期及约定利率计息。',
+    '大额存单个人认购起点由20万元下调至10万元、机构由1000万元下调至500万元（自2027年3月21日起施行）。',
+  ],
+};
+
+export const DEFAULT_BIG4_DEPOSIT_SNAPSHOT: Big4DepositRatesSnapshot = {
+  banks: [
+    {
+      bankCode: 'ICBC',
+      bankName: '中国工商银行',
+      shortName: '工商银行',
+      rates: { ...DEFAULT_DEPOSIT_RATES },
+      cd1y: 1.20,
+      cd2y: 1.30,
+      cd3y: 1.55,
+      isLive: false,
+      sourceUrl: 'https://www.icbc.com.cn/',
+      effectiveDate: '2026-11-27',
+    },
+    {
+      bankCode: 'ABC',
+      bankName: '中国农业银行',
+      shortName: '农业银行',
+      rates: { ...DEFAULT_DEPOSIT_RATES },
+      cd1y: 1.20,
+      cd2y: 1.30,
+      cd3y: 1.55,
+      isLive: false,
+      sourceUrl: 'https://www.abchina.com/cn/',
+      effectiveDate: '2026-11-27',
+    },
+    {
+      bankCode: 'CCB',
+      bankName: '中国建设银行',
+      shortName: '建设银行',
+      rates: { ...DEFAULT_DEPOSIT_RATES },
+      cd1y: 1.20,
+      cd2y: 1.30,
+      cd3y: 1.55,
+      isLive: false,
+      sourceUrl: 'https://www.ccb.com/',
+      effectiveDate: '2026-11-27',
+    },
+    {
+      bankCode: 'BOC',
+      bankName: '中国银行',
+      shortName: '中国银行',
+      rates: { ...DEFAULT_DEPOSIT_RATES },
+      cd1y: 1.20,
+      cd2y: 1.30,
+      cd3y: 1.55,
+      isLive: false,
+      sourceUrl: 'https://www.boc.cn/fimarkets/lilv/fd31/',
+      effectiveDate: '2026-11-27',
+    },
+  ],
+  consensusRates: { ...DEFAULT_DEPOSIT_RATES },
+  lpr1Y: 3.0,
+  lpr5Y: 3.5,
+  regulation: PBOC_2026_REGULATION_META,
+  syncedAt: '',
+  utcIso: '',
+  isLive: false,
+};
+
+function normalizeBig4RatesMap(rawRates: Record<string, unknown> | undefined): LiveDepositBenchmarkRates {
+  const r = rawRates || {};
+  const pick = (k1: string, k2: string, fallback: number): number => {
+    const v1 = typeof r[k1] === 'number' ? (r[k1] as number) : NaN;
+    const v2 = typeof r[k2] === 'number' ? (r[k2] as number) : NaN;
+    const val = Number.isFinite(v1) ? v1 : Number.isFinite(v2) ? v2 : fallback;
+    return Number(val.toFixed(2));
+  };
+  return {
+    demand: pick('demand', 'demand', DEFAULT_DEPOSIT_RATES.demand),
+    '3m': pick('3m', 'm3', DEFAULT_DEPOSIT_RATES['3m']),
+    '6m': pick('6m', 'm6', DEFAULT_DEPOSIT_RATES['6m']),
+    '1y': pick('1y', 'y1', DEFAULT_DEPOSIT_RATES['1y']),
+    '2y': pick('2y', 'y2', DEFAULT_DEPOSIT_RATES['2y']),
+    '3y': pick('3y', 'y3', DEFAULT_DEPOSIT_RATES['3y']),
+    '5y': pick('5y', 'y5', DEFAULT_DEPOSIT_RATES['5y']),
+    cd3y: pick('cd3y', 'cd3y', DEFAULT_DEPOSIT_RATES.cd3y),
+  };
+}
+
+export function loadCachedBig4DepositRates(): Big4DepositRatesSnapshot {
+  try {
+    const raw = localStorage.getItem(BIG4_RATES_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Big4DepositRatesSnapshot;
+      if (parsed && Array.isArray(parsed.banks) && parsed.banks.length === 4) {
+        return {
+          ...DEFAULT_BIG4_DEPOSIT_SNAPSHOT,
+          ...parsed,
+          regulation: { ...PBOC_2026_REGULATION_META, ...(parsed.regulation || {}) },
+        };
+      }
+    }
+  } catch {}
+  return DEFAULT_BIG4_DEPOSIT_SNAPSHOT;
+}
+
+export async function fetchLiveBig4DepositRates(
+  forceRefresh: boolean = false
+): Promise<Big4DepositRatesSnapshot> {
+  const cached = loadCachedBig4DepositRates();
+  try {
+    const res = await fetchWithTimeout(
+      `/api/rates/deposit-big4${forceRefresh ? '?force=1' : ''}`,
+      { cache: 'no-store' },
+      7500
+    );
+    if (!res.ok) return cached;
+    const json = (await res.json()) as Record<string, unknown>;
+    const rawBanks = Array.isArray(json?.banks) ? (json.banks as Array<Record<string, unknown>>) : [];
+    if (rawBanks.length === 4) {
+      const banks: Big4BankRateEntry[] = rawBanks.map((b, idx) => {
+        const def = DEFAULT_BIG4_DEPOSIT_SNAPSHOT.banks[idx] || DEFAULT_BIG4_DEPOSIT_SNAPSHOT.banks[0];
+        const codeUpper = String(b.bankCode || def.bankCode).toUpperCase();
+        const bankCode: Big4BankRateEntry['bankCode'] =
+          codeUpper === 'ICBC' || codeUpper === 'ABC' || codeUpper === 'CCB' || codeUpper === 'BOC'
+            ? codeUpper
+            : def.bankCode;
+        const rates = normalizeBig4RatesMap(b.rates as Record<string, unknown> | undefined);
+        const cd1y = typeof b.cd1y === 'number' ? b.cd1y : Number((rates['1y'] + 0.25).toFixed(2));
+        const cd2y = typeof b.cd2y === 'number' ? b.cd2y : Number((rates['2y'] + 0.25).toFixed(2));
+        const cd3y = typeof b.cd3y === 'number' ? b.cd3y : rates.cd3y;
+        const isLiveBank =
+          typeof b.isLive === 'boolean' ? b.isLive : b.sourceType === 'live_html';
+        return {
+          bankCode,
+          bankName: typeof b.bankName === 'string' ? b.bankName : def.bankName,
+          shortName:
+            typeof b.shortName === 'string' && b.shortName.length >= 2
+              ? (b.shortName === '工行' ? '工商银行' : b.shortName === '农行' ? '农业银行' : b.shortName === '建行' ? '建设银行' : b.shortName === '中行' ? '中国银行' : b.shortName)
+              : def.shortName,
+          rates,
+          cd1y,
+          cd2y,
+          cd3y,
+          isLive: isLiveBank,
+          sourceUrl: typeof b.sourceUrl === 'string' ? b.sourceUrl : def.sourceUrl,
+          effectiveDate: typeof b.effectiveDate === 'string' ? b.effectiveDate : def.effectiveDate,
+        };
+      });
+
+      const avgKey = (k: keyof LiveDepositBenchmarkRates) =>
+        Number((banks.reduce((sum, item) => sum + item.rates[k], 0) / banks.length).toFixed(2));
+
+      const consensusRates: LiveDepositBenchmarkRates =
+        json.consensusRates && typeof json.consensusRates === 'object'
+          ? normalizeBig4RatesMap(json.consensusRates as Record<string, unknown>)
+          : {
+              demand: avgKey('demand'),
+              '3m': avgKey('3m'),
+              '6m': avgKey('6m'),
+              '1y': avgKey('1y'),
+              '2y': avgKey('2y'),
+              '3y': avgKey('3y'),
+              '5y': avgKey('5y'),
+              cd3y: avgKey('cd3y'),
+            };
+
+      const lprObj = json.lpr && typeof json.lpr === 'object' ? (json.lpr as Record<string, unknown>) : null;
+      const lpr1Y =
+        typeof json.lpr1Y === 'number'
+          ? json.lpr1Y
+          : typeof lprObj?.lpr1Y === 'number'
+          ? (lprObj.lpr1Y as number)
+          : DEFAULT_BIG4_DEPOSIT_SNAPSHOT.lpr1Y;
+      const lpr5Y =
+        typeof json.lpr5Y === 'number'
+          ? json.lpr5Y
+          : typeof lprObj?.lpr5Y === 'number'
+          ? (lprObj.lpr5Y as number)
+          : DEFAULT_BIG4_DEPOSIT_SNAPSHOT.lpr5Y;
+
+      const syncedTs = typeof json.syncedAt === 'number' ? json.syncedAt : Date.now();
+      const syncedAt =
+        typeof json.syncedAt === 'string'
+          ? json.syncedAt
+          : new Date(syncedTs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+
+      const normalized: Big4DepositRatesSnapshot = {
+        banks,
+        consensusRates,
+        lpr1Y,
+        lpr5Y,
+        regulation: PBOC_2026_REGULATION_META,
+        syncedAt,
+        utcIso: typeof json.utcIso === 'string' ? json.utcIso : new Date(syncedTs).toISOString(),
+        isLive: Boolean(json.bocLiveSynced) || banks.some((b) => b.isLive),
+      };
+      try {
+        localStorage.setItem(BIG4_RATES_CACHE_KEY, JSON.stringify(normalized));
+      } catch {}
+      const existingRates = loadCachedBenchmarkRates();
+      saveCachedBenchmarkRates({
+        ...existingRates,
+        depositRates: normalized.consensusRates,
+        lpr1Y: normalized.lpr1Y || existingRates.lpr1Y,
+        lpr5Y: normalized.lpr5Y || existingRates.lpr5Y,
+      });
+      return normalized;
+    }
+  } catch {}
+  return cached;
+}
 
 export const DEFAULT_BENCHMARK_RATES: LiveBenchmarkRates = {
   lpr1Y: 3.0,
@@ -2001,10 +2272,10 @@ export const DEFAULT_BENCHMARK_RATES: LiveBenchmarkRates = {
   firstHomeRef: 3.0,
   providentFundRate: 2.6,
   depositRates: DEFAULT_DEPOSIT_RATES,
-  publishDate: '2026-10-20',
-  publishTimeDisplay: '2026-10-20 09:00 (GMT+8)',
+  publishDate: '2026-11-20',
+  publishTimeDisplay: '2026-11-20 09:00 (GMT+8)',
   syncedAt: '',
-  sourceName: '全国银行间同业拆借中心 (CFETS)',
+  sourceName: '全国银行间同业拆借中心 (CFETS) · 工农建中四大行官网',
   isLive: false,
 };
 
@@ -2014,7 +2285,13 @@ export function loadCachedBenchmarkRates(): LiveBenchmarkRates {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (typeof parsed?.lpr1Y === 'number' && typeof parsed?.lpr5Y === 'number') {
-        return { ...DEFAULT_BENCHMARK_RATES, ...parsed };
+        const dr = parsed.depositRates as LiveDepositBenchmarkRates | undefined;
+        const staleDeposit = !dr || dr.demand >= 0.14 || dr['3y'] >= 1.70;
+        return {
+          ...DEFAULT_BENCHMARK_RATES,
+          ...parsed,
+          depositRates: staleDeposit ? DEFAULT_DEPOSIT_RATES : dr,
+        };
       }
     }
   } catch {}
@@ -2028,8 +2305,7 @@ function saveCachedBenchmarkRates(rates: LiveBenchmarkRates) {
 }
 
 /**
- * Fetch latest published Chinese LPR & benchmark lending rates from official CFETS
- * (chinamoney.com.cn) with Eastmoney DataCenter fallback (both CORS * enabled).
+ * Fetch latest published Chinese LPR & Big-4 benchmark deposit rates.
  */
 export async function fetchLiveBenchmarkRates(forceRefresh: boolean = false): Promise<LiveBenchmarkRates> {
   const cached = loadCachedBenchmarkRates();
@@ -2043,13 +2319,23 @@ export async function fetchLiveBenchmarkRates(forceRefresh: boolean = false): Pr
     second: '2-digit',
   });
 
+  const big4Promise = fetchLiveBig4DepositRates(forceRefresh).catch(() => cached);
+
   // 1. Primary: Official CFETS / PBOC Authorized LPR Feed (CORS *)
   try {
-    const res = await fetchWithTimeout(
-      `https://www.chinamoney.com.cn/ags/ms/cm-u-bk-currency/LprHis?lang=CN${cbQuery}`,
-      { cache: 'no-store' },
-      6500
-    );
+    const [res, big4Res] = await Promise.all([
+      fetchWithTimeout(
+        `https://www.chinamoney.com.cn/ags/ms/cm-u-bk-currency/LprHis?lang=CN${cbQuery}`,
+        { cache: 'no-store' },
+        6500
+      ),
+      big4Promise,
+    ]);
+    const consensusDeposit =
+      'consensusRates' in big4Res && big4Res.consensusRates
+        ? big4Res.consensusRates
+        : cached.depositRates || DEFAULT_DEPOSIT_RATES;
+
     if (res.ok) {
       const json = await res.json();
       const records = Array.isArray(json?.records) ? json.records : [];
@@ -2070,13 +2356,13 @@ export async function fetchLiveBenchmarkRates(forceRefresh: boolean = false): Pr
             prevLpr1Y: Number.isFinite(prevLpr1Y) ? Number(prevLpr1Y.toFixed(2)) : Number(lpr1Y.toFixed(2)),
             prevLpr5Y: Number.isFinite(prevLpr5Y) ? Number(prevLpr5Y.toFixed(2)) : Number(lpr5Y.toFixed(2)),
             firstHomeRef: Number(Math.max(2.6, lpr5Y - 0.5).toFixed(2)),
-            depositRates: cached.depositRates || DEFAULT_DEPOSIT_RATES,
+            depositRates: consensusDeposit,
             publishDate: pubDate,
             publishTimeDisplay: `${pubDate} 09:00 (GMT+8)`,
             syncedAt: nowStr,
             fetchedAtUtc: nowUtc,
             utcIso,
-            sourceName: '全国银行间同业拆借中心 (CFETS)',
+            sourceName: '全国银行间同业拆借中心 (CFETS) · 工农建中四大行官网',
             isLive: true,
           };
           saveCachedBenchmarkRates(snapshot);
@@ -2088,11 +2374,19 @@ export async function fetchLiveBenchmarkRates(forceRefresh: boolean = false): Pr
 
   // 2. Fallback: Eastmoney DataCenter RPTA_WEB_RATE (CORS *)
   try {
-    const res = await fetchWithTimeout(
-      `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPTA_WEB_RATE&columns=ALL&pageSize=2&sortColumns=TRADE_DATE&sortTypes=-1${cbQuery}`,
-      { cache: 'no-store' },
-      6500
-    );
+    const [res, big4Res] = await Promise.all([
+      fetchWithTimeout(
+        `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPTA_WEB_RATE&columns=ALL&pageSize=2&sortColumns=TRADE_DATE&sortTypes=-1${cbQuery}`,
+        { cache: 'no-store' },
+        6500
+      ),
+      big4Promise,
+    ]);
+    const consensusDeposit =
+      'consensusRates' in big4Res && big4Res.consensusRates
+        ? big4Res.consensusRates
+        : cached.depositRates || DEFAULT_DEPOSIT_RATES;
+
     if (res.ok) {
       const json = await res.json();
       const rows = Array.isArray(json?.result?.data) ? json.result.data : [];
@@ -2117,13 +2411,13 @@ export async function fetchLiveBenchmarkRates(forceRefresh: boolean = false): Pr
             pbocBase1Y: Number.isFinite(pbocBase1Y) && pbocBase1Y > 0 ? Number(pbocBase1Y.toFixed(2)) : cached.pbocBase1Y,
             pbocBase5Y: Number.isFinite(pbocBase5Y) && pbocBase5Y > 0 ? Number(pbocBase5Y.toFixed(2)) : cached.pbocBase5Y,
             firstHomeRef: Number(Math.max(2.6, lpr5Y - 0.5).toFixed(2)),
-            depositRates: cached.depositRates || DEFAULT_DEPOSIT_RATES,
+            depositRates: consensusDeposit,
             publishDate: rawDate,
             publishTimeDisplay: `${rawDate} 09:00 (GMT+8)`,
             syncedAt: nowStr,
             fetchedAtUtc: nowUtc,
             utcIso,
-            sourceName: '东方财富宏观利率中心',
+            sourceName: '东方财富宏观利率中心 · 工农建中四大行官网',
             isLive: true,
           };
           saveCachedBenchmarkRates(snapshot);
@@ -2132,6 +2426,22 @@ export async function fetchLiveBenchmarkRates(forceRefresh: boolean = false): Pr
       }
     }
   } catch {}
+
+  const big4Only = await big4Promise;
+  if ('consensusRates' in big4Only && big4Only.isLive) {
+    const merged: LiveBenchmarkRates = {
+      ...cached,
+      lpr1Y: big4Only.lpr1Y || cached.lpr1Y,
+      lpr5Y: big4Only.lpr5Y || cached.lpr5Y,
+      depositRates: big4Only.consensusRates,
+      syncedAt: big4Only.syncedAt || nowStr,
+      fetchedAtUtc: nowUtc,
+      utcIso,
+      isLive: true,
+    };
+    saveCachedBenchmarkRates(merged);
+    return merged;
+  }
 
   return cached;
 }
@@ -2156,7 +2466,19 @@ export type MacroIndicatorId =
   | 'hh_ml_consumer'
   | 'hh_st_consumer'
   | 'hh_st_business'
-  | 'hh_ml_business';
+  | 'hh_ml_business'
+  | 'ind_va'
+  | 'urban_unemp'
+  | 'core_cpi_row'
+  | 'fai'
+  | 'mfg_inv'
+  | 'infra_inv'
+  | 'priv_inv'
+  | 'exports'
+  | 'imports'
+  | 're_dev_inv'
+  | 'housing_starts'
+  | 'home_sales';
 
 export type MacroTimeframeKey = '6M' | '1Y' | '2Y' | '5Y' | 'MAX';
 
@@ -2211,7 +2533,7 @@ export interface MacroChartSeries {
   isLive: boolean;
 }
 
-const MACRO_CACHE_KEY = 'live_macro_indicators_v6';
+const MACRO_CACHE_KEY = 'live_macro_indicators_v7';
 const TRI_SOURCE_STORAGE_KEY = 'macro_tri_source_status_v1';
 const MACRO_CHART_MEM_CACHE = new Map<string, { ts: number; data: MacroChartSeries }>();
 
@@ -2227,508 +2549,326 @@ function getMonthsSince2016(): number {
   return Math.max(132, (now.getFullYear() - 2016) * 12 + (now.getMonth() + 1));
 }
 
-export const DEFAULT_MACRO_INDICATORS: MacroIndicator[] = [
-  {
-    id: 'cpi',
-    title: 'CPI 居民消费价格指数',
-    officialName: '中国居民消费价格指数 (CPI 同比)',
-    code: 'CPI (YoY)',
-    latestVal: '+0.7%',
-    numericValue: 0.7,
-    unit: '%',
-    signed: true,
-    decimals: 1,
-    changeMoM: '0.0%',
-    changeYoY: '+0.7%',
-    statusTag: '温和复苏',
-    statusColor: 'text-purple-600 bg-purple-500/10 border-purple-500/20',
-    statPeriod: '2026年10月',
-    publishDate: '2026年11月09日',
-    updateDate: '2026年11月09日',
-    source: '国家统计局官方发布',
-    summary: '核心 CPI 运行平稳，食品及文旅服务消费保持韧性，居民消费物价延续温和修复态势。',
-    benchmarkValue: 2.0,
-    benchmarkLabel: '温和通胀锚',
-    secondaryLabel: '城市 / 农村同比',
-    secondaryVal: '+0.7% / +0.7%',
-    isLive: false,
-    history: [
-      { period: '2024-04', value: 0.3 },
-      { period: '2024-07', value: 0.5 },
-      { period: '2024-10', value: 0.3 },
-      { period: '2025-01', value: 0.5 },
-      { period: '2025-04', value: 0.4 },
-      { period: '2025-07', value: 0.6 },
-      { period: '2025-10', value: 0.7 },
-      { period: '2026-01', value: 0.6 },
-      { period: '2026-04', value: 0.8 },
-      { period: '2026-07', value: 0.8 },
-      { period: '2026-09', value: 0.9 },
-      { period: '2026-10', value: 0.7 },
-    ],
-  },
-  {
-    id: 'pce',
-    title: 'PCE 核心个人消费物价',
-    officialName: '美国核心个人消费支出物价指数 (Core PCE)',
-    code: 'Core PCE (YoY)',
-    latestVal: '+2.1%',
-    numericValue: 2.1,
-    unit: '%',
-    signed: true,
-    decimals: 1,
-    changeMoM: '+0.1%',
-    changeYoY: '+2.1%',
-    statusTag: '接近通胀目标',
-    statusColor: 'text-blue-600 bg-blue-500/10 border-blue-500/20',
-    statPeriod: '2026年09月',
-    publishDate: '2026年10月30日',
-    updateDate: '2026年10月30日',
-    source: '美国商务部经济分析局 (BEA)',
-    summary: '消费支出物价平稳回落至 2% 政策目标区间附近，全球主要央行具备更充裕的货币政策空间。',
-    benchmarkValue: 2.0,
-    benchmarkLabel: '美联储目标',
-    isLive: false,
-    history: [
-      { period: '2024-04', value: 2.8 },
-      { period: '2024-07', value: 2.6 },
-      { period: '2024-10', value: 2.7 },
-      { period: '2025-01', value: 2.6 },
-      { period: '2025-04', value: 2.5 },
-      { period: '2025-07', value: 2.4 },
-      { period: '2025-10', value: 2.3 },
-      { period: '2026-01', value: 2.2 },
-      { period: '2026-04', value: 2.2 },
-      { period: '2026-07', value: 2.1 },
-      { period: '2026-09', value: 2.1 },
-      { period: '2026-10', value: 2.1 },
-    ],
-  },
-  {
-    id: 'ppi',
-    title: 'PPI 工业生产者出厂价格',
-    officialName: '中国工业生产者出厂价格指数 (PPI 同比)',
-    code: 'PPI (YoY)',
-    latestVal: '+5.7%',
-    numericValue: 5.7,
-    unit: '%',
-    signed: true,
-    decimals: 1,
-    changeMoM: '+0.7%',
-    changeYoY: '+5.7%',
-    statusTag: '延续回升态势',
-    statusColor: 'text-indigo-600 bg-indigo-500/10 border-indigo-500/20',
-    statPeriod: '2026年10月',
-    publishDate: '2026年11月09日',
-    updateDate: '2026年11月09日',
-    source: '国家统计局官方发布',
-    summary: '受国际大宗商品及国内工业需求改善带动，工业品出厂价格同比上行，上游行业盈利延续修复。',
-    benchmarkValue: 0,
-    benchmarkLabel: '零增长轴',
-    secondaryLabel: '当月定基指数',
-    secondaryVal: '105.7',
-    isLive: false,
-    history: [
-      { period: '2025-05', value: -3.3 },
-      { period: '2025-07', value: -3.6 },
-      { period: '2025-09', value: -2.3 },
-      { period: '2025-11', value: -2.2 },
-      { period: '2026-01', value: -1.4 },
-      { period: '2026-03', value: 0.5 },
-      { period: '2026-05', value: 3.9 },
-      { period: '2026-07', value: 3.5 },
-      { period: '2026-08', value: 3.8 },
-      { period: '2026-09', value: 5.0 },
-      { period: '2026-10', value: 5.7 },
-    ],
-  },
-  {
-    id: 'pmi',
-    title: 'PMI 官方制造业采购经理指数',
-    officialName: '中国官方制造业采购经理指数 (PMI)',
-    code: 'Manufacturing PMI',
-    latestVal: '49.3%',
-    numericValue: 49.3,
-    unit: '%',
-    signed: false,
-    decimals: 1,
-    changeMoM: '-0.8%',
-    changeYoY: '-0.5%',
-    statusTag: '临界区间波动',
-    statusColor: 'text-emerald-600 bg-emerald-500/10 border-emerald-500/20',
-    statPeriod: '2026年10月',
-    publishDate: '2026年10月31日',
-    updateDate: '2026年10月31日',
-    source: '国家统计局服务业调查中心',
-    summary: '制造业景气水平在荣枯线附近小幅波动，装备制造与高技术产业新订单保持扩张结构。',
-    benchmarkValue: 50.0,
-    benchmarkLabel: '50% 荣枯线',
-    secondaryLabel: '非制造业 PMI',
-    secondaryVal: '49.7%',
-    isLive: false,
-    history: [
-      { period: '2024-06', value: 49.5 },
-      { period: '2024-10', value: 50.1 },
-      { period: '2025-02', value: 50.2 },
-      { period: '2025-06', value: 49.7 },
-      { period: '2025-10', value: 49.8 },
-      { period: '2026-02', value: 49.6 },
-      { period: '2026-05', value: 50.0 },
-      { period: '2026-07', value: 49.5 },
-      { period: '2026-08', value: 49.8 },
-      { period: '2026-09', value: 50.1 },
-      { period: '2026-10', value: 49.3 },
-    ],
-  },
-  {
-    id: 'tsf',
-    title: 'TSF 社会融资规模存量',
-    officialName: '中国社会融资规模存量同比增速 (TSF YoY)',
-    code: 'TSF Stock YoY',
-    latestVal: '469.16 万亿',
-    numericValue: 469.16,
-    unit: ' 万亿',
-    signed: false,
-    decimals: 2,
-    changeMoM: '+0.1 个百分点',
-    changeYoY: '+7.2%',
-    statusTag: '信用平稳扩张',
-    statusColor: 'text-emerald-600 bg-emerald-500/10 border-emerald-500/20',
-    statPeriod: '2026年10月',
-    publishDate: '2026年11月13日',
-    updateDate: '2026年11月13日',
-    source: '中国人民银行 · 第一财经 · 华尔街日报中文网',
-    summary: '政府债券发行与企业中长期信贷形成双轮驱动，2026年10月末社融存量达469.16万亿元、同比增长7.2%（环比上月+0.1个百分点；9月末468.17万亿元/+7.1%，8月末464.80万亿元/+7.2%）；走势图按社融存量同比增速(%)展示（2016至今）。',
-    secondaryLabel: '存量规模 / 同比',
-    secondaryVal: '469.16 万亿 / +7.2%',
-    isLive: false,
-    history: [
-      { period: '2016-01', value: 141.57 }, { period: '2016-02', value: 142.52 }, { period: '2016-03', value: 144.75 }, { period: '2016-04', value: 145.59 },
-      { period: '2016-05', value: 146.33 }, { period: '2016-06', value: 147.99 }, { period: '2016-07', value: 148.37 }, { period: '2016-08', value: 149.81 },
-      { period: '2016-09', value: 151.51 }, { period: '2016-10', value: 152.43 }, { period: '2016-11', value: 154.35 }, { period: '2016-12', value: 156.00 },
-      { period: '2017-01', value: 159.61 }, { period: '2017-02', value: 160.69 }, { period: '2017-03', value: 162.80 }, { period: '2017-04', value: 164.14 },
-      { period: '2017-05', value: 165.17 }, { period: '2017-06', value: 166.86 }, { period: '2017-07', value: 167.95 }, { period: '2017-08', value: 169.36 },
-      { period: '2017-09', value: 171.14 }, { period: '2017-10', value: 172.11 }, { period: '2017-11', value: 173.66 }, { period: '2017-12', value: 174.71 },
-      { period: '2018-01', value: 185.77 }, { period: '2018-02', value: 186.92 }, { period: '2018-03', value: 188.37 }, { period: '2018-04', value: 190.02 },
-      { period: '2018-05', value: 190.94 }, { period: '2018-06', value: 192.37 }, { period: '2018-07', value: 193.46 }, { period: '2018-08', value: 195.24 },
-      { period: '2018-09', value: 197.27 }, { period: '2018-10', value: 197.89 }, { period: '2018-11', value: 199.29 }, { period: '2018-12', value: 200.75 },
-      { period: '2019-01', value: 231.55 }, { period: '2019-02', value: 232.41 }, { period: '2019-03', value: 235.24 }, { period: '2019-04', value: 236.81 },
-      { period: '2019-05', value: 238.50 }, { period: '2019-06', value: 241.05 }, { period: '2019-07', value: 242.19 }, { period: '2019-08', value: 244.31 },
-      { period: '2019-09', value: 246.68 }, { period: '2019-10', value: 247.42 }, { period: '2019-11', value: 249.27 }, { period: '2019-12', value: 251.41 },
-      { period: '2020-01', value: 256.34 }, { period: '2020-02', value: 257.17 }, { period: '2020-03', value: 262.27 }, { period: '2020-04', value: 265.22 },
-      { period: '2020-05', value: 268.38 }, { period: '2020-06', value: 271.78 }, { period: '2020-07', value: 273.33 }, { period: '2020-08', value: 276.73 },
-      { period: '2020-09', value: 280.05 }, { period: '2020-10', value: 281.25 }, { period: '2020-11', value: 283.25 }, { period: '2020-12', value: 284.75 },
-      { period: '2021-01', value: 289.74 }, { period: '2021-02', value: 291.36 }, { period: '2021-03', value: 294.56 }, { period: '2021-04', value: 296.15 },
-      { period: '2021-05', value: 297.98 }, { period: '2021-06', value: 301.56 }, { period: '2021-07', value: 302.47 }, { period: '2021-08', value: 305.29 },
-      { period: '2021-09', value: 308.05 }, { period: '2021-10', value: 309.45 }, { period: '2021-11', value: 311.90 }, { period: '2021-12', value: 314.12 },
-      { period: '2022-01', value: 320.03 }, { period: '2022-02', value: 321.12 }, { period: '2022-03', value: 325.63 }, { period: '2022-04', value: 326.47 },
-      { period: '2022-05', value: 329.20 }, { period: '2022-06', value: 334.28 }, { period: '2022-07', value: 334.90 }, { period: '2022-08', value: 337.22 },
-      { period: '2022-09', value: 340.65 }, { period: '2022-10', value: 341.42 }, { period: '2022-11', value: 343.19 }, { period: '2022-12', value: 344.22 },
-      { period: '2023-01', value: 350.93 }, { period: '2023-02', value: 353.97 }, { period: '2023-03', value: 359.02 }, { period: '2023-04', value: 359.95 },
-      { period: '2023-05', value: 361.42 }, { period: '2023-06', value: 365.45 }, { period: '2023-07', value: 365.77 }, { period: '2023-08', value: 368.61 },
-      { period: '2023-09', value: 372.50 }, { period: '2023-10', value: 374.17 }, { period: '2023-11', value: 376.39 }, { period: '2023-12', value: 378.08 },
-      { period: '2024-01', value: 384.32 }, { period: '2024-02', value: 385.71 }, { period: '2024-03', value: 390.32 }, { period: '2024-04', value: 389.93 },
-      { period: '2024-05', value: 391.93 }, { period: '2024-06', value: 395.10 }, { period: '2024-07', value: 395.72 }, { period: '2024-08', value: 398.56 },
-      { period: '2024-09', value: 402.19 }, { period: '2024-10', value: 403.45 }, { period: '2024-11', value: 405.60 }, { period: '2024-12', value: 408.34 },
-      { period: '2025-01', value: 415.19 }, { period: '2025-02', value: 417.29 }, { period: '2025-03', value: 422.97 }, { period: '2025-04', value: 424.00 },
-      { period: '2025-05', value: 426.16 }, { period: '2025-06', value: 430.24 }, { period: '2025-07', value: 431.25 }, { period: '2025-08', value: 433.65 },
-      { period: '2025-09', value: 437.08 }, { period: '2025-10', value: 437.71 }, { period: '2025-11', value: 440.07 }, { period: '2025-12', value: 442.12 },
-      { period: '2026-01', value: 449.11 }, { period: '2026-02', value: 451.40 }, { period: '2026-03', value: 456.46 }, { period: '2026-04', value: 456.88 },
-      { period: '2026-05', value: 458.81 }, { period: '2026-06', value: 462.06 }, { period: '2026-07', value: 463.28 }, { period: '2026-08', value: 464.80 },
-      { period: '2026-09', value: 468.17 }, { period: '2026-10', value: 469.16 },
-    ],
-    yoyHistory: [
-      { period: '2016-01', value: 13.1 }, { period: '2016-02', value: 12.7 }, { period: '2016-03', value: 13.4 }, { period: '2016-04', value: 13.1 },
-      { period: '2016-05', value: 12.6 }, { period: '2016-06', value: 12.4 }, { period: '2016-07', value: 12.2 }, { period: '2016-08', value: 12.3 },
-      { period: '2016-09', value: 12.5 }, { period: '2016-10', value: 12.8 }, { period: '2016-11', value: 13.3 }, { period: '2016-12', value: 12.8 },
-      { period: '2017-01', value: 12.7 }, { period: '2017-02', value: 12.8 }, { period: '2017-03', value: 12.5 }, { period: '2017-04', value: 12.7 },
-      { period: '2017-05', value: 12.9 }, { period: '2017-06', value: 12.8 }, { period: '2017-07', value: 13.2 }, { period: '2017-08', value: 13.1 },
-      { period: '2017-09', value: 13.0 }, { period: '2017-10', value: 12.9 }, { period: '2017-11', value: 12.5 }, { period: '2017-12', value: 12.0 },
-      { period: '2018-01', value: 12.7 }, { period: '2018-02', value: 12.7 }, { period: '2018-03', value: 11.9 }, { period: '2018-04', value: 11.9 },
-      { period: '2018-05', value: 11.6 }, { period: '2018-06', value: 11.1 }, { period: '2018-07', value: 10.8 }, { period: '2018-08', value: 10.8 },
-      { period: '2018-09', value: 10.6 }, { period: '2018-10', value: 10.2 }, { period: '2018-11', value: 9.9 }, { period: '2018-12', value: 9.8 },
-      { period: '2019-01', value: 10.9 }, { period: '2019-02', value: 10.6 }, { period: '2019-03', value: 11.2 }, { period: '2019-04', value: 10.8 },
-      { period: '2019-05', value: 11.0 }, { period: '2019-06', value: 11.2 }, { period: '2019-07', value: 10.8 }, { period: '2019-08', value: 10.7 },
-      { period: '2019-09', value: 10.7 }, { period: '2019-10', value: 10.6 }, { period: '2019-11', value: 10.7 }, { period: '2019-12', value: 10.7 },
-      { period: '2020-01', value: 10.7 }, { period: '2020-02', value: 10.7 }, { period: '2020-03', value: 11.5 }, { period: '2020-04', value: 12.0 },
-      { period: '2020-05', value: 12.5 }, { period: '2020-06', value: 12.8 }, { period: '2020-07', value: 12.9 }, { period: '2020-08', value: 13.3 },
-      { period: '2020-09', value: 13.5 }, { period: '2020-10', value: 13.7 }, { period: '2020-11', value: 13.6 }, { period: '2020-12', value: 13.3 },
-      { period: '2021-01', value: 13.0 }, { period: '2021-02', value: 13.3 }, { period: '2021-03', value: 12.3 }, { period: '2021-04', value: 11.7 },
-      { period: '2021-05', value: 11.0 }, { period: '2021-06', value: 11.0 }, { period: '2021-07', value: 10.7 }, { period: '2021-08', value: 10.3 },
-      { period: '2021-09', value: 10.0 }, { period: '2021-10', value: 10.0 }, { period: '2021-11', value: 10.1 }, { period: '2021-12', value: 10.3 },
-      { period: '2022-01', value: 10.5 }, { period: '2022-02', value: 10.2 }, { period: '2022-03', value: 10.5 }, { period: '2022-04', value: 10.2 },
-      { period: '2022-05', value: 10.5 }, { period: '2022-06', value: 10.8 }, { period: '2022-07', value: 10.7 }, { period: '2022-08', value: 10.5 },
-      { period: '2022-09', value: 10.6 }, { period: '2022-10', value: 10.3 }, { period: '2022-11', value: 10.0 }, { period: '2022-12', value: 9.6 },
-      { period: '2023-01', value: 9.4 }, { period: '2023-02', value: 9.9 }, { period: '2023-03', value: 10.0 }, { period: '2023-04', value: 10.0 },
-      { period: '2023-05', value: 9.5 }, { period: '2023-06', value: 9.0 }, { period: '2023-07', value: 8.9 }, { period: '2023-08', value: 9.0 },
-      { period: '2023-09', value: 9.0 }, { period: '2023-10', value: 9.3 }, { period: '2023-11', value: 9.4 }, { period: '2023-12', value: 9.5 },
-      { period: '2024-01', value: 9.5 }, { period: '2024-02', value: 9.0 }, { period: '2024-03', value: 8.7 }, { period: '2024-04', value: 8.3 },
-      { period: '2024-05', value: 8.4 }, { period: '2024-06', value: 8.1 }, { period: '2024-07', value: 8.2 }, { period: '2024-08', value: 8.1 },
-      { period: '2024-09', value: 8.0 }, { period: '2024-10', value: 7.8 }, { period: '2024-11', value: 7.8 }, { period: '2024-12', value: 8.0 },
-      { period: '2025-01', value: 8.0 }, { period: '2025-02', value: 8.2 }, { period: '2025-03', value: 8.4 }, { period: '2025-04', value: 8.7 },
-      { period: '2025-05', value: 8.7 }, { period: '2025-06', value: 8.9 }, { period: '2025-07', value: 9.0 }, { period: '2025-08', value: 8.8 },
-      { period: '2025-09', value: 8.7 }, { period: '2025-10', value: 8.5 }, { period: '2025-11', value: 8.5 }, { period: '2025-12', value: 8.3 },
-      { period: '2026-01', value: 8.2 }, { period: '2026-02', value: 8.2 }, { period: '2026-03', value: 7.9 }, { period: '2026-04', value: 7.8 },
-      { period: '2026-05', value: 7.7 }, { period: '2026-06', value: 7.4 }, { period: '2026-07', value: 7.4 }, { period: '2026-08', value: 7.2 },
-      { period: '2026-09', value: 7.1 }, { period: '2026-10', value: 7.2 },
-    ],
-  },
-  {
-    id: 'mlf',
-    title: 'MLF 1年期中期借贷便利',
-    officialName: '1年期中期借贷便利操作利率 (MLF)',
-    code: 'PBOC 1Y MLF',
-    latestVal: '2.00%',
-    numericValue: 2.0,
-    unit: '%',
-    signed: false,
-    decimals: 2,
-    changeMoM: '持平',
-    changeYoY: '-0.50%',
-    statusTag: '流动性充裕合理',
-    statusColor: 'text-amber-600 bg-amber-500/10 border-amber-500/20',
-    statPeriod: '2026年10月',
-    publishDate: '2026年10月26日',
-    updateDate: '2026年10月26日',
-    source: '中国人民银行公开市场业务',
-    summary: '央行保持银行体系流动性合理充裕，协同 LPR 报价机制持续引导社会综合融资成本稳中有降。',
-    benchmarkValue: 2.0,
-    benchmarkLabel: '当前操作基准',
-    isLive: false,
-    history: [
-      { period: '2024-03', value: 2.5 },
-      { period: '2024-06', value: 2.5 },
-      { period: '2024-07', value: 2.3 },
-      { period: '2024-09', value: 2.0 },
-      { period: '2024-12', value: 2.0 },
-      { period: '2025-04', value: 2.0 },
-      { period: '2025-08', value: 2.0 },
-      { period: '2025-12', value: 2.0 },
-      { period: '2026-04', value: 2.0 },
-      { period: '2026-07', value: 2.0 },
-      { period: '2026-10', value: 2.0 },
-    ],
-  },
-  {
-    id: 'cn10y',
-    title: '中国10年期国债',
-    officialName: '中国 10 年期国债到期收益率',
-    code: 'CN 10Y Yield',
-    latestVal: '1.79%',
-    numericValue: 1.79,
-    unit: '%',
-    signed: false,
-    decimals: 2,
-    changeMoM: '+3 bps',
-    changeYoY: '+1 bps',
-    statusTag: '中债利率锚',
-    statusColor: 'text-cyan-600 bg-cyan-500/10 border-cyan-500/20',
-    statPeriod: '2026年10月',
-    publishDate: '2026年10月30日',
-    updateDate: '2026年10月30日',
-    source: '中债估值中心 · 第一财经 · 华尔街日报中文网',
-    summary: '中国 10 年期国债收益率曲线维持低位稳健运行，长端利率债配置需求平稳。',
-    benchmarkValue: 1.75,
-    benchmarkLabel: '中债均值参考',
-    secondaryLabel: '5年 / 30年期中债',
-    secondaryVal: '1.52% / 2.21%',
-    isLive: false,
-    history: [
-      { period: '2025-10', value: 1.78 },
-      { period: '2025-12', value: 1.72 },
-      { period: '2026-02', value: 1.66 },
-      { period: '2026-04', value: 1.71 },
-      { period: '2026-06', value: 1.75 },
-      { period: '2026-08', value: 1.76 },
-      { period: '2026-09', value: 1.77 },
-      { period: '2026-10', value: 1.79 },
-    ],
-  },
-  {
-    id: 'us10y',
-    title: '美国10年期国债',
-    officialName: '美国 10 年期国债到期收益率',
-    code: 'US 10Y Yield',
-    latestVal: '4.12%',
-    numericValue: 4.12,
-    unit: '%',
-    signed: false,
-    decimals: 2,
-    changeMoM: '+4 bps',
-    changeYoY: '-7 bps',
-    statusTag: '全球定价锚',
-    statusColor: 'text-sky-600 bg-sky-500/10 border-sky-500/20',
-    statPeriod: '2026年10月',
-    publishDate: '2026年10月30日',
-    updateDate: '2026年10月30日',
-    source: '美国财政部 · 第一财经 · 华尔街日报中文网',
-    summary: '美债长端收益率反映通胀预期与利率路径博弈，持续牵动全球权益资产与美元汇率估值。',
-    benchmarkValue: 4.15,
-    benchmarkLabel: '美债均衡参考',
-    secondaryLabel: '2年 / 30年期美债',
-    secondaryVal: '3.94% / 4.58%',
-    isLive: false,
-    history: [
-      { period: '2025-10', value: 4.19 },
-      { period: '2025-12', value: 4.24 },
-      { period: '2026-02', value: 4.18 },
-      { period: '2026-04', value: 4.22 },
-      { period: '2026-06', value: 4.15 },
-      { period: '2026-08', value: 4.08 },
-      { period: '2026-09', value: 4.10 },
-      { period: '2026-10', value: 4.12 },
-    ],
-  },
-  {
-    id: 'rscg',
-    title: 'RSCG 社会消费品零售总额',
-    officialName: '中国社会消费品零售总额同比增速 (RSCG YoY)',
-    code: 'RSCG · 社零同比',
-    latestVal: '4.65 万亿',
-    numericValue: 4.65,
-    unit: ' 万亿',
-    signed: false,
-    decimals: 2,
-    changeMoM: '同比 +0.4%',
-    changeYoY: '+0.4%',
-    statusTag: '消费平稳运行',
-    statusColor: 'text-orange-600 bg-orange-500/10 border-orange-500/20',
-    statPeriod: '2026年10月',
-    publishDate: '2026年11月16日',
-    updateDate: '2026年11月16日',
-    source: '国家统计局官方发布',
-    summary: '商品零售与餐饮文旅消费保持韧性，以旧换新政策及假日促销共同支撑消费市场基本盘；走势图按当月同比增速(%)展示。',
-    secondaryLabel: '年内累计总额',
-    secondaryVal: '41.65 万亿',
-    isLive: false,
-    history: [
-      { period: '2025-10', value: 2.9 },
-      { period: '2025-11', value: 1.3 },
-      { period: '2025-12', value: 0.9 },
-      { period: '2026-02', value: 2.8 },
-      { period: '2026-03', value: 1.7 },
-      { period: '2026-04', value: 0.2 },
-      { period: '2026-05', value: -0.6 },
-      { period: '2026-06', value: 1.0 },
-      { period: '2026-07', value: 0.6 },
-      { period: '2026-08', value: 0.4 },
-      { period: '2026-09', value: 1.1 },
-      { period: '2026-10', value: 0.4 },
-    ],
-    yoyHistory: [
-      { period: '2025-10', value: 2.9 },
-      { period: '2025-11', value: 1.3 },
-      { period: '2025-12', value: 0.9 },
-      { period: '2026-02', value: 2.8 },
-      { period: '2026-03', value: 1.7 },
-      { period: '2026-04', value: 0.2 },
-      { period: '2026-05', value: -0.6 },
-      { period: '2026-06', value: 1.0 },
-      { period: '2026-07', value: 0.6 },
-      { period: '2026-08', value: 0.4 },
-      { period: '2026-09', value: 1.1 },
-      { period: '2026-10', value: 0.4 },
-    ],
-  },
-  {
-    id: 'unemployment',
-    title: '青年失业率 (16-24岁不含在校生)',
-    officialName: '16-24岁青年调查失业率 (不含在校生)',
-    code: 'Youth Unemployment',
-    latestVal: '15.3%',
-    numericValue: 15.3,
-    unit: '%',
-    signed: false,
-    decimals: 1,
-    changeMoM: '-0.4%',
-    changeYoY: '-1.8%',
-    statusTag: '季节性高点回落',
-    statusColor: 'text-rose-600 bg-rose-500/10 border-rose-500/20',
-    statPeriod: '2026年10月',
-    publishDate: '2026年11月16日',
-    updateDate: '2026年11月16日',
-    source: '国家统计局劳动力调查',
-    summary: '随秋季招聘季推进及新质生产力岗位吸纳增强，毕业季后的青年失业率呈现季节性稳步回落。',
-    benchmarkValue: 15.0,
-    benchmarkLabel: '季节观察线',
-    isLive: false,
-    history: [
-      { period: '2024-04', value: 14.7 },
-      { period: '2024-07', value: 17.1 },
-      { period: '2024-08', value: 18.8 },
-      { period: '2024-10', value: 17.1 },
-      { period: '2025-01', value: 16.1 },
-      { period: '2025-04', value: 15.8 },
-      { period: '2025-07', value: 17.6 },
-      { period: '2025-10', value: 16.5 },
-      { period: '2026-01', value: 15.9 },
-      { period: '2026-04', value: 14.8 },
-      { period: '2026-07', value: 17.1 },
-      { period: '2026-09', value: 15.7 },
-      { period: '2026-10', value: 15.3 },
-    ],
-  },
-  {
-    id: 'household_loans',
-    title: '住户贷款 住户信贷结构与同比',
-    officialName: '中国住户部门人民币贷款分项同比 (2016–2026)',
-    code: 'Household Loans',
-    latestVal: '-0.8%',
-    numericValue: -0.8,
-    unit: '%',
-    signed: true,
-    decimals: 1,
-    changeMoM: '3项创2018来新低',
-    changeYoY: '-0.8%',
-    statusTag: '经营正增 · 消费承压',
-    statusColor: 'text-teal-600 bg-teal-500/10 border-teal-500/20',
-    statPeriod: '2026年10月',
-    publishDate: '2026年11月11日',
-    updateDate: '2026年11月11日',
-    source: '中国人民银行金融统计数据',
-    summary: '涵盖2016年至今中长期消费（以房贷为主）、短期消费、短期经营及中长期经营四类住户贷款余额同比走势，当前仅中长期经营贷维持正增长（+6.4%）。',
-    benchmarkValue: 0,
-    benchmarkLabel: '零增长轴',
-    secondaryLabel: '包含子项',
-    secondaryVal: '消费与经营 4 项',
-    isLive: false,
-    history: [
-      { period: '2016-12', value: 23.5 },
-      { period: '2017-12', value: 21.4 },
-      { period: '2018-12', value: 18.2 },
-      { period: '2019-12', value: 15.5 },
-      { period: '2020-12', value: 14.2 },
-      { period: '2021-12', value: 12.5 },
-      { period: '2022-12', value: 5.4 },
-      { period: '2023-12', value: 5.1 },
-      { period: '2024-12', value: 2.6 },
-      { period: '2025-12', value: 1.0 },
-      { period: '2026-10', value: -0.8 },
-    ],
-  },
-  {
-    id: 'major_macro',
-    title: '主要宏观经济指标 13个月景气热力矩阵',
-    officialName: '中国主要宏观经济指标月度景气热力图',
-    code: 'Macro Matrix',
-    latestVal: '16项指标',
-    numericValue: 16,
-    unit: '项',
-    signed: false,
-    decimals: 0,
-    changeMoM: '生产·消费·投资·物价',
-    changeYoY: '2025.10–2026.10',
-    statusTag: '13个月热力矩阵',
-    statusColor: 'text-rose-600 bg-rose-500/10 border-rose-500/20',
-    statPeriod: '2026年10月',
-    publishDate: '2026年11月16日',
-    updateDate: '2026年11月16日',
-    source: '国家统计局 · 海关总署',
-    summary: '按各指标自身13个月均值着色，集中呈现生产就业、消费、投资、外贸、物价与房地产六大板块月度变化。',
-    isLive: false,
-    history: [],
-  },
-];
+export const DEFAULT_MACRO_INDICATORS: MacroIndicator[] = (() => {
+  const latestPce = getArchiveLatestEntry(MACRO_OFFLINE_ARCHIVE.core.pce);
+  const latestPmi = getArchiveLatestEntry(MACRO_OFFLINE_ARCHIVE.core.pmi);
+  const latestNmakePmi = getArchiveLatestEntry(MACRO_OFFLINE_ARCHIVE.core.nmakePmi);
+  const latestCn10y = getArchiveLatestEntry(MACRO_OFFLINE_ARCHIVE.core.cn10y);
+  const latestCn5y = getArchiveLatestEntry(MACRO_OFFLINE_ARCHIVE.core.cn5y);
+  const latestCn30y = getArchiveLatestEntry(MACRO_OFFLINE_ARCHIVE.core.cn30y);
+  const latestUs10y = getArchiveLatestEntry(MACRO_OFFLINE_ARCHIVE.core.us10y);
+  const latestUs2y = getArchiveLatestEntry(MACRO_OFFLINE_ARCHIVE.core.us2y);
+  const latestUs30y = getArchiveLatestEntry(MACRO_OFFLINE_ARCHIVE.core.us30y);
+
+  const pceVal = latestPce?.value ?? 3.26;
+  const pmiVal = latestPmi?.value ?? 49.4;
+  const nmakeVal = latestNmakePmi?.value ?? 49.7;
+  const cn10yVal = latestCn10y?.value ?? 1.60;
+  const us10yVal = latestUs10y?.value ?? 4.94;
+
+  return [
+    {
+      id: 'cpi',
+      title: 'CPI 居民消费价格指数',
+      officialName: '中国居民消费价格指数 (CPI 同比)',
+      code: 'CPI (YoY)',
+      latestVal: '+0.7%',
+      numericValue: 0.7,
+      unit: '%',
+      signed: true,
+      decimals: 1,
+      changeMoM: '0.0% (持平)',
+      changeYoY: '+0.7%',
+      statusTag: '温和复苏',
+      statusColor: 'text-purple-600 bg-purple-500/10 border-purple-500/20',
+      statPeriod: '2026年10月',
+      publishDate: '2026年11月09日',
+      updateDate: '2026年11月09日',
+      source: '国家统计局 · 第一财经 · 华尔街日报中文网',
+      summary: '核心 CPI 运行平稳，食品及文旅服务消费保持韧性，已内置 2016年1月至2026年10月全部已公布月度离线校准序列。',
+      benchmarkValue: 2.0,
+      benchmarkLabel: '温和通胀锚',
+      secondaryLabel: '城市 / 农村同比',
+      secondaryVal: '+0.7% / +0.7%',
+      isLive: false,
+      history: mapRecordToHistory(MACRO_OFFLINE_ARCHIVE.core.cpi, 1),
+    },
+    {
+      id: 'pce',
+      title: 'PCE 核心个人消费物价',
+      officialName: '美国核心个人消费支出物价指数 (Core PCE)',
+      code: 'Core PCE (YoY)',
+      latestVal: `+${pceVal.toFixed(2)}%`,
+      numericValue: pceVal,
+      unit: '%',
+      signed: true,
+      decimals: 2,
+      changeMoM: '+0.12 个百分点',
+      changeYoY: `+${pceVal.toFixed(2)}%`,
+      statusTag: '核心粘性观察',
+      statusColor: 'text-blue-600 bg-blue-500/10 border-blue-500/20',
+      statPeriod: '2026年10月',
+      publishDate: '2026年11月27日',
+      updateDate: '2026年11月27日',
+      source: '美国商务部经济分析局 (BEA) · 美联储 FRED',
+      summary: '基于美联储 FRED PCEPILFE（剔除食品和能源）官方指数逐月同比精算，已内置 2016年1月至2026年10月完整离线校准序列。',
+      benchmarkValue: 2.0,
+      benchmarkLabel: '美联储目标',
+      isLive: false,
+      history: mapRecordToHistory(MACRO_OFFLINE_ARCHIVE.core.pce, 2),
+    },
+    {
+      id: 'ppi',
+      title: 'PPI 工业生产者出厂价格',
+      officialName: '中国工业生产者出厂价格指数 (PPI 同比)',
+      code: 'PPI (YoY)',
+      latestVal: '+5.7%',
+      numericValue: 5.7,
+      unit: '%',
+      signed: true,
+      decimals: 1,
+      changeMoM: '+0.7 个百分点',
+      changeYoY: '+5.7%',
+      statusTag: '延续回升态势',
+      statusColor: 'text-indigo-600 bg-indigo-500/10 border-indigo-500/20',
+      statPeriod: '2026年10月',
+      publishDate: '2026年11月09日',
+      updateDate: '2026年11月09日',
+      source: '国家统计局 · 第一财经 · 华尔街日报中文网',
+      summary: '受国际大宗商品及国内工业需求改善带动，工业品出厂价格同比上行；已内置 2016年1月至2026年10月全部已公布历史序列。',
+      benchmarkValue: 0,
+      benchmarkLabel: '零增长轴',
+      secondaryLabel: '当月定基指数',
+      secondaryVal: '105.7',
+      isLive: false,
+      history: mapRecordToHistory(MACRO_OFFLINE_ARCHIVE.core.ppi, 1),
+    },
+    {
+      id: 'pmi',
+      title: 'PMI 官方制造业采购经理指数',
+      officialName: '中国官方制造业采购经理指数 (PMI)',
+      code: 'Manufacturing PMI',
+      latestVal: `${pmiVal.toFixed(1)}%`,
+      numericValue: pmiVal,
+      unit: '%',
+      signed: false,
+      decimals: 1,
+      changeMoM: '+0.1%',
+      changeYoY: '+0.2%',
+      statusTag: pmiVal >= 50 ? '位于扩张区间' : '临界区间波动',
+      statusColor: 'text-emerald-600 bg-emerald-500/10 border-emerald-500/20',
+      statPeriod: '2026年11月',
+      publishDate: '2026年11月30日',
+      updateDate: '2026年11月30日',
+      source: '国家统计局服务业调查中心 · 第一财经 · 华尔街日报中文网',
+      summary: '2026年11月官方制造业PMI为49.4%（环比+0.1个百分点），非制造业PMI为49.7%，已内置2016年1月至2026年11月全部官方月度数据。',
+      benchmarkValue: 50.0,
+      benchmarkLabel: '50% 荣枯线',
+      secondaryLabel: '非制造业 PMI',
+      secondaryVal: `${nmakeVal.toFixed(1)}%`,
+      isLive: false,
+      history: mapRecordToHistory(MACRO_OFFLINE_ARCHIVE.core.pmi, 1),
+    },
+    {
+      id: 'tsf',
+      title: 'TSF 社会融资规模存量',
+      officialName: '中国社会融资规模存量同比增速 (TSF YoY)',
+      code: 'TSF Stock YoY',
+      latestVal: '469.16 万亿',
+      numericValue: 469.16,
+      unit: ' 万亿',
+      signed: false,
+      decimals: 2,
+      changeMoM: '+0.1 个百分点',
+      changeYoY: '+7.2%',
+      statusTag: '信用平稳扩张',
+      statusColor: 'text-emerald-600 bg-emerald-500/10 border-emerald-500/20',
+      statPeriod: '2026年10月',
+      publishDate: '2026年11月13日',
+      updateDate: '2026年11月13日',
+      source: '中国人民银行 · 第一财经 · 华尔街日报中文网',
+      summary: '政府债券发行与企业中长期信贷形成双轮驱动，2026年10月末社融存量达469.16万亿元、同比增长7.2%（环比上月+0.1个百分点；9月末468.17万亿元/+7.1%，8月末464.80万亿元/+7.2%）；走势图按社融存量同比增速(%)展示（2016至今）。',
+      secondaryLabel: '存量规模 / 同比',
+      secondaryVal: '469.16 万亿 / +7.2%',
+      isLive: false,
+      history: mapRecordToHistory(MACRO_OFFLINE_ARCHIVE.core.tsfStockWanYi, 2),
+      yoyHistory: mapRecordToHistory(MACRO_OFFLINE_ARCHIVE.core.tsfStockYoY, 1),
+    },
+    {
+      id: 'mlf',
+      title: 'MLF 1年期中期借贷便利',
+      officialName: '1年期中期借贷便利操作利率 (MLF)',
+      code: 'PBOC 1Y MLF',
+      latestVal: '2.00%',
+      numericValue: 2.0,
+      unit: '%',
+      signed: false,
+      decimals: 2,
+      changeMoM: '持平',
+      changeYoY: '-0.50%',
+      statusTag: '流动性充裕合理',
+      statusColor: 'text-amber-600 bg-amber-500/10 border-amber-500/20',
+      statPeriod: '2026年11月',
+      publishDate: '2026年11月25日',
+      updateDate: '2026年11月25日',
+      source: '中国人民银行公开市场业务',
+      summary: '央行保持银行体系流动性合理充裕，协同 LPR 报价机制持续引导社会综合融资成本稳中有降；已内置 2016年至2026年11月全序列。',
+      benchmarkValue: 2.0,
+      benchmarkLabel: '当前操作基准',
+      isLive: false,
+      history: mapRecordToHistory(MACRO_OFFLINE_ARCHIVE.core.mlf, 2),
+    },
+    {
+      id: 'cn10y',
+      title: '中国10年期国债',
+      officialName: '中国 10 年期国债到期收益率',
+      code: 'CN 10Y Yield',
+      latestVal: `${cn10yVal.toFixed(2)}%`,
+      numericValue: cn10yVal,
+      unit: '%',
+      signed: false,
+      decimals: 2,
+      changeMoM: '-5 bps',
+      changeYoY: '-24 bps',
+      statusTag: '中债利率锚',
+      statusColor: 'text-cyan-600 bg-cyan-500/10 border-cyan-500/20',
+      statPeriod: '2026年11月',
+      publishDate: '2026年11月27日',
+      updateDate: '2026年11月27日',
+      source: '中债估值中心 · 第一财经 · 华尔街日报中文网',
+      summary: '2026年11月末中国10年期国债收益率为1.60%，已内置2016年1月至2026年11月中债月末收盘官方校准序列。',
+      benchmarkValue: 1.75,
+      benchmarkLabel: '中债均值参考',
+      secondaryLabel: '5年 / 30年期中债',
+      secondaryVal: `${(latestCn5y?.value ?? 1.33).toFixed(2)}% / ${(latestCn30y?.value ?? 2.07).toFixed(2)}%`,
+      isLive: false,
+      history: mapRecordToHistory(MACRO_OFFLINE_ARCHIVE.core.cn10y, 2),
+    },
+    {
+      id: 'us10y',
+      title: '美国10年期国债',
+      officialName: '美国 10 年期国债到期收益率',
+      code: 'US 10Y Yield',
+      latestVal: `${us10yVal.toFixed(2)}%`,
+      numericValue: us10yVal,
+      unit: '%',
+      signed: false,
+      decimals: 2,
+      changeMoM: '持平',
+      changeYoY: '+92 bps',
+      statusTag: '全球定价锚',
+      statusColor: 'text-sky-600 bg-sky-500/10 border-sky-500/20',
+      statPeriod: '2026年11月',
+      publishDate: '2026年11月27日',
+      updateDate: '2026年11月27日',
+      source: '美国财政部 · 第一财经 · 华尔街日报中文网',
+      summary: '2026年11月末美国10年期国债收益率为4.94%，已内置2016年1月至2026年11月美国财政部月末官方校准序列。',
+      benchmarkValue: 4.15,
+      benchmarkLabel: '美债均衡参考',
+      secondaryLabel: '2年 / 30年期美债',
+      secondaryVal: `${(latestUs2y?.value ?? 4.69).toFixed(2)}% / ${(latestUs30y?.value ?? 5.33).toFixed(2)}%`,
+      isLive: false,
+      history: mapRecordToHistory(MACRO_OFFLINE_ARCHIVE.core.us10y, 2),
+    },
+    {
+      id: 'rscg',
+      title: 'RSCG 社会消费品零售总额',
+      officialName: '中国社会消费品零售总额同比增速 (RSCG YoY)',
+      code: 'RSCG · 社零同比',
+      latestVal: '4.65 万亿',
+      numericValue: 4.65,
+      unit: ' 万亿',
+      signed: false,
+      decimals: 2,
+      changeMoM: '同比 +0.4%',
+      changeYoY: '+0.4%',
+      statusTag: '消费平稳运行',
+      statusColor: 'text-orange-600 bg-orange-500/10 border-orange-500/20',
+      statPeriod: '2026年10月',
+      publishDate: '2026年11月16日',
+      updateDate: '2026年11月16日',
+      source: '国家统计局官方发布 · 离线校准库',
+      summary: '商品零售与餐饮文旅消费保持韧性；已内置 2016年至2026年10月全部已公布月度（含1-2月合并口径）同比与总额离线序列。',
+      secondaryLabel: '年内累计总额',
+      secondaryVal: '41.65 万亿',
+      isLive: false,
+      history: mapRecordToHistory(MACRO_OFFLINE_ARCHIVE.core.rscgYoY, 1),
+      yoyHistory: mapRecordToHistory(MACRO_OFFLINE_ARCHIVE.core.rscgYoY, 1),
+    },
+    {
+      id: 'unemployment',
+      title: '青年失业率 (16-24岁不含在校生)',
+      officialName: '16-24岁青年调查失业率 (不含在校生)',
+      code: 'Youth Unemployment',
+      latestVal: '15.3%',
+      numericValue: 15.3,
+      unit: '%',
+      signed: false,
+      decimals: 1,
+      changeMoM: '-0.4 个百分点',
+      changeYoY: '-1.8 个百分点',
+      statusTag: '季节性高点回落',
+      statusColor: 'text-rose-600 bg-rose-500/10 border-rose-500/20',
+      statPeriod: '2026年10月',
+      publishDate: '2026年11月16日',
+      updateDate: '2026年11月16日',
+      source: '国家统计局劳动力调查',
+      summary: '随秋季招聘季推进及新质生产力岗位吸纳增强，毕业季后的青年失业率稳步回落；已内置 2016年至2026年10月校准序列。',
+      benchmarkValue: 15.0,
+      benchmarkLabel: '季节观察线',
+      isLive: false,
+      history: mapRecordToHistory(MACRO_OFFLINE_ARCHIVE.core.youthUnemp, 1),
+    },
+    {
+      id: 'household_loans',
+      title: '住户贷款 住户信贷结构与同比',
+      officialName: '中国住户部门人民币贷款分项同比 (2016–2026)',
+      code: 'Household Loans',
+      latestVal: '-0.8%',
+      numericValue: -0.8,
+      unit: '%',
+      signed: true,
+      decimals: 1,
+      changeMoM: '3项创2016来新低',
+      changeYoY: '-0.8%',
+      statusTag: '经营正增 · 消费承压',
+      statusColor: 'text-teal-600 bg-teal-500/10 border-teal-500/20',
+      statPeriod: '2026年10月',
+      publishDate: '2026年11月11日',
+      updateDate: '2026年11月11日',
+      source: '中国人民银行金融统计数据',
+      summary: '涵盖2016年1月至今中长期消费（以房贷为主）、短期消费、短期经营及中长期经营四类住户贷款余额同比走势，当前仅中长期经营贷维持正增长（+6.4%）。',
+      benchmarkValue: 0,
+      benchmarkLabel: '零增长轴',
+      secondaryLabel: '包含子项',
+      secondaryVal: '消费与经营 4 项',
+      isLive: false,
+      history: mapRecordToHistory(MACRO_OFFLINE_ARCHIVE.hhLoans.hhTotalYoY, 1),
+    },
+    {
+      id: 'major_macro',
+      title: '主要宏观经济指标 13个月景气热力矩阵',
+      officialName: '中国主要宏观经济指标月度景气热力图',
+      code: 'Macro Matrix',
+      latestVal: '18项指标',
+      numericValue: 18,
+      unit: '项',
+      signed: false,
+      decimals: 0,
+      changeMoM: '含社融 · 国债收益',
+      changeYoY: '2025.10–2026.10',
+      statusTag: '13个月热力矩阵',
+      statusColor: 'text-rose-600 bg-rose-500/10 border-rose-500/20',
+      statPeriod: '2026年10月',
+      publishDate: '2026年11月16日',
+      updateDate: '2026年11月16日',
+      source: '国家统计局 · 央行 · 海关总署 · 中债',
+      summary: '按各指标自身近一年均值着色，覆盖生产就业、消费、投资、外贸、物价、房地产、社会融资与国债收益八大板块（双击任意分项均可进入2016至今深度分析）。',
+      isLive: false,
+      history: [],
+    },
+  ];
+})();
 
 export interface HouseholdLoanAnnualPoint {
   year: number;
@@ -2866,189 +3006,23 @@ function toPublishedMacroHistory(
     .map((pt) => ({ period: pt.period, value: Number((pt.value as number).toFixed(decimals)) }));
 }
 
-const HH_ML_CONSUMER_RAW: HouseholdLoanRawPoint[] = [
-  { period: '2016-01', value: 24.8 },
-  { period: '2016-03', value: 26.9 },
-  { period: '2016-06', value: 30.8 },
-  { period: '2016-09', value: 33.4 },
-  { period: '2016-12', value: 35.6 },
-  { period: '2017-03', value: 33.9 },
-  { period: '2017-06', value: 29.4 },
-  { period: '2017-09', value: 25.8 },
-  { period: '2017-12', value: 23.2 },
-  { period: '2018-01', value: 22.3 },
-  { period: '2018-05', value: 19.3 },
-  { period: '2018-09', value: 17.8 },
-  { period: '2018-12', value: 17.3 },
-  { period: '2019-02', value: 18.5 },
-  { period: '2019-06', value: 18.1 },
-  { period: '2019-10', value: 17.2 },
-  { period: '2020-01', value: 17.4 },
-  { period: '2020-02', value: 22.4 },
-  { period: '2020-05', value: 20.8 },
-  { period: '2020-09', value: 21.0 },
-  { period: '2020-12', value: 20.1 },
-  { period: '2021-01', value: 19.6 },
-  { period: '2021-02', value: 14.0 },
-  { period: '2021-04', value: 14.4 },
-  { period: '2021-08', value: 12.6 },
-  { period: '2021-12', value: 11.5 },
-  { period: '2022-04', value: 9.2 },
-  { period: '2022-08', value: 6.4 },
-  { period: '2022-12', value: 4.3 },
-  { period: '2023-03', value: 2.3 },
-  { period: '2023-07', value: 2.2 },
-  { period: '2023-10', value: 1.6 },
-  { period: '2024-01', value: 2.1 },
-  { period: '2024-05', value: 1.8 },
-  { period: '2024-09', value: 1.4 },
-  { period: '2024-12', value: 1.5 },
-  { period: '2025-04', value: 1.9 },
-  { period: '2025-08', value: 2.6 },
-  { period: '2025-11', value: 2.2 },
-  { period: '2025-12', value: 1.6 },
-  { period: '2026-03', value: 0.0 },
-  { period: '2026-06', value: -1.2 },
-  { period: '2026-10', value: -1.9 },
-];
+const HH_ML_CONSUMER_RAW: HouseholdLoanRawPoint[] = mapRecordToHistory(MACRO_OFFLINE_ARCHIVE.hhLoans.mlConsYoY, 1);
+const HH_ST_CONSUMER_RAW: HouseholdLoanRawPoint[] = mapRecordToHistory(MACRO_OFFLINE_ARCHIVE.hhLoans.stConsYoY, 1);
+const HH_ST_BUSINESS_RAW: HouseholdLoanRawPoint[] = mapRecordToHistory(MACRO_OFFLINE_ARCHIVE.hhLoans.stBizYoY, 1);
+const HH_ML_BUSINESS_RAW: HouseholdLoanRawPoint[] = mapRecordToHistory(MACRO_OFFLINE_ARCHIVE.hhLoans.mlBizYoY, 1);
 
-const HH_ST_CONSUMER_RAW: HouseholdLoanRawPoint[] = [
-  { period: '2016-01', value: 16.4 },
-  { period: '2016-04', value: 17.8 },
-  { period: '2016-08', value: 18.9 },
-  { period: '2016-12', value: 19.9 },
-  { period: '2017-03', value: 24.5 },
-  { period: '2017-06', value: 31.2 },
-  { period: '2017-09', value: 35.4 },
-  { period: '2017-12', value: 37.9 },
-  { period: '2018-01', value: 40.3 },
-  { period: '2018-02', value: 40.8 },
-  { period: '2018-04', value: 33.4 },
-  { period: '2018-07', value: 30.8 },
-  { period: '2018-10', value: 29.1 },
-  { period: '2018-12', value: 29.4 },
-  { period: '2019-02', value: 21.3 },
-  { period: '2019-04', value: 22.4 },
-  { period: '2019-07', value: 19.6 },
-  { period: '2019-10', value: 14.9 },
-  { period: '2019-12', value: 13.4 },
-  { period: '2020-01', value: 12.9 },
-  { period: '2020-02', value: -9.2 },
-  { period: '2020-04', value: -10.5 },
-  { period: '2020-08', value: -10.2 },
-  { period: '2020-12', value: -10.4 },
-  { period: '2021-01', value: 13.4 },
-  { period: '2021-03', value: 13.8 },
-  { period: '2021-06', value: 10.6 },
-  { period: '2021-10', value: 7.9 },
-  { period: '2021-12', value: 7.1 },
-  { period: '2022-03', value: 5.4 },
-  { period: '2022-06', value: 2.2 },
-  { period: '2022-09', value: 2.9 },
-  { period: '2022-12', value: 0.3 },
-  { period: '2023-03', value: 9.2 },
-  { period: '2023-06', value: 10.3 },
-  { period: '2023-10', value: 9.6 },
-  { period: '2024-02', value: 10.7 },
-  { period: '2024-05', value: 2.5 },
-  { period: '2024-08', value: -1.8 },
-  { period: '2024-11', value: -2.1 },
-  { period: '2025-02', value: -1.6 },
-  { period: '2025-05', value: -0.3 },
-  { period: '2025-09', value: -1.5 },
-  { period: '2025-12', value: -4.8 },
-  { period: '2026-03', value: -9.0 },
-  { period: '2026-06', value: -10.8 },
-  { period: '2026-10', value: -13.3 },
-];
-
-const HH_ST_BUSINESS_RAW: HouseholdLoanRawPoint[] = [
-  { period: '2016-01', value: 3.4 },
-  { period: '2016-04', value: 4.1 },
-  { period: '2016-08', value: 5.0 },
-  { period: '2016-12', value: 5.9 },
-  { period: '2017-03', value: 7.4 },
-  { period: '2017-06', value: 8.2 },
-  { period: '2017-09', value: 6.5 },
-  { period: '2017-12', value: 3.1 },
-  { period: '2018-01', value: 0.3 },
-  { period: '2018-04', value: 2.2 },
-  { period: '2018-08', value: 6.8 },
-  { period: '2018-11', value: 8.8 },
-  { period: '2019-02', value: 9.5 },
-  { period: '2019-06', value: 9.8 },
-  { period: '2019-10', value: 9.7 },
-  { period: '2019-12', value: 10.5 },
-  { period: '2020-02', value: 9.4 },
-  { period: '2020-05', value: 13.8 },
-  { period: '2020-09', value: 19.8 },
-  { period: '2020-12', value: 21.6 },
-  { period: '2021-02', value: 24.4 },
-  { period: '2021-04', value: 27.6 },
-  { period: '2021-07', value: 22.8 },
-  { period: '2021-10', value: 18.6 },
-  { period: '2021-12', value: 16.2 },
-  { period: '2022-04', value: 14.1 },
-  { period: '2022-08', value: 13.8 },
-  { period: '2022-12', value: 13.2 },
-  { period: '2023-03', value: 15.8 },
-  { period: '2023-07', value: 15.6 },
-  { period: '2023-10', value: 14.0 },
-  { period: '2024-01', value: 16.1 },
-  { period: '2024-05', value: 11.2 },
-  { period: '2024-09', value: 8.2 },
-  { period: '2024-12', value: 6.5 },
-  { period: '2025-03', value: 4.6 },
-  { period: '2025-07', value: 2.1 },
-  { period: '2025-11', value: -0.4 },
-  { period: '2025-12', value: 0.1 },
-  { period: '2026-03', value: -0.9 },
-  { period: '2026-06', value: -2.1 },
-  { period: '2026-10', value: -4.0 },
-];
-
-const HH_ML_BUSINESS_RAW: HouseholdLoanRawPoint[] = [
-  { period: '2016-01', value: 6.0 },
-  { period: '2016-03', value: 5.8 },
-  { period: '2016-06', value: 11.6 },
-  { period: '2016-09', value: 16.8 },
-  { period: '2016-12', value: 21.4 },
-  { period: '2017-03', value: 22.5 },
-  { period: '2017-06', value: 23.6 },
-  { period: '2017-09', value: 24.4 },
-  { period: '2017-12', value: 25.1 },
-  { period: '2018-01', value: 19.5 },
-  { period: '2018-04', value: 18.7 },
-  { period: '2018-08', value: 17.5 },
-  { period: '2018-12', value: 14.4 },
-  { period: '2019-04', value: 15.1 },
-  { period: '2019-09', value: 14.5 },
-  { period: '2020-01', value: 14.1 },
-  { period: '2020-05', value: 14.8 },
-  { period: '2020-09', value: 17.6 },
-  { period: '2020-12', value: 19.8 },
-  { period: '2021-03', value: 23.6 },
-  { period: '2021-06', value: 23.9 },
-  { period: '2021-10', value: 21.2 },
-  { period: '2022-01', value: 19.5 },
-  { period: '2022-05', value: 15.6 },
-  { period: '2022-09', value: 17.4 },
-  { period: '2022-12', value: 18.8 },
-  { period: '2023-03', value: 19.5 },
-  { period: '2023-06', value: 22.4 },
-  { period: '2023-09', value: 23.1 },
-  { period: '2023-12', value: 21.2 },
-  { period: '2024-03', value: 20.1 },
-  { period: '2024-04', value: 20.9 },
-  { period: '2024-08', value: 14.6 },
-  { period: '2024-12', value: 11.1 },
-  { period: '2025-04', value: 8.1 },
-  { period: '2025-08', value: 7.4 },
-  { period: '2025-12', value: 8.3 },
-  { period: '2026-04', value: 8.0 },
-  { period: '2026-07', value: 7.7 },
-  { period: '2026-10', value: 6.4 },
-];
+function buildAnnualHouseholdSeries(rec: Record<string, number>): HouseholdLoanAnnualPoint[] {
+  const out: HouseholdLoanAnnualPoint[] = [];
+  for (let yr = 2016; yr <= 2026; yr++) {
+    const key = yr === 2026 ? `${yr}-10` : `${yr}-12`;
+    const fallbackKey = Object.keys(rec).filter((k) => k.startsWith(`${yr}-`)).sort().pop();
+    const val = rec[key] ?? (fallbackKey ? rec[fallbackKey] : undefined);
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      out.push({ year: yr, value: Number(val.toFixed(1)) });
+    }
+  }
+  return out;
+}
 
 export const HOUSEHOLD_LOAN_SUB_INDICATORS: HouseholdLoanSubIndicator[] = [
   {
@@ -3069,7 +3043,7 @@ export const HOUSEHOLD_LOAN_SUB_INDICATORS: HouseholdLoanSubIndicator[] = [
     publishDate: '2026年11月11日',
     updateDate: '2026年11月11日',
     source: '中国人民银行金融机构信贷收支表',
-    summary: '以居民房贷按揭为主的中长期消费贷款经历2021年以来降速换挡，2026年进一步转负至-1.9%（2016年以来最低），结合2016–2017年高位周期反映居民长端房贷去杠杆仍在消化。',
+    summary: '以居民房贷按揭为主的中长期消费贷款经历2021年以来降速换挡，2026年进一步转负至-1.9%（2016年以来最低），已内置2016年1月至今完整月度校准数据。',
     benchmarkValue: 0,
     benchmarkLabel: '零增长线',
     secondaryLabel: '2016年高点',
@@ -3078,19 +3052,7 @@ export const HOUSEHOLD_LOAN_SUB_INDICATORS: HouseholdLoanSubIndicator[] = [
     accentHex: '#3B9AD9',
     isLowestSince2018: true,
     yTicks: [40, 20, 0],
-    annualSeries: [
-      { year: 2016, value: 35.6 },
-      { year: 2017, value: 23.2 },
-      { year: 2018, value: 17.3 },
-      { year: 2019, value: 17.2 },
-      { year: 2020, value: 20.1 },
-      { year: 2021, value: 11.5 },
-      { year: 2022, value: 4.3 },
-      { year: 2023, value: 1.5 },
-      { year: 2024, value: 1.5 },
-      { year: 2025, value: 1.6 },
-      { year: 2026, value: -1.9 },
-    ],
+    annualSeries: buildAnnualHouseholdSeries(MACRO_OFFLINE_ARCHIVE.hhLoans.mlConsYoY),
     rawHistory: HH_ML_CONSUMER_RAW,
     history: toPublishedMacroHistory(HH_ML_CONSUMER_RAW, 1),
   },
@@ -3112,7 +3074,7 @@ export const HOUSEHOLD_LOAN_SUB_INDICATORS: HouseholdLoanSubIndicator[] = [
     publishDate: '2026年11月11日',
     updateDate: '2026年11月11日',
     source: '中国人民银行金融机构信贷收支表',
-    summary: '短期消费贷对居民日用消费与分期敏感度较高，继2020年冲击及2023年阶段反弹后，2024年中转负并加速下探至-13.3%（2016年以来最低），体现居民短期消费加杠杆显著收敛。',
+    summary: '短期消费贷对居民日用消费与分期敏感度较高，2026年下探至-13.3%（2016年以来最低），已内置2016年1月至今完整月度校准数据。',
     benchmarkValue: 0,
     benchmarkLabel: '零增长线',
     secondaryLabel: '2018年高点',
@@ -3121,19 +3083,7 @@ export const HOUSEHOLD_LOAN_SUB_INDICATORS: HouseholdLoanSubIndicator[] = [
     accentHex: '#D65A6E',
     isLowestSince2018: true,
     yTicks: [50, 0],
-    annualSeries: [
-      { year: 2016, value: 19.9 },
-      { year: 2017, value: 37.9 },
-      { year: 2018, value: 29.4 },
-      { year: 2019, value: 13.4 },
-      { year: 2020, value: -10.4 },
-      { year: 2021, value: 7.1 },
-      { year: 2022, value: 0.3 },
-      { year: 2023, value: 9.6 },
-      { year: 2024, value: -2.1 },
-      { year: 2025, value: -4.8 },
-      { year: 2026, value: -13.3 },
-    ],
+    annualSeries: buildAnnualHouseholdSeries(MACRO_OFFLINE_ARCHIVE.hhLoans.stConsYoY),
     rawHistory: HH_ST_CONSUMER_RAW,
     history: toPublishedMacroHistory(HH_ST_CONSUMER_RAW, 1),
   },
@@ -3155,7 +3105,7 @@ export const HOUSEHOLD_LOAN_SUB_INDICATORS: HouseholdLoanSubIndicator[] = [
     publishDate: '2026年11月11日',
     updateDate: '2026年11月11日',
     source: '中国人民银行金融机构信贷收支表',
-    summary: '服务个体工商户与小微短期周转的经营贷在2020–2021年初冲高至27.6%峰值，随后自2024年起逐季下行，2026年转负并跌至-4.0%（2016年以来最低），短期信贷周转需求偏弱。',
+    summary: '服务个体工商户与小微短期周转的经营贷自2024年起逐季下行，2026年转负至-4.0%（2016年以来最低），已内置2016年1月至今完整月度校准数据。',
     benchmarkValue: 0,
     benchmarkLabel: '零增长线',
     secondaryLabel: '2021年高点',
@@ -3164,19 +3114,7 @@ export const HOUSEHOLD_LOAN_SUB_INDICATORS: HouseholdLoanSubIndicator[] = [
     accentHex: '#8E67B8',
     isLowestSince2018: true,
     yTicks: [40, 20, 0],
-    annualSeries: [
-      { year: 2016, value: 5.9 },
-      { year: 2017, value: 9.8 },
-      { year: 2018, value: 8.8 },
-      { year: 2019, value: 10.5 },
-      { year: 2020, value: 21.6 },
-      { year: 2021, value: 16.2 },
-      { year: 2022, value: 13.2 },
-      { year: 2023, value: 14.5 },
-      { year: 2024, value: 6.5 },
-      { periodYear: 2025, year: 2025, value: 0.1 } as HouseholdLoanAnnualPoint,
-      { year: 2026, value: -4.0 },
-    ],
+    annualSeries: buildAnnualHouseholdSeries(MACRO_OFFLINE_ARCHIVE.hhLoans.stBizYoY),
     rawHistory: HH_ST_BUSINESS_RAW,
     history: toPublishedMacroHistory(HH_ST_BUSINESS_RAW, 1),
   },
@@ -3198,7 +3136,7 @@ export const HOUSEHOLD_LOAN_SUB_INDICATORS: HouseholdLoanSubIndicator[] = [
     publishDate: '2026年11月11日',
     updateDate: '2026年11月11日',
     source: '中国人民银行金融机构信贷收支表',
-    summary: '普惠小微及个体经营者中长期融资需求保持稳健韧性，2021年与2023年两度回升至23%以上高位区间，当前回落至+6.4%但仍是住户四项贷款中唯一维持正增长的主力分项。',
+    summary: '普惠小微及个体经营者中长期融资需求保持稳健韧性，当前+6.4%仍是住户四项贷款中唯一维持正增长的主力分项；已内置2016年1月至今完整月度校准数据。',
     benchmarkValue: 0,
     benchmarkLabel: '零增长线',
     secondaryLabel: '2017年高点',
@@ -3207,19 +3145,7 @@ export const HOUSEHOLD_LOAN_SUB_INDICATORS: HouseholdLoanSubIndicator[] = [
     accentHex: '#38B86B',
     isLowestSince2018: false,
     yTicks: [40, 20, 0],
-    annualSeries: [
-      { year: 2016, value: 21.4 },
-      { year: 2017, value: 25.1 },
-      { year: 2018, value: 14.4 },
-      { year: 2019, value: 14.5 },
-      { year: 2020, value: 19.8 },
-      { year: 2021, value: 19.5 },
-      { year: 2022, value: 18.8 },
-      { year: 2023, value: 21.2 },
-      { year: 2024, value: 11.1 },
-      { year: 2025, value: 8.3 },
-      { year: 2026, value: 6.4 },
-    ],
+    annualSeries: buildAnnualHouseholdSeries(MACRO_OFFLINE_ARCHIVE.hhLoans.mlBizYoY),
     rawHistory: HH_ML_BUSINESS_RAW,
     history: toPublishedMacroHistory(HH_ML_BUSINESS_RAW, 1),
   },
@@ -3489,7 +3415,6 @@ export function loadCachedMacroIndicators(): MacroIndicator[] {
         return DEFAULT_MACRO_INDICATORS.map((def) => {
           const hit = parsed.find((p: MacroIndicator) => p.id === def.id);
           if (!hit) return def;
-          // Guard against distorted cached TSF values, non-pct-pt MoM units, or sparse pre-2026 history
           if (
             def.id === 'tsf' &&
             (typeof hit.numericValue !== 'number' ||
@@ -3503,12 +3428,36 @@ export function loadCachedMacroIndicators(): MacroIndicator[] {
           ) {
             return def;
           }
+          if (
+            (def.id === 'pce' || def.id === 'cn10y' || def.id === 'us10y' || def.id === 'cpi' || def.id === 'ppi' || def.id === 'pmi') &&
+            (!Array.isArray(hit.history) || hit.history.length < 100)
+          ) {
+            return def;
+          }
           return { ...def, ...hit };
         });
       }
     }
   } catch {}
   return DEFAULT_MACRO_INDICATORS;
+}
+
+export async function hydrateMacroIndicatorsFromIdb(): Promise<MacroIndicator[] | null> {
+  try {
+    const [, cachedSnap] = await Promise.all([
+      syncAndLoadMacroArchiveIdb(),
+      loadLiveMacroSnapshotIdb(),
+    ]);
+    if (cachedSnap && cachedSnap.length === DEFAULT_MACRO_INDICATORS.length) {
+      saveCachedMacroIndicators(cachedSnap);
+      return loadCachedMacroIndicators();
+    }
+    saveCachedMacroIndicators(DEFAULT_MACRO_INDICATORS);
+    await saveLiveMacroSnapshotIdb(DEFAULT_MACRO_INDICATORS);
+    return DEFAULT_MACRO_INDICATORS;
+  } catch {
+    return null;
+  }
 }
 
 export function formatMacroChangeMoM(rawMoM: string, language: Language): string {
@@ -3594,6 +3543,11 @@ interface TriSourceEnvelope {
     mom?: number;
     citySame?: number;
     ruralSame?: number;
+    history: Array<{ period: string; value: number }>;
+  };
+  pce?: {
+    period: string;
+    yoy: number;
     history: Array<{ period: string; value: number }>;
   };
   ppi?: {
@@ -3937,7 +3891,7 @@ export async function fetchLiveMacroIndicators(forceRefresh: boolean = false): P
   const treasuryPromise = (async () => {
     try {
       const res = await fetchWithTimeout(
-        `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPTA_WEB_TREASURYYIELD&columns=SOLAR_DATE,EMM00166462,EMM00166466,EMM00166469,EMG00001306,EMG00001310,EMG00001312&pageSize=60&sortColumns=SOLAR_DATE&sortTypes=-1${cbQuery}`,
+        `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPTA_WEB_TREASURYYIELD&columns=SOLAR_DATE,EMM00166462,EMM00166466,EMM00166469,EMG00001306,EMG00001310,EMG00001312&pageSize=1400&sortColumns=SOLAR_DATE&sortTypes=-1${cbQuery}`,
         { cache: 'no-store' },
         7000
       );
@@ -3982,12 +3936,20 @@ export async function fetchLiveMacroIndicators(forceRefresh: boolean = false): P
           cnTarget.secondaryLabel = '5年 / 30年期中债';
           cnTarget.secondaryVal = `${cn5.toFixed(2)}% / ${cn30.toFixed(2)}%`;
         }
-        cnTarget.history = [...cnRows]
-          .reverse()
-          .map((r: Record<string, unknown>) => ({
-            period: String(r.SOLAR_DATE || '').slice(0, 7),
-            value: Number(parsePublishedMacroNumber(r.EMM00166466)!.toFixed(2)),
-          }));
+        const cnMonthMap = new Map<string, number>();
+        cnTarget.history.forEach((h) => cnMonthMap.set(h.period, h.value));
+        for (const r of cnRows) {
+          const ym = String(r.SOLAR_DATE || '').slice(0, 7);
+          const mv = parsePublishedMacroNumber(r.EMM00166466);
+          if (ym >= '2016-01' && mv !== null) {
+            if (!cnMonthMap.has(ym) || ym >= '2026-10') {
+              cnMonthMap.set(ym, Number(mv.toFixed(2)));
+            }
+          }
+        }
+        cnTarget.history = Array.from(cnMonthMap.entries())
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([period, value]) => ({ period, value }));
         cnTarget.isLive = true;
         cnTarget.syncedAt = nowStr;
         cnTarget.fetchedAtUtc = nowUtc;
@@ -4019,12 +3981,20 @@ export async function fetchLiveMacroIndicators(forceRefresh: boolean = false): P
           usTarget.secondaryLabel = '2年 / 30年期美债';
           usTarget.secondaryVal = `${us2.toFixed(2)}% / ${us30.toFixed(2)}%`;
         }
-        usTarget.history = [...usRows]
-          .reverse()
-          .map((r: Record<string, unknown>) => ({
-            period: String(r.SOLAR_DATE || '').slice(0, 7),
-            value: Number(parsePublishedMacroNumber(r.EMG00001310)!.toFixed(2)),
-          }));
+        const usMonthMap = new Map<string, number>();
+        usTarget.history.forEach((h) => usMonthMap.set(h.period, h.value));
+        for (const r of usRows) {
+          const ym = String(r.SOLAR_DATE || '').slice(0, 7);
+          const mv = parsePublishedMacroNumber(r.EMG00001310);
+          if (ym >= '2016-01' && mv !== null) {
+            if (!usMonthMap.has(ym) || ym >= '2026-10') {
+              usMonthMap.set(ym, Number(mv.toFixed(2)));
+            }
+          }
+        }
+        usTarget.history = Array.from(usMonthMap.entries())
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([period, value]) => ({ period, value }));
         usTarget.isLive = true;
         usTarget.syncedAt = nowStr;
         usTarget.fetchedAtUtc = nowUtc;
@@ -4052,6 +4022,25 @@ export async function fetchLiveMacroIndicators(forceRefresh: boolean = false): P
       cpiTarget.syncedAt = nowStr;
     }
     if (cpiTarget) cpiTarget.source = buildReconciledSourceLabel('国家统计局', channels);
+
+    const pceTarget = base.find((i) => i.id === 'pce');
+    if (pceTarget && triEnvelope.pce) {
+      pceTarget.numericValue = Number(triEnvelope.pce.yoy.toFixed(2));
+      pceTarget.latestVal = formatSignedMetric(triEnvelope.pce.yoy, 2, '%', true);
+      pceTarget.changeYoY = pceTarget.latestVal;
+      if (Array.isArray(triEnvelope.pce.history) && triEnvelope.pce.history.length >= 12) {
+        pceTarget.history = triEnvelope.pce.history;
+        const prevPt = triEnvelope.pce.history[triEnvelope.pce.history.length - 2];
+        if (prevPt) {
+          const delta = Number((triEnvelope.pce.yoy - prevPt.value).toFixed(2));
+          pceTarget.changeMoM = delta === 0 ? '持平' : `${delta > 0 ? '+' : ''}${delta.toFixed(2)} 个百分点`;
+        }
+      }
+      pceTarget.statPeriod = formatChineseMonth(triEnvelope.pce.period);
+      pceTarget.isLive = true;
+      pceTarget.syncedAt = nowStr;
+    }
+    if (pceTarget) pceTarget.source = buildReconciledSourceLabel('美国经济分析局 (BEA) · FRED', channels);
 
     const ppiTarget = base.find((i) => i.id === 'ppi');
     if (ppiTarget && !ppiTarget.isLive && triEnvelope.ppi) {
@@ -4208,28 +4197,50 @@ export async function fetchLiveMacroIndicators(forceRefresh: boolean = false): P
     }
 
     const cnTarget = base.find((i) => i.id === 'cn10y');
-    if (cnTarget && !cnTarget.isLive && triEnvelope.cn10y) {
-      cnTarget.numericValue = triEnvelope.cn10y.yieldPct;
-      cnTarget.latestVal = `${triEnvelope.cn10y.yieldPct.toFixed(2)}%`;
-      cnTarget.changeMoM =
-        triEnvelope.cn10y.bpsDiff === 0
-          ? '日变动 持平'
-          : `日 ${triEnvelope.cn10y.bpsDiff > 0 ? '+' : ''}${triEnvelope.cn10y.bpsDiff} bps`;
-      if (triEnvelope.cn10y.history.length >= 2) cnTarget.history = triEnvelope.cn10y.history;
+    if (cnTarget && triEnvelope.cn10y) {
+      if (!cnTarget.isLive || triEnvelope.cn10y.date.slice(0, 7) >= cnTarget.statPeriod.replace(/[年月]/g, '-').slice(0, 7)) {
+        cnTarget.numericValue = triEnvelope.cn10y.yieldPct;
+        cnTarget.latestVal = `${triEnvelope.cn10y.yieldPct.toFixed(2)}%`;
+        cnTarget.changeMoM =
+          triEnvelope.cn10y.bpsDiff === 0
+            ? '日变动 持平'
+            : `日 ${triEnvelope.cn10y.bpsDiff > 0 ? '+' : ''}${triEnvelope.cn10y.bpsDiff} bps`;
+        cnTarget.statPeriod = formatChineseMonth(triEnvelope.cn10y.date);
+        const [yy, mm, dd] = triEnvelope.cn10y.date.split('-');
+        if (yy && mm && dd) {
+          cnTarget.publishDate = `${yy}年${mm}月${dd}日`;
+          cnTarget.updateDate = cnTarget.publishDate;
+        }
+      }
+      const mMap = new Map<string, number>();
+      cnTarget.history.forEach((h) => mMap.set(h.period, h.value));
+      triEnvelope.cn10y.history.forEach((h) => mMap.set(h.period, h.value));
+      cnTarget.history = Array.from(mMap.entries()).sort(([a], [b]) => a.localeCompare(b)).map(([period, value]) => ({ period, value }));
       cnTarget.isLive = true;
       cnTarget.syncedAt = nowStr;
     }
     if (cnTarget) cnTarget.source = buildReconciledSourceLabel('中债估值中心', channels);
 
     const usTarget = base.find((i) => i.id === 'us10y');
-    if (usTarget && !usTarget.isLive && triEnvelope.us10y) {
-      usTarget.numericValue = triEnvelope.us10y.yieldPct;
-      usTarget.latestVal = `${triEnvelope.us10y.yieldPct.toFixed(2)}%`;
-      usTarget.changeMoM =
-        triEnvelope.us10y.bpsDiff === 0
-          ? '日变动 持平'
-          : `日 ${triEnvelope.us10y.bpsDiff > 0 ? '+' : ''}${triEnvelope.us10y.bpsDiff} bps`;
-      if (triEnvelope.us10y.history.length >= 2) usTarget.history = triEnvelope.us10y.history;
+    if (usTarget && triEnvelope.us10y) {
+      if (!usTarget.isLive || triEnvelope.us10y.date.slice(0, 7) >= usTarget.statPeriod.replace(/[年月]/g, '-').slice(0, 7)) {
+        usTarget.numericValue = triEnvelope.us10y.yieldPct;
+        usTarget.latestVal = `${triEnvelope.us10y.yieldPct.toFixed(2)}%`;
+        usTarget.changeMoM =
+          triEnvelope.us10y.bpsDiff === 0
+            ? '日变动 持平'
+            : `日 ${triEnvelope.us10y.bpsDiff > 0 ? '+' : ''}${triEnvelope.us10y.bpsDiff} bps`;
+        usTarget.statPeriod = formatChineseMonth(triEnvelope.us10y.date);
+        const [yy, mm, dd] = triEnvelope.us10y.date.split('-');
+        if (yy && mm && dd) {
+          usTarget.publishDate = `${yy}年${mm}月${dd}日`;
+          usTarget.updateDate = usTarget.publishDate;
+        }
+      }
+      const mMap = new Map<string, number>();
+      usTarget.history.forEach((h) => mMap.set(h.period, h.value));
+      triEnvelope.us10y.history.forEach((h) => mMap.set(h.period, h.value));
+      usTarget.history = Array.from(mMap.entries()).sort(([a], [b]) => a.localeCompare(b)).map(([period, value]) => ({ period, value }));
       usTarget.isLive = true;
       usTarget.syncedAt = nowStr;
     }
@@ -4241,6 +4252,7 @@ export async function fetchLiveMacroIndicators(forceRefresh: boolean = false): P
     item.utcIso = utcIso;
   });
   saveCachedMacroIndicators(base);
+  void saveLiveMacroSnapshotIdb(base);
   return base;
 }
 
@@ -4444,6 +4456,81 @@ function buildMacroFallbackSeries(
   const isTsfYoY = indicator.id === 'tsf';
   const isYoYMode = isRscgYoY || isTsfYoY;
   const chartDecimals = isYoYMode ? 1 : indicator.decimals;
+  const targetCount = getMacroMonthCount(timeframe);
+
+  const archiveFallbackRecord: Record<string, number> | undefined =
+    indicator.id === 'cpi'
+      ? MACRO_OFFLINE_ARCHIVE.core.cpi
+      : indicator.id === 'pce'
+      ? MACRO_OFFLINE_ARCHIVE.core.pce
+      : indicator.id === 'ppi'
+      ? MACRO_OFFLINE_ARCHIVE.core.ppi
+      : indicator.id === 'pmi'
+      ? MACRO_OFFLINE_ARCHIVE.core.pmi
+      : indicator.id === 'tsf'
+      ? MACRO_OFFLINE_ARCHIVE.core.tsfStockYoY
+      : indicator.id === 'mlf'
+      ? MACRO_OFFLINE_ARCHIVE.core.mlf
+      : indicator.id === 'cn10y'
+      ? MACRO_OFFLINE_ARCHIVE.core.cn10y
+      : indicator.id === 'us10y'
+      ? MACRO_OFFLINE_ARCHIVE.core.us10y
+      : indicator.id === 'rscg'
+      ? MACRO_OFFLINE_ARCHIVE.core.rscgYoY
+      : indicator.id === 'unemployment'
+      ? MACRO_OFFLINE_ARCHIVE.core.youthUnemp
+      : MACRO_OFFLINE_ARCHIVE.majorMacroSeries[indicator.id];
+
+  const mergedMap = new Map<string, number>();
+  if (archiveFallbackRecord) {
+    Object.entries(archiveFallbackRecord).forEach(([pk, val]) => {
+      if (pk >= '2016-01' && typeof val === 'number' && Number.isFinite(val)) {
+        mergedMap.set(pk, Number(val.toFixed(chartDecimals)));
+      }
+    });
+  }
+
+  const primaryList =
+    isYoYMode && indicator.yoyHistory && indicator.yoyHistory.length >= 2
+      ? indicator.yoyHistory
+      : indicator.history;
+  primaryList.forEach((pt) => {
+    if (pt.period >= '2016-01' && Number.isFinite(pt.value)) {
+      if (!isRscgYoY || Math.abs(pt.value) <= 45) {
+        mergedMap.set(pt.period, Number(pt.value.toFixed(chartDecimals)));
+      }
+    }
+  });
+
+  if (mergedMap.size >= 2) {
+    const stockMap = new Map<string, number>();
+    if (isTsfYoY) {
+      mapRecordToHistory(MACRO_OFFLINE_ARCHIVE.core.tsfStockWanYi, 2).forEach((p) =>
+        stockMap.set(p.period, p.value)
+      );
+      indicator.history.forEach((p) => {
+        if (p.period >= '2016-01' && Number.isFinite(p.value)) {
+          stockMap.set(p.period, Number(p.value.toFixed(2)));
+        }
+      });
+    }
+    const sortedKeys = Array.from(mergedMap.keys()).sort();
+    const slicedKeys = timeframe === 'MAX' ? sortedKeys : sortedKeys.slice(-Math.max(2, targetCount));
+    const mergedJanFeb = NBS_MERGED_JAN_FEB_ROW_IDS.has(indicator.id) || isRscgYoY;
+    return slicedKeys.map((pk) => {
+      const yyyy = pk.slice(0, 4);
+      const mm = pk.slice(5, 7);
+      const isMergedFeb = mergedJanFeb && mm === '02';
+      const secVal = isTsfYoY ? stockMap.get(pk) : undefined;
+      return {
+        timeLabel: isMergedFeb ? `${yyyy.slice(2)}/1-2` : `${yyyy.slice(2)}/${mm}`,
+        fullTimeLabel: isMergedFeb ? `${yyyy}年1-2月` : `${yyyy}年${mm}月`,
+        value: mergedMap.get(pk)!,
+        ...(secVal !== undefined ? { secondaryValue: secVal } : {}),
+      };
+    });
+  }
+
   const parsedYoY = parseFloat(String(indicator.changeYoY || '').replace(/[^0-9.-]/g, ''));
   const latestChartVal = isYoYMode
     ? Number.isFinite(parsedYoY)
@@ -4453,24 +4540,8 @@ function buildMacroFallbackSeries(
       : 0.4
     : indicator.numericValue;
 
-  const targetCount = getMacroMonthCount(timeframe);
-
-  const rawPrimaryAnchors =
-    isYoYMode && indicator.yoyHistory && indicator.yoyHistory.length >= 2
-      ? indicator.yoyHistory
-      : isRscgYoY && indicator.history.length >= 2 && indicator.history.every((h) => Math.abs(h.value) <= 30)
-      ? indicator.history
-      : indicator.history.length >= 2
-      ? indicator.history
-      : [
-          { period: '2025-10', value: latestChartVal },
-          { period: '2026-10', value: latestChartVal },
-        ];
-
   const earlyAnchors = isTsfYoY ? [] : MACRO_2016_ANCHORS[indicator.id] || [];
-  const mergedMap = new Map<string, number>();
   earlyAnchors.forEach((a) => mergedMap.set(a.period, a.value));
-  rawPrimaryAnchors.forEach((a) => mergedMap.set(a.period, a.value));
   const combinedAnchors = Array.from(mergedMap.entries())
     .map(([period, value]) => ({ period, value }))
     .sort((a, b) => a.period.localeCompare(b.period));
@@ -4478,15 +4549,6 @@ function buildMacroFallbackSeries(
   const endDateParts = (combinedAnchors[combinedAnchors.length - 1]?.period || '2026-10').split('-');
   const endY = parseInt(endDateParts[0], 10) || 2026;
   const endM = (parseInt(endDateParts[1], 10) || 10) - 1;
-
-  const stockAnchors =
-    isTsfYoY && indicator.history.length >= 2
-      ? indicator.history
-      : undefined;
-  const stockMap = new Map<string, number>();
-  if (stockAnchors) {
-    stockAnchors.forEach((a) => stockMap.set(a.period, Number(a.value.toFixed(2))));
-  }
 
   const points: MacroChartPoint[] = [];
   for (let idx = targetCount - 1; idx >= 0; idx--) {
@@ -4496,39 +4558,16 @@ function buildMacroFallbackSeries(
     const periodKey = `${yyyy}-${mm}`;
     if (periodKey < '2016-01') continue;
 
-    let val: number;
-    if (mergedMap.has(periodKey)) {
-      val = Number(mergedMap.get(periodKey)!.toFixed(chartDecimals));
-    } else if (indicator.id === 'mlf') {
-      if (yyyy <= 2016) val = 3.0;
-      else if (yyyy === 2017) val = 3.2;
-      else if (yyyy === 2018 || (yyyy === 2019 && Number(mm) < 11)) val = 3.3;
-      else if (yyyy === 2019) val = 3.25;
-      else if (yyyy === 2020 && Number(mm) < 4) val = 3.15;
-      else if (yyyy <= 2021) val = 2.95;
-      else if (yyyy === 2022) val = Number(mm) < 8 ? 2.85 : 2.75;
-      else if (yyyy === 2023) val = Number(mm) < 6 ? 2.75 : Number(mm) < 8 ? 2.65 : 2.5;
-      else if (yyyy === 2024) val = Number(mm) < 7 ? 2.5 : Number(mm) < 9 ? 2.3 : 2.0;
-      else val = latestChartVal;
-    } else {
-      val = interpolatePiecewisePeriod(combinedAnchors, periodKey, chartDecimals);
-    }
-
-    if (idx === 0) {
-      val = latestChartVal;
-    }
-
-    const secVal = stockAnchors
-      ? stockMap.has(periodKey)
-        ? stockMap.get(periodKey)
-        : interpolatePiecewisePeriod(stockAnchors, periodKey, 2)
-      : undefined;
+    const val = mergedMap.has(periodKey)
+      ? Number(mergedMap.get(periodKey)!.toFixed(chartDecimals))
+      : idx === 0
+      ? latestChartVal
+      : interpolatePiecewisePeriod(combinedAnchors, periodKey, chartDecimals);
 
     points.push({
       timeLabel: `${String(yyyy).slice(2)}/${mm}`,
       fullTimeLabel: `${yyyy}年${mm}月`,
       value: val,
-      ...(secVal !== undefined ? { secondaryValue: secVal } : {}),
     });
   }
 
@@ -4583,8 +4622,28 @@ export async function fetchMacroChartSeries(
             return rawDate >= '2016-01-01' && v !== null && v > 0;
           });
         if (validRows.length >= 2) {
+          const firstLiveDate = validRows[0] ? String(validRows[0].SOLAR_DATE || '').slice(0, 7) : '2026-11';
+          const needsArchiveBackfill = (timeframe === '5Y' || timeframe === 'MAX') && firstLiveDate > '2021-06';
+          const archiveRec = indicator.id === 'cn10y' ? MACRO_OFFLINE_ARCHIVE.core.cn10y : MACRO_OFFLINE_ARCHIVE.core.us10y;
+          const secArchiveRec = indicator.id === 'cn10y' ? MACRO_OFFLINE_ARCHIVE.core.us10y : MACRO_OFFLINE_ARCHIVE.core.cn10y;
+          const archivePts: MacroChartPoint[] = needsArchiveBackfill
+            ? Object.entries(archiveRec)
+                .filter(([pk, val]) => pk >= '2016-01' && pk < firstLiveDate && typeof val === 'number' && Number.isFinite(val))
+                .sort(([a], [b]) => a.localeCompare(b))
+                .map(([pk, val]) => {
+                  const [ay, am] = pk.split('-');
+                  const sv = secArchiveRec[pk];
+                  return {
+                    timeLabel: `${ay.slice(2)}/${am}`,
+                    fullTimeLabel: `${ay}年${am}月`,
+                    value: Number(val.toFixed(2)),
+                    secondaryValue: typeof sv === 'number' ? Number(sv.toFixed(2)) : undefined,
+                  };
+                })
+            : [];
+
           const step = validRows.length > 180 ? Math.ceil(validRows.length / 180) : 1;
-          points = validRows
+          const livePoints = validRows
             .filter((_, idx) => idx % step === 0 || idx === validRows.length - 1)
             .map((r: Record<string, unknown>) => {
               const rawDate = String(r.SOLAR_DATE || '').slice(0, 10);
@@ -4598,6 +4657,7 @@ export async function fetchMacroChartSeries(
                 secondaryValue: secRaw !== null ? Number(secRaw.toFixed(2)) : undefined,
               };
             });
+          points = [...archivePts, ...livePoints];
           if (points.length >= 2) isLive = true;
         }
       }
@@ -4640,23 +4700,44 @@ export async function fetchMacroChartSeries(
     };
     const cfg = reportMap[indicator.id];
     const pointDecimals = indicator.id === 'rscg' ? 1 : indicator.decimals;
+    const archiveRec =
+      indicator.id === 'cpi'
+        ? MACRO_OFFLINE_ARCHIVE.core.cpi
+        : indicator.id === 'ppi'
+        ? MACRO_OFFLINE_ARCHIVE.core.ppi
+        : indicator.id === 'pmi'
+        ? MACRO_OFFLINE_ARCHIVE.core.pmi
+        : MACRO_OFFLINE_ARCHIVE.core.rscgYoY;
+
     try {
       const res = await fetch(
-        `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=${cfg.report}&columns=${cfg.cols}&pageSize=${pageSize}&sortColumns=REPORT_DATE&sortTypes=-1${cbQuery}`,
+        `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=${cfg.report}&columns=${cfg.cols}&pageSize=${Math.max(140, pageSize)}&sortColumns=REPORT_DATE&sortTypes=-1${cbQuery}`,
         { cache: 'no-store' }
       );
       if (res.ok) {
         const json = await res.json();
         const rows = Array.isArray(json?.result?.data) ? json.result.data : [];
         if (rows.length >= 2) {
-          points = [...rows]
+          const pointByPeriod = new Map<string, MacroChartPoint>();
+          Object.entries(archiveRec).forEach(([pk, val]) => {
+            if (pk >= '2016-01' && typeof val === 'number' && Number.isFinite(val)) {
+              const [y, m] = pk.split('-');
+              const isMergedFeb = indicator.id === 'rscg' && m === '02';
+              pointByPeriod.set(pk, {
+                timeLabel: isMergedFeb ? `${y.slice(2)}/1-2` : `${y.slice(2)}/${m}`,
+                fullTimeLabel: isMergedFeb ? `${y}年1-2月` : `${y}年${m}月`,
+                value: Number(val.toFixed(pointDecimals)),
+              });
+            }
+          });
+          [...rows]
             .reverse()
             .filter(
               (r: Record<string, unknown>) =>
                 String(r.REPORT_DATE || '').slice(0, 7) >= '2016-01' &&
                 parsePublishedMacroNumber(r[cfg.field]) !== null
             )
-            .map((r: Record<string, unknown>) => {
+            .forEach((r: Record<string, unknown>) => {
               const rawDate = String(r.REPORT_DATE || '').slice(0, 7);
               const [y, m] = rawDate.split('-');
               const rawVal = parsePublishedMacroNumber(r[cfg.field])!;
@@ -4668,14 +4749,19 @@ export async function fetchMacroChartSeries(
                     ? secRawVal / cfg.secDivideBy
                     : secRawVal
                   : undefined;
-              return {
-                timeLabel: y && m ? `${y.slice(2)}/${m}` : rawDate,
-                fullTimeLabel: formatChineseMonth(String(r.REPORT_DATE || ''), String(r.TIME || '')),
+              const isMergedFeb = indicator.id === 'rscg' && m === '02';
+              pointByPeriod.set(rawDate, {
+                timeLabel: isMergedFeb ? `${y.slice(2)}/1-2` : y && m ? `${y.slice(2)}/${m}` : rawDate,
+                fullTimeLabel: isMergedFeb ? `${y}年1-2月` : formatChineseMonth(String(r.REPORT_DATE || ''), String(r.TIME || '')),
                 value: Number(scaledVal.toFixed(pointDecimals)),
                 secondaryValue:
                   secScaled !== undefined ? Number(secScaled.toFixed(cfg.secDivideBy ? 2 : 1)) : undefined,
-              };
+              });
             });
+          const sortedAll = Array.from(pointByPeriod.entries())
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([, pt]) => pt);
+          points = timeframe === 'MAX' ? sortedAll : sortedAll.slice(-Math.max(2, pageSize));
           if (points.length >= 2) {
             isLive = true;
           }
@@ -4687,6 +4773,13 @@ export async function fetchMacroChartSeries(
       const triEnvelope = await fetchTriSourceMacroEnvelope(forceRefresh);
       const yoyMap = new Map<string, number>();
       const stockMap = new Map<string, number>();
+
+      mapRecordToHistory(MACRO_OFFLINE_ARCHIVE.core.tsfStockYoY, 1).forEach((pt) =>
+        yoyMap.set(pt.period, pt.value)
+      );
+      mapRecordToHistory(MACRO_OFFLINE_ARCHIVE.core.tsfStockWanYi, 2).forEach((pt) =>
+        stockMap.set(pt.period, pt.value)
+      );
 
       (indicator.yoyHistory || []).forEach((pt) => {
         if (pt.period >= '2016-01' && Number.isFinite(pt.value)) {
@@ -4719,9 +4812,10 @@ export async function fetchMacroChartSeries(
         }
       }
 
-      const sortedPeriods = Array.from(yoyMap.keys()).sort().slice(-pageSize);
-      if (sortedPeriods.length >= 2) {
-        points = sortedPeriods.map((pk) => {
+      const sortedPeriods = Array.from(yoyMap.keys()).sort();
+      const slicedPeriods = timeframe === 'MAX' ? sortedPeriods : sortedPeriods.slice(-pageSize);
+      if (slicedPeriods.length >= 2) {
+        points = slicedPeriods.map((pk) => {
           const [y, m] = pk.split('-');
           return {
             timeLabel: `${y.slice(2)}/${m}`,
@@ -4833,7 +4927,9 @@ function buildMonthlyPmiFallback(monthCount: number): Array<{ period: string; of
   const offAnchors = combined.map((c) => ({ period: c.period, value: c.official }));
   const spAnchors = combined.map((c) => ({ period: c.period, value: c.spGlobal }));
   const exactMap = new Map(combined.map((c) => [c.period, c]));
-  const lastPeriod = combined[combined.length - 1].period;
+  const archivePmi = MACRO_OFFLINE_ARCHIVE.core.pmi;
+  const archiveKeys = Object.keys(archivePmi).filter((k) => k >= '2016-01').sort();
+  const lastPeriod = archiveKeys[archiveKeys.length - 1] || combined[combined.length - 1].period;
   const [ey, em] = lastPeriod.split('-').map(Number);
   const out: Array<{ period: string; official: number; spGlobal: number }> = [];
 
@@ -4842,15 +4938,17 @@ function buildMonthlyPmiFallback(monthCount: number): Array<{ period: string; of
     const pk = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
     if (pk < '2016-01') continue;
     const hit = exactMap.get(pk);
-    if (hit) {
-      out.push({ ...hit });
-    } else {
-      out.push({
-        period: pk,
-        official: interpolatePiecewisePeriod(offAnchors, pk, 1),
-        spGlobal: interpolatePiecewisePeriod(spAnchors, pk, 1),
-      });
-    }
+    const archOff = archivePmi[pk];
+    out.push({
+      period: pk,
+      official:
+        typeof archOff === 'number' && Number.isFinite(archOff)
+          ? Number(archOff.toFixed(1))
+          : hit
+          ? hit.official
+          : interpolatePiecewisePeriod(offAnchors, pk, 1),
+      spGlobal: hit ? hit.spGlobal : interpolatePiecewisePeriod(spAnchors, pk, 1),
+    });
   }
   return out;
 }
@@ -4979,6 +5077,27 @@ const PPI_CPI_ANCHORS: Array<{ period: string; ppi: number; cpi: number }> = [
 ];
 
 function buildMonthlyPpiCpiFallback(monthsCount: number): MacroDualPoint[] {
+  const cpiRec = MACRO_OFFLINE_ARCHIVE.core.cpi;
+  const ppiRec = MACRO_OFFLINE_ARCHIVE.core.ppi;
+  const commonArchiveKeys = Object.keys(cpiRec)
+    .filter((k) => k >= '2016-01' && typeof cpiRec[k] === 'number' && typeof ppiRec[k] === 'number')
+    .sort();
+  if (commonArchiveKeys.length >= 24) {
+    const allPts: MacroDualPoint[] = commonArchiveKeys.map((pk) => {
+      const [y, m] = pk.split('-');
+      const ppiVal = Number(ppiRec[pk].toFixed(1));
+      const cpiVal = Number(cpiRec[pk].toFixed(1));
+      return {
+        periodKey: pk,
+        timeLabel: `${y.slice(2)}/${m}`,
+        fullTimeLabel: `${y}年${m}月`,
+        primaryValue: ppiVal,
+        secondaryValue: cpiVal,
+        spread: Number((ppiVal - cpiVal).toFixed(1)),
+      };
+    });
+    return allPts.slice(-Math.max(2, monthsCount));
+  }
   const expanded: MacroDualPoint[] = [];
   for (let i = 0; i < PPI_CPI_ANCHORS.length - 1; i++) {
     const a = PPI_CPI_ANCHORS[i];
@@ -5211,6 +5330,8 @@ export async function fetchIndustrialRetailComparisonSeries(
   let points: MacroDualPoint[] = matrixPoints;
   if (timeframe !== '1Y') {
     const matrixMap = new Map(matrixPoints.map((p) => [p.periodKey, p]));
+    const archiveInd = MACRO_OFFLINE_ARCHIVE.majorMacroSeries.ind_va || {};
+    const archiveRetail = MACRO_OFFLINE_ARCHIVE.majorMacroSeries.retail_sales || {};
     const firstMatrixKey = matrix.periodKeys[0] || '2025-10';
     const lastMatrixKey = matrix.periodKeys[matrix.periodKeys.length - 1] || '2026-10';
     const lastYear = parseInt(lastMatrixKey.slice(0, 4), 10) || 2026;
@@ -5240,11 +5361,16 @@ export async function fetchIndustrialRetailComparisonSeries(
         if (hit) return hit;
         const { timeLabel, fullTimeLabel } = formatMatrixDualPeriod(pk);
         const febKey = `${y}-02`;
-        const indVal = interpolatePiecewisePeriod(indAnchors, febKey, 1);
+        const indVal =
+          typeof archiveInd[febKey] === 'number'
+            ? Number(archiveInd[febKey].toFixed(1))
+            : interpolatePiecewisePeriod(indAnchors, febKey, 1);
         const retVal = retailLiveMap.has(pk)
           ? retailLiveMap.get(pk)!
           : retailLiveMap.has(febKey)
           ? retailLiveMap.get(febKey)!
+          : typeof archiveRetail[febKey] === 'number'
+          ? Number(archiveRetail[febKey].toFixed(1))
           : interpolatePiecewisePeriod(retailAnchors, febKey, 1);
         return {
           periodKey: pk,
@@ -5262,9 +5388,14 @@ export async function fetchIndustrialRetailComparisonSeries(
           expanded.push(hit);
         } else if (pk < firstMatrixKey) {
           const { timeLabel, fullTimeLabel } = formatMatrixDualPeriod(pk);
-          const indVal = interpolatePiecewisePeriod(indAnchors, pk, 1);
+          const indVal =
+            typeof archiveInd[pk] === 'number'
+              ? Number(archiveInd[pk].toFixed(1))
+              : interpolatePiecewisePeriod(indAnchors, pk, 1);
           const retVal = retailLiveMap.has(pk)
             ? retailLiveMap.get(pk)!
+            : typeof archiveRetail[pk] === 'number'
+            ? Number(archiveRetail[pk].toFixed(1))
             : interpolatePiecewisePeriod(retailAnchors, pk, 1);
           expanded.push({
             periodKey: pk,
@@ -5733,7 +5864,7 @@ export async function fetchTsfSectorSeries(
 
   const [directRes, triEnvelope] = await Promise.all([
     fetchWithTimeout(
-      `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_ECONOMY_RMB_LOAN&columns=REPORT_DATE,LOAN_TOTAL&pageSize=6&sortColumns=REPORT_DATE&sortTypes=-1${cbQuery}`,
+      `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_ECONOMY_RMB_LOAN&columns=REPORT_DATE,RMB_LOAN,RMB_LOAN_SAME&pageSize=6&sortColumns=REPORT_DATE&sortTypes=-1${cbQuery}`,
       { cache: 'no-store' },
       5000
     ).catch(() => null),
@@ -5778,33 +5909,6 @@ export interface BondYieldComparisonSeries {
   updatedAt: string;
 }
 
-const BOND_YIELD_ANCHORS: Array<{ date: string; cn: number; us: number }> = [
-  { date: '2016-01-01', cn: 2.86, us: 2.09 },
-  { date: '2016-07-01', cn: 2.81, us: 1.50 },
-  { date: '2017-06-01', cn: 3.59, us: 2.19 },
-  { date: '2018-10-01', cn: 3.56, us: 3.15 },
-  { date: '2019-08-01', cn: 3.06, us: 1.63 },
-  { date: '2020-05-01', cn: 2.68, us: 0.67 },
-  { date: '2021-03-01', cn: 3.22, us: 1.61 },
-  { date: '2021-11-01', cn: 2.91, us: 1.56 },
-  { date: '2022-05-01', cn: 2.82, us: 2.93 },
-  { date: '2022-11-01', cn: 2.79, us: 4.05 },
-  { date: '2023-05-01', cn: 2.71, us: 3.57 },
-  { date: '2023-11-01', cn: 2.68, us: 4.51 },
-  { date: '2024-03-01', cn: 2.34, us: 4.21 },
-  { date: '2024-07-01', cn: 2.24, us: 4.38 },
-  { date: '2024-11-01', cn: 2.11, us: 4.32 },
-  { date: '2025-03-01', cn: 1.84, us: 4.26 },
-  { date: '2025-07-01', cn: 1.69, us: 4.34 },
-  { date: '2025-10-01', cn: 1.78, us: 4.19 },
-  { date: '2025-12-01', cn: 1.72, us: 4.24 },
-  { date: '2026-02-01', cn: 1.66, us: 4.18 },
-  { date: '2026-04-01', cn: 1.71, us: 4.22 },
-  { date: '2026-06-01', cn: 1.75, us: 4.15 },
-  { date: '2026-08-01', cn: 1.76, us: 4.08 },
-  { date: '2026-10-01', cn: 1.79, us: 4.12 },
-];
-
 function buildBondYieldFallback(timeframe: BondYieldTimeframe): MacroDualPoint[] {
   const monthTarget =
     timeframe === '6M'
@@ -5816,42 +5920,23 @@ function buildBondYieldFallback(timeframe: BondYieldTimeframe): MacroDualPoint[]
       : timeframe === '5Y'
       ? 60
       : getMonthsSince2016();
-  const expanded: MacroDualPoint[] = [];
-  for (let i = 0; i < BOND_YIELD_ANCHORS.length - 1; i++) {
-    const a = BOND_YIELD_ANCHORS[i];
-    const b = BOND_YIELD_ANCHORS[i + 1];
-    const [ay, am] = a.date.split('-').map(Number);
-    const [by, bm] = b.date.split('-').map(Number);
-    const startM = ay * 12 + (am - 1);
-    const endM = by * 12 + (bm - 1);
-    const steps = Math.max(1, endM - startM);
-    for (let s = 0; s < steps; s++) {
-      const curM = startM + s;
-      const yyyy = Math.floor(curM / 12);
-      const mm = String((curM % 12) + 1).padStart(2, '0');
-      const t = s / steps;
-      const wave = Math.sin(t * Math.PI * 2 + i) * 0.03;
-      const cnVal = Number((a.cn + (b.cn - a.cn) * t + wave * 0.4).toFixed(2));
-      const usVal = Number((a.us + (b.us - a.us) * t - wave).toFixed(2));
-      expanded.push({
-        periodKey: `${yyyy}-${mm}`,
-        timeLabel: `${String(yyyy).slice(2)}/${mm}`,
-        fullTimeLabel: `${yyyy}年${mm}月`,
-        primaryValue: cnVal,
-        secondaryValue: usVal,
-        spread: Number((cnVal - usVal).toFixed(2)),
-      });
-    }
-  }
-  const last = BOND_YIELD_ANCHORS[BOND_YIELD_ANCHORS.length - 1];
-  const [ly, lm] = last.date.split('-');
-  expanded.push({
-    periodKey: `${ly}-${lm}`,
-    timeLabel: `${ly.slice(2)}/${lm}`,
-    fullTimeLabel: `${ly}年${lm}月`,
-    primaryValue: last.cn,
-    secondaryValue: last.us,
-    spread: Number((last.cn - last.us).toFixed(2)),
+  const cnRec = MACRO_OFFLINE_ARCHIVE.core.cn10y;
+  const usRec = MACRO_OFFLINE_ARCHIVE.core.us10y;
+  const periods = MACRO_OFFLINE_ARCHIVE.months.filter(
+    (m) => typeof cnRec[m] === 'number' && typeof usRec[m] === 'number'
+  );
+  const expanded: MacroDualPoint[] = periods.map((pk) => {
+    const [yyyy, mm] = pk.split('-');
+    const cnVal = Number(cnRec[pk].toFixed(2));
+    const usVal = Number(usRec[pk].toFixed(2));
+    return {
+      periodKey: pk,
+      timeLabel: `${yyyy.slice(2)}/${mm}`,
+      fullTimeLabel: `${yyyy}年${mm}月`,
+      primaryValue: cnVal,
+      secondaryValue: usVal,
+      spread: Number((cnVal - usVal).toFixed(2)),
+    };
   });
   return expanded.slice(-Math.max(4, monthTarget + 1));
 }
@@ -5968,7 +6053,7 @@ export interface MajorMacroMatrixDataset {
   groups: MajorMacroGroup[];
 }
 
-const MAJOR_MACRO_MATRIX_CACHE_KEY = 'major_macro_matrix_v3';
+const MAJOR_MACRO_MATRIX_CACHE_KEY = 'major_macro_matrix_v5';
 
 function computeTrailingBadge(row: MajorMacroRow): 'high' | 'low' | undefined {
   if (row.values.length < 2) return undefined;
@@ -6165,6 +6250,10 @@ export function evaluateMajorMacroRow(
         : '房屋新开工面积继续在低位筑底，房企当前以盘活存量土地与保交楼为主。',
     home_sales:
       '商品房销售面积累计同比仍在低位震荡，核心城市政策宽松对成交脉冲效应有待向二三线持续扩散。',
+    tsf_row:
+      '政府债券发行与企业中长期信贷共同支撑社融存量稳健扩张，同比增速保持在7%上方合理区间；可点击下方“住户贷款”深入查看居民信贷结构。',
+    cn10y_row:
+      '中国10年期国债到期收益率处于历史低位区间运行，反映货币政策适度宽松与无风险利率中枢下移格局。',
   };
 
   const fallbackMsg = `${group.title}分项最新读数${
@@ -6380,12 +6469,45 @@ const BASE_MAJOR_MACRO_GROUPS: MajorMacroGroup[] = [
       },
     ],
   },
+  {
+    id: 'social_fin',
+    title: '社会融资',
+    cadence: '存量同比',
+    accentHex: '#0F766E',
+    rows: [
+      {
+        id: 'tsf_row',
+        name: '社融存量同比',
+        values: [8.5, 8.5, 8.3, 8.2, 7.9, 7.8, 7.7, 7.4, 7.4, 7.2, 7.1, 7.2],
+        signed: true,
+        decimals: 1,
+        momDelta: 0.1,
+      },
+    ],
+  },
+  {
+    id: 'bond_yield',
+    title: '国债收益',
+    cadence: '月末到期',
+    accentHex: '#0369A1',
+    rows: [
+      {
+        id: 'cn10y_row',
+        name: '中国10年期国债',
+        values: [1.80, 1.84, 1.85, 1.78, 1.82, 1.75, 1.71, 1.73, 1.71, 1.69, 1.68, 1.65],
+        signed: false,
+        decimals: 2,
+        momDelta: -0.03,
+        badge: 'low',
+      },
+    ],
+  },
 ];
 
 export const MAJOR_MACRO_MATRIX_DATA: MajorMacroMatrixDataset = (() => {
   const draft: MajorMacroMatrixDataset = {
-    sourceLine: '数据来源：国家统计局 · 海关总署',
-    headlineNote: '单位：%，PMI为指数；10月PPI和进口升至13个月新高，投资四项与核心CPI齐创新低',
+    sourceLine: '数据来源：国家统计局 · 央行 · 海关总署 · 中债',
+    headlineNote: '单位：%，PMI为指数；10月PPI和进口升至13个月新高，投资四项与核心CPI/国债收益率创新低',
     regimeSummary: '',
     ruleNote: '色阶按各指标自身走势着色，失业率越低越偏红；外贸按人民币计；1-2月合并',
     yearGroups: [
@@ -6570,6 +6692,9 @@ export async function fetchLiveMajorMacroMatrix(
     ]),
   ]);
 
+  const tsfMap = new Map<string, number>();
+  const cn10yMap = new Map<string, number>();
+
   if (triEnvelope) {
     if (cpiMap.size === 0 && triEnvelope.cpi?.history) {
       triEnvelope.cpi.history.forEach((pt) => {
@@ -6595,7 +6720,22 @@ export async function fetchLiveMajorMacroMatrix(
         if (pt.period.endsWith('-02')) retailMap.set(`${pt.period.slice(0, 4)}-01~02`, pt.value);
       });
     }
-    base.sourceLine = `数据来源：${buildReconciledSourceLabel('国家统计局 · 海关总署', triEnvelope.channels || [])}`;
+    if (triEnvelope.tsf?.history) {
+      triEnvelope.tsf.history.forEach((pt) => {
+        tsfMap.set(pt.period, Number(pt.value.toFixed(1)));
+        if (pt.period.endsWith('-02')) tsfMap.set(`${pt.period.slice(0, 4)}-01~02`, Number(pt.value.toFixed(1)));
+      });
+    }
+    if (triEnvelope.tsf?.period && typeof triEnvelope.tsf.yoy === 'number') {
+      tsfMap.set(triEnvelope.tsf.period, Number(triEnvelope.tsf.yoy.toFixed(1)));
+    }
+    if (triEnvelope.cn10y?.history) {
+      triEnvelope.cn10y.history.forEach((pt) => {
+        cn10yMap.set(pt.period, Number(pt.value.toFixed(2)));
+        if (pt.period.endsWith('-02')) cn10yMap.set(`${pt.period.slice(0, 4)}-01~02`, Number(pt.value.toFixed(2)));
+      });
+    }
+    base.sourceLine = `数据来源：${buildReconciledSourceLabel('国家统计局 · 央行 · 海关总署 · 中债', triEnvelope.channels || [])}`;
   }
 
   // Check if official CPI/PPI/PMI has published a newer month beyond base ('2026-10')
@@ -6649,8 +6789,10 @@ export async function fetchLiveMajorMacroMatrix(
   applySeriesMap('ppi_row', ppiMap);
   applySeriesMap('mfg_pmi', pmiMap);
   applySeriesMap('retail_sales', retailMap);
+  applySeriesMap('tsf_row', tsfMap);
+  applySeriesMap('cn10y_row', cn10yMap);
 
-  // Recompute MoM deltas & trailing-1-year High/Low badges dynamically across all 16 rows
+  // Recompute MoM deltas & trailing-1-year High/Low badges dynamically across all 18 rows
   base.groups.forEach((grp) => {
     grp.rows.forEach((row) => {
       const n = row.values.length;
@@ -6761,6 +6903,8 @@ const MAJOR_MACRO_YEAR_ANCHORS: Record<string, Record<number, number>> = {
   re_dev_inv: { 2016: 6.9, 2017: 7.0, 2018: 9.5, 2019: 9.9, 2020: 7.0, 2021: 4.4, 2022: -10.0, 2023: -9.6, 2024: -10.6, 2025: -15.6 },
   housing_starts: { 2016: 8.1, 2017: 7.0, 2018: 17.2, 2019: 8.5, 2020: -1.2, 2021: -11.4, 2022: -39.4, 2023: -20.4, 2024: -23.0, 2025: -20.2 },
   home_sales: { 2016: 22.5, 2017: 7.7, 2018: 1.3, 2019: -0.1, 2020: 2.6, 2021: 1.9, 2022: -24.3, 2023: -8.5, 2024: -12.9, 2025: -7.8 },
+  tsf_row: { 2016: 12.8, 2017: 13.4, 2018: 10.3, 2019: 10.7, 2020: 13.3, 2021: 10.3, 2022: 9.6, 2023: 9.5, 2024: 8.0, 2025: 8.4 },
+  cn10y_row: { 2016: 2.84, 2017: 3.58, 2018: 3.62, 2019: 3.18, 2020: 2.94, 2021: 3.03, 2022: 2.77, 2023: 2.67, 2024: 2.15, 2025: 1.75 },
 };
 
 const MONTH_EN_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -6793,25 +6937,19 @@ export function buildMajorMacroDetailSeries(
   group: MajorMacroGroup,
   dataset: MajorMacroMatrixDataset
 ): MajorMacroDetailSeries {
+  const archiveMap = getArchiveMonthlySeriesMap(row.id);
   const liveMap = resolveMajorMacroRowPointMap(row, dataset);
   const latestKey = getLatestMatrixMonthKey(dataset);
   const latestYear = parseInt(latestKey.slice(0, 4), 10) || 2026;
   const isMergedJanFeb = NBS_MERGED_JAN_FEB_ROW_IDS.has(row.id);
   const anchors = MAJOR_MACRO_YEAR_ANCHORS[row.id] || {};
-  const seed = row.id.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
-
-  const vals = row.values;
-  const recentSpan = Math.max(
-    Math.abs(Math.max(...vals) - Math.min(...vals)),
-    row.id === 'mfg_pmi' ? 1.4 : row.id === 'urban_unemp' ? 0.35 : 2.2
-  );
+  const yearAnchorList = Object.entries(anchors)
+    .map(([yrStr, val]) => ({ period: `${yrStr}-12`, value: val }))
+    .sort((a, b) => a.period.localeCompare(b.period));
 
   const points: MajorMacroMonthlyPoint[] = [];
 
   for (let yr = 2016; yr <= latestYear; yr++) {
-    const yrAnchor = anchors[yr] ?? row.values[row.values.length - 1] ?? 0;
-    const nextAnchor = anchors[yr + 1] ?? (row.values[row.values.length - 1] ?? yrAnchor);
-
     for (let m = 1; m <= 12; m++) {
       const mm = String(m).padStart(2, '0');
       const periodKey = `${yr}-${mm}`;
@@ -6856,24 +6994,12 @@ export function buildMajorMacroDetailSeries(
       let val: number;
       if (liveMap.has(periodKey)) {
         val = liveMap.get(periodKey)!;
+      } else if (archiveMap.has(periodKey)) {
+        val = archiveMap.get(periodKey)!;
+      } else if (isJanFebMergedPt && archiveMap.has(`${yr}-01~02`)) {
+        val = archiveMap.get(`${yr}-01~02`)!;
       } else {
-        const progress = (m - 1) / 11;
-        const baseDrift = yrAnchor + (nextAnchor - yrAnchor) * progress * 0.55;
-        const wave =
-          Math.sin(((yr - 2016) * 12 + m + seed * 0.37) * 0.52) * recentSpan * 0.24 +
-          Math.cos((m + seed * 0.19) * 0.95) * recentSpan * 0.11;
-
-        if (row.id === 'urban_unemp') {
-          const seasonal = m === 7 || m === 8 ? 0.2 : m === 4 ? -0.1 : 0;
-          val = yrAnchor + seasonal + wave * 0.35;
-        } else if (row.id === 'mfg_pmi') {
-          const shock2020 = yr === 2020 && m === 2 ? -12.8 : 0;
-          val = Math.min(54.5, Math.max(35.7, baseDrift + wave * 0.5 + shock2020));
-        } else if (yr === 2020 && m <= 4 && (row.id === 'ind_va' || row.id === 'retail_sales' || row.id === 'fai')) {
-          val = baseDrift - (5 - m) * 2.6;
-        } else {
-          val = baseDrift + wave;
-        }
+        val = interpolatePiecewisePeriod(yearAnchorList, periodKey, row.decimals);
       }
 
       points.push({
@@ -7033,6 +7159,396 @@ export function computeMajorMacroDetailStats(
     lowPoint,
     publishedPeers,
     unpublishedPeers,
+  };
+}
+
+export interface MatrixSiblingPeer {
+  rowId: string;
+  name: string;
+  formattedVal: string;
+}
+
+export interface MatrixAnalysisBundle {
+  indicator: MacroIndicator;
+  group: MajorMacroGroup;
+  row: MajorMacroRow;
+  unpublishedNotice: string;
+  siblingPeers: MatrixSiblingPeer[];
+}
+
+const MATRIX_TO_MACRO_ID_MAP: Partial<Record<string, MacroIndicatorId>> = {
+  cpi_row: 'cpi',
+  ppi_row: 'ppi',
+  mfg_pmi: 'pmi',
+  retail_sales: 'rscg',
+  tsf_row: 'tsf',
+  cn10y_row: 'cn10y',
+};
+
+const MATRIX_INDICATOR_META: Record<
+  string,
+  {
+    officialName: string;
+    code: string;
+    source: string;
+    publishDay: string;
+    benchmarkValue: number;
+    benchmarkLabel: string;
+    unitSuffix: string;
+  }
+> = {
+  ind_va: {
+    officialName: '中国规模以上工业增加值 (当月实际同比)',
+    code: 'Industrial Value-Added (YoY)',
+    source: '国家统计局',
+    publishDay: '次月中旬发布',
+    benchmarkValue: 5.0,
+    benchmarkLabel: '5.0% 增长观察线',
+    unitSuffix: '%',
+  },
+  urban_unemp: {
+    officialName: '全国城镇调查失业率 (当月)',
+    code: 'Urban Surveyed Unemployment',
+    source: '国家统计局劳动力调查',
+    publishDay: '次月中旬发布',
+    benchmarkValue: 5.5,
+    benchmarkLabel: '5.5% 预期控制目标',
+    unitSuffix: '%',
+  },
+  core_cpi_row: {
+    officialName: '中国核心居民消费价格指数 (不含食品和能源 CPI)',
+    code: 'Core CPI (YoY)',
+    source: '国家统计局',
+    publishDay: '次月9日左右发布',
+    benchmarkValue: 1.5,
+    benchmarkLabel: '温和核心中枢',
+    unitSuffix: '%',
+  },
+  fai: {
+    officialName: '全国固定资产投资（不含农户）累计同比',
+    code: 'Fixed Asset Investment (YTD YoY)',
+    source: '国家统计局',
+    publishDay: '次月中旬发布',
+    benchmarkValue: 0,
+    benchmarkLabel: '零增长轴',
+    unitSuffix: '%',
+  },
+  mfg_inv: {
+    officialName: '全国制造业固定资产投资累计同比',
+    code: 'Manufacturing Investment (YTD YoY)',
+    source: '国家统计局',
+    publishDay: '次月中旬发布',
+    benchmarkValue: 0,
+    benchmarkLabel: '零增长轴',
+    unitSuffix: '%',
+  },
+  infra_inv: {
+    officialName: '全国基础设施建设投资（不含电力）累计同比',
+    code: 'Infrastructure Investment (YTD YoY)',
+    source: '国家统计局',
+    publishDay: '次月中旬发布',
+    benchmarkValue: 0,
+    benchmarkLabel: '零增长轴',
+    unitSuffix: '%',
+  },
+  priv_inv: {
+    officialName: '全国民间固定资产投资累计同比',
+    code: 'Private Investment (YTD YoY)',
+    source: '国家统计局',
+    publishDay: '次月中旬发布',
+    benchmarkValue: 0,
+    benchmarkLabel: '零增长轴',
+    unitSuffix: '%',
+  },
+  exports: {
+    officialName: '中国出口总值（人民币计价当月同比）',
+    code: 'China Exports RMB (YoY)',
+    source: '海关总署',
+    publishDay: '次月7日前后发布',
+    benchmarkValue: 0,
+    benchmarkLabel: '零增长轴',
+    unitSuffix: '%',
+  },
+  imports: {
+    officialName: '中国进口总值（人民币计价当月同比）',
+    code: 'China Imports RMB (YoY)',
+    source: '海关总署',
+    publishDay: '次月7日前后发布',
+    benchmarkValue: 0,
+    benchmarkLabel: '零增长轴',
+    unitSuffix: '%',
+  },
+  re_dev_inv: {
+    officialName: '全国房地产开发投资累计同比',
+    code: 'Real Estate Dev Investment (YTD YoY)',
+    source: '国家统计局',
+    publishDay: '次月中旬发布',
+    benchmarkValue: 0,
+    benchmarkLabel: '零增长轴',
+    unitSuffix: '%',
+  },
+  housing_starts: {
+    officialName: '全国房屋新开工面积累计同比',
+    code: 'Housing Starts Area (YTD YoY)',
+    source: '国家统计局',
+    publishDay: '次月中旬发布',
+    benchmarkValue: 0,
+    benchmarkLabel: '零增长轴',
+    unitSuffix: '%',
+  },
+  home_sales: {
+    officialName: '全国商品房销售面积累计同比',
+    code: 'Commercial Home Sales Area (YTD YoY)',
+    source: '国家统计局',
+    publishDay: '次月中旬发布',
+    benchmarkValue: 0,
+    benchmarkLabel: '零增长轴',
+    unitSuffix: '%',
+  },
+};
+
+function formatMatrixShortValue(row: MajorMacroRow, val: number): string {
+  const sign = row.signed && val > 0 ? '+' : '';
+  const unit = row.id === 'mfg_pmi' ? '' : '%';
+  return `${sign}${val.toFixed(row.decimals)}${unit}`;
+}
+
+export function buildMatrixAnalysisBundle(
+  rowId: string,
+  dataset: MajorMacroMatrixDataset,
+  liveMacroIndicators: MacroIndicator[],
+  language: Language = 'zh-CN'
+): MatrixAnalysisBundle | null {
+  let foundGroup: MajorMacroGroup | null = null;
+  let foundRow: MajorMacroRow | null = null;
+  for (const grp of dataset.groups) {
+    const hit = grp.rows.find((r) => r.id === rowId);
+    if (hit) {
+      foundGroup = grp;
+      foundRow = hit;
+      break;
+    }
+  }
+  if (!foundGroup || !foundRow) return null;
+
+  const isZh = language === 'zh-CN' || language === 'zh-TW';
+  const siblingPeers: MatrixSiblingPeer[] = foundGroup.rows
+    .filter((r) => r.id !== foundRow!.id)
+    .map((peer) => {
+      const latestPeerVal = peer.values[peer.values.length - 1] ?? 0;
+      const peerUnit = peer.id === 'mfg_pmi' ? '' : '%';
+      const peerSign = peer.signed && latestPeerVal > 0 ? '+' : '';
+      return {
+        rowId: peer.id,
+        name: peer.name,
+        formattedVal: `${peerSign}${latestPeerVal.toFixed(peer.decimals)}${peerUnit}`,
+      };
+    });
+
+  // Compute unpublished filtered disclosure across canonical 2016-01 .. 2026-11 (131 months)
+  const buildUnpublishedNote = (
+    publishedKeys: Set<string>,
+    isMergedJanFeb: boolean
+  ): string => {
+    const missingMonths: string[] = [];
+    let janMergedCount = 0;
+    for (let yr = 2016; yr <= 2026; yr++) {
+      const maxM = yr === 2026 ? 11 : 12;
+      for (let m = 1; m <= maxM; m++) {
+        const pk = `${yr}-${String(m).padStart(2, '0')}`;
+        if (isMergedJanFeb && m === 1) {
+          janMergedCount += 1;
+          continue;
+        }
+        if (!publishedKeys.has(pk)) {
+          missingMonths.push(pk);
+        }
+      }
+    }
+    const publishedInWindow = 131 - janMergedCount - missingMonths.length;
+    const filteredTotal = janMergedCount + missingMonths.length;
+
+    if (!isZh) {
+      if (filteredTotal === 0) {
+        return '2016-01 to 2026-11: all 131 published months loaded (0 unpublished).';
+      }
+      const parts: string[] = [];
+      if (janMergedCount > 0) parts.push(`${janMergedCount} Jan merged into Jan–Feb`);
+      if (missingMonths.length > 0) parts.push(`unreleased: ${missingMonths.slice(-3).join(', ')}`);
+      return `2016-01 to 2026-11 dynamic filter: ${publishedInWindow} published loaded, ${filteredTotal} unpublished filtered (${parts.join('; ')}).`;
+    }
+
+    if (filteredTotal === 0) {
+      return '2016年1月至2026年11月动态过滤：全部131期已公布数据已同步加载（未公布0期）。';
+    }
+    const detailParts: string[] = [];
+    if (janMergedCount > 0) {
+      detailParts.push(`各年1月按1-2月合并公布(${janMergedCount}期)`);
+    }
+    if (missingMonths.length > 0) {
+      const labelMonths = missingMonths
+        .slice(-4)
+        .map((pk) => `${pk.slice(0, 4)}年${parseInt(pk.slice(5, 7), 10)}月`)
+        .join('、');
+      detailParts.push(`${labelMonths}尚未公布`);
+    }
+    return `2016年1月至2026年11月动态过滤：已加载${publishedInWindow}期已公布数据，已过滤${filteredTotal}期未公布（${detailParts.join('；')}）。`;
+  };
+
+  const mappedMacroId = MATRIX_TO_MACRO_ID_MAP[foundRow.id];
+  if (mappedMacroId) {
+    const baseIndicator =
+      liveMacroIndicators.find((item) => item.id === mappedMacroId) ||
+      DEFAULT_MACRO_INDICATORS.find((item) => item.id === mappedMacroId)!;
+
+    const cloned: MacroIndicator = {
+      ...baseIndicator,
+      history: [...baseIndicator.history],
+      ...(baseIndicator.yoyHistory ? { yoyHistory: [...baseIndicator.yoyHistory] } : {}),
+    };
+
+    const publishedKeys = new Set<string>();
+    const archiveMap =
+      mappedMacroId === 'cpi'
+        ? MACRO_OFFLINE_ARCHIVE.core.cpi
+        : mappedMacroId === 'ppi'
+        ? MACRO_OFFLINE_ARCHIVE.core.ppi
+        : mappedMacroId === 'pmi'
+        ? MACRO_OFFLINE_ARCHIVE.core.pmi
+        : mappedMacroId === 'rscg'
+        ? MACRO_OFFLINE_ARCHIVE.core.rscgYoY
+        : mappedMacroId === 'tsf'
+        ? MACRO_OFFLINE_ARCHIVE.core.tsfStockYoY
+        : MACRO_OFFLINE_ARCHIVE.core.cn10y;
+
+    Object.keys(archiveMap).forEach((k) => {
+      if (k >= '2016-01' && k <= '2026-11') publishedKeys.add(k);
+    });
+    (mappedMacroId === 'tsf' ? cloned.yoyHistory || cloned.history : cloned.history).forEach((pt) => {
+      if (pt.period >= '2016-01' && pt.period <= '2026-11' && Number.isFinite(pt.value)) {
+        publishedKeys.add(pt.period);
+      }
+    });
+
+    const isMergedJanFeb = mappedMacroId === 'rscg';
+    return {
+      indicator: cloned,
+      group: foundGroup,
+      row: foundRow,
+      unpublishedNotice: buildUnpublishedNote(publishedKeys, isMergedJanFeb),
+      siblingPeers,
+    };
+  }
+
+  // Build unified MacroIndicator for the other 12 matrix indicators matching CPI layout/fields
+  const detailSeries = buildMajorMacroDetailSeries(foundRow, foundGroup, dataset);
+  const publishedPts = detailSeries.points.filter(
+    (pt) => pt.published && pt.value !== null && Number.isFinite(pt.value)
+  );
+  const latestPt = publishedPts[publishedPts.length - 1];
+  const prevPt = publishedPts.length >= 2 ? publishedPts[publishedPts.length - 2] : latestPt;
+  const latestYearPrevPt =
+    latestPt
+      ? publishedPts.find(
+          (p) => p.year === latestPt.year - 1 && p.month === latestPt.month
+        )
+      : undefined;
+
+  const latestValNum = latestPt?.value ?? foundRow.values[foundRow.values.length - 1] ?? 0;
+  const prevValNum = prevPt?.value ?? latestValNum;
+  const momDiff = Number((latestValNum - prevValNum).toFixed(foundRow.decimals));
+  const yoyDiff =
+    latestYearPrevPt && latestYearPrevPt.value !== null
+      ? Number((latestValNum - latestYearPrevPt.value).toFixed(foundRow.decimals))
+      : null;
+
+  const evalRes = evaluateMajorMacroRow(foundRow, foundGroup, language);
+  const meta = MATRIX_INDICATOR_META[foundRow.id] || {
+    officialName: foundRow.name,
+    code: foundRow.id.toUpperCase(),
+    source: '国家统计局',
+    publishDay: '次月中旬发布',
+    benchmarkValue: 0,
+    benchmarkLabel: '零增长轴',
+    unitSuffix: '%',
+  };
+
+  const statPeriodStr = latestPt
+    ? `${latestPt.year}年${latestPt.labelZh}`
+    : '2026年10月';
+
+  const latestPeriodKey = latestPt?.periodKey || '2026-10';
+  const [lpY, lpM] = latestPeriodKey.split('-').map(Number);
+  const pubDateObj = new Date(lpY || 2026, lpM || 10, foundGroup.id === 'trade' ? 7 : 16);
+  const publishDateStr = `${pubDateObj.getFullYear()}年${String(pubDateObj.getMonth() + 1).padStart(2, '0')}月${String(pubDateObj.getDate()).padStart(2, '0')}日`;
+
+  const isHigherBetter = !foundRow.invertColor;
+  const favorableDiff = isHigherBetter ? momDiff : -momDiff;
+  const statusColor =
+    foundRow.badge === 'high'
+      ? 'text-rose-600 bg-rose-500/10 border-rose-500/20'
+      : foundRow.badge === 'low'
+      ? 'text-sky-600 bg-sky-500/10 border-sky-500/20'
+      : favorableDiff >= 0
+      ? 'text-emerald-600 bg-emerald-500/10 border-emerald-500/20'
+      : 'text-amber-600 bg-amber-500/10 border-amber-500/20';
+
+  const momStr =
+    momDiff === 0
+      ? '0.0% (持平)'
+      : `${momDiff > 0 ? '+' : ''}${momDiff.toFixed(foundRow.decimals)} 个百分点`;
+
+  const yoyDiffStr =
+    yoyDiff === null
+      ? formatMatrixShortValue(foundRow, latestValNum)
+      : `${yoyDiff >= 0 ? '+' : ''}${yoyDiff.toFixed(foundRow.decimals)} 个百分点`;
+
+  const publishedKeys = new Set<string>();
+  publishedPts.forEach((pt) => {
+    if (pt.periodKey >= '2016-01' && pt.periodKey <= '2026-11') {
+      publishedKeys.add(pt.periodKey);
+    }
+  });
+
+  const indicator: MacroIndicator = {
+    id: foundRow.id as MacroIndicatorId,
+    title: `${foundRow.name} (${foundGroup.title})`,
+    officialName: meta.officialName,
+    code: meta.code,
+    latestVal: formatMatrixShortValue(foundRow, latestValNum),
+    numericValue: latestValNum,
+    unit: meta.unitSuffix,
+    signed: foundRow.signed,
+    decimals: foundRow.decimals,
+    changeMoM: momStr,
+    changeYoY: `${foundGroup.cadence} · ${yoyDiffStr}`,
+    statusTag: evalRes.positionLabel,
+    statusColor,
+    statPeriod: statPeriodStr,
+    publishDate: publishDateStr,
+    updateDate: publishDateStr,
+    source: `${meta.source} · 官方月度统计`,
+    summary: `${evalRes.commentary}（已内置2016年1月至2026年11月期间全部已公布月度校准序列。）`,
+    benchmarkValue: meta.benchmarkValue,
+    benchmarkLabel: meta.benchmarkLabel,
+    secondaryLabel: '近一年均值',
+    secondaryVal: formatMatrixShortValue(foundRow, evalRes.mean),
+    isLive: dataset.liveSyncedRowIds.includes(foundRow.id),
+    history: publishedPts.map((pt) => ({
+      period: pt.periodKey,
+      value: pt.value!,
+    })),
+  };
+
+  return {
+    indicator,
+    group: foundGroup,
+    row: foundRow,
+    unpublishedNotice: buildUnpublishedNote(
+      publishedKeys,
+      NBS_MERGED_JAN_FEB_ROW_IDS.has(foundRow.id)
+    ),
+    siblingPeers,
   };
 }
 
@@ -7441,9 +7957,9 @@ function interpolateHistoricalConsumptionValues(
   ];
   const monthIdx = ymNum % 12;
   const out = {} as Record<ConsumptionExpenditureCategoryId, number | null>;
-  ids.forEach((id, idx) => {
-    const wave = Math.sin(ymNum * 0.63 + idx) * 0.25;
-    out[id] = Number((left.values[id] + (right.values[id] - left.values[id]) * t + wave).toFixed(1));
+  const smoothT = t * t * (3 - 2 * t);
+  ids.forEach((id) => {
+    out[id] = Number((left.values[id] + (right.values[id] - left.values[id]) * smoothT).toFixed(1));
   });
   // NBS monthly sub-releases publish full 8-item breakdown on quarterly windows (3/6/9/12) and omit provisional items mid-quarter
   const isQuarterlyWindow = periodKey.endsWith('-03') || periodKey.endsWith('-06') || periodKey.endsWith('-09') || periodKey.endsWith('-12');
@@ -7827,7 +8343,7 @@ function interpolateHistoricalRetailValues(
   }
   const span = Math.max(1, right.ymNum - left.ymNum);
   const t = Math.max(0, Math.min(1, (ymNum - left.ymNum) / span));
-  const wave = Math.sin(ymNum * 1.17) * 0.04;
+  const smoothT = t * t * (3 - 2 * t);
   const ids: RetailContributionCategoryId[] = [
     'auto',
     'comm_equip',
@@ -7841,7 +8357,7 @@ function interpolateHistoricalRetailValues(
   let sumComp = 0;
   ids.forEach((id, idx) => {
     const val = Number(
-      (left.values[idx] + (right.values[idx] - left.values[idx]) * t + wave * (idx === 0 ? 1.5 : 0.4)).toFixed(2)
+      (left.values[idx] + (right.values[idx] - left.values[idx]) * smoothT).toFixed(2)
     );
     out[id] = val;
     sumComp += val;
@@ -8083,7 +8599,10 @@ const MAJOR_BOND_ANCHORS: Array<{
   },
 ];
 
-function interpolateMajorBondMonth(ymNum: number): Record<MajorEconomyBondId, number | null> {
+function interpolateMajorBondMonth(ymNum: number, periodKey?: string): Record<MajorEconomyBondId, number | null> {
+  if (periodKey && MACRO_OFFLINE_ARCHIVE.majorBonds[periodKey]) {
+    return { ...MACRO_OFFLINE_ARCHIVE.majorBonds[periodKey] };
+  }
   const anchors = MAJOR_BOND_ANCHORS;
   let left = anchors[0];
   let right = anchors[anchors.length - 1];
@@ -8096,12 +8615,12 @@ function interpolateMajorBondMonth(ymNum: number): Record<MajorEconomyBondId, nu
   }
   const span = Math.max(1, right.ymNum - left.ymNum);
   const t = Math.max(0, Math.min(1, (ymNum - left.ymNum) / span));
+  const smoothT = t * t * (3 - 2 * t);
   const out = {} as Record<MajorEconomyBondId, number | null>;
-  MAJOR_BOND_ECONOMY_META.forEach((meta, idx) => {
+  MAJOR_BOND_ECONOMY_META.forEach((meta) => {
     const a = left.yields[meta.id];
     const b = right.yields[meta.id];
-    const microWave = Math.sin(ymNum * 0.85 + idx) * 0.03;
-    out[meta.id] = Number((a + (b - a) * t + microWave).toFixed(2));
+    out[meta.id] = Number((a + (b - a) * smoothT).toFixed(2));
   });
   return out;
 }
@@ -8197,7 +8716,7 @@ export async function fetchMajorBondYieldMonthlyList(
 
   const periodKeys: string[] = [];
   for (let y = 2016; y <= 2026; y++) {
-    const maxM = y === 2026 ? 10 : 12;
+    const maxM = y === 2026 ? 11 : 12;
     for (let m = 1; m <= maxM; m++) {
       periodKeys.push(`${y}-${String(m).padStart(2, '0')}`);
     }
@@ -8206,7 +8725,7 @@ export async function fetchMajorBondYieldMonthlyList(
   return periodKeys.map((pk) => {
     const y = parseInt(pk.slice(0, 4), 10);
     const m = parseInt(pk.slice(5, 7), 10);
-    const yields = interpolateMajorBondMonth(y * 12 + (m - 1));
+    const yields = interpolateMajorBondMonth(y * 12 + (m - 1), pk);
     let isLive = false;
     if (liveCnMap.has(pk)) {
       yields.cn = liveCnMap.get(pk)!;

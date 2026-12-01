@@ -1481,7 +1481,7 @@ export const dictionaries: Record<Language, Translations> = {
 
 const EXTRA_TRANSLATIONS: Record<Language, Partial<Translations>> = {
   'zh-CN': {
-    navFocus: '专注',
+    navFocus: '探索',
     navWorldClock: '时钟',
     financeTitle: '市场与金融指数',
     stocksTitle: '沪深港美核心股指',
@@ -1520,7 +1520,7 @@ const EXTRA_TRANSLATIONS: Record<Language, Partial<Translations>> = {
     clockModeMinimal: '瑞士极简排版钟',
   },
   'zh-TW': {
-    navFocus: '專注',
+    navFocus: '探索',
     navWorldClock: '時鐘',
     financeTitle: '市場與金融指數',
     stocksTitle: '滬深港美核心股指',
@@ -1559,7 +1559,7 @@ const EXTRA_TRANSLATIONS: Record<Language, Partial<Translations>> = {
     clockModeMinimal: '瑞士極簡排版鐘',
   },
   'en': {
-    navFocus: 'Focus',
+    navFocus: 'Explore',
     navWorldClock: 'Clock',
     financeTitle: 'Markets & Financial Indices',
     stocksTitle: 'Global Core Stock Indices',
@@ -1598,7 +1598,7 @@ const EXTRA_TRANSLATIONS: Record<Language, Partial<Translations>> = {
     clockModeMinimal: 'Swiss Typo Minimal',
   },
   'ja': {
-    navFocus: '集中',
+    navFocus: '探索',
     navWorldClock: '時計',
     financeTitle: '市場と金融指標',
     stocksTitle: '主要株価指数',
@@ -1637,7 +1637,7 @@ const EXTRA_TRANSLATIONS: Record<Language, Partial<Translations>> = {
     clockModeMinimal: 'スイスタイポグラフィ',
   },
   'ko': {
-    navFocus: '몰입',
+    navFocus: '탐색',
     navWorldClock: '시계',
     financeTitle: '시장 및 금융 지수',
     stocksTitle: '글로벌 핵심 주가지수',
@@ -1676,7 +1676,7 @@ const EXTRA_TRANSLATIONS: Record<Language, Partial<Translations>> = {
     clockModeMinimal: '스위스 타이포그래피',
   },
   'fr': {
-    navFocus: 'Focus',
+    navFocus: 'Explorer',
     navWorldClock: 'Horloge',
     financeTitle: 'Marchés et Indices Financiers',
     stocksTitle: 'Principaux Indices Boursiers',
@@ -1715,7 +1715,7 @@ const EXTRA_TRANSLATIONS: Record<Language, Partial<Translations>> = {
     clockModeMinimal: 'Typographie Suisse',
   },
   'fa': {
-    navFocus: 'تمرکز',
+    navFocus: 'کاوش',
     navWorldClock: 'ساعت',
     financeTitle: 'بازارها و شاخص‌های مالی',
     stocksTitle: 'شاخص‌های اصلی سهام جهان',
@@ -1754,7 +1754,7 @@ const EXTRA_TRANSLATIONS: Record<Language, Partial<Translations>> = {
     clockModeMinimal: 'تایپوگرافی مینیمال',
   },
   'mn': {
-    navFocus: 'Төвлөрөл',
+    navFocus: 'Судлах',
     navWorldClock: 'Цаг',
     financeTitle: 'Зах зээл ба санхүүгийн индекс',
     stocksTitle: 'Дэлхийн гол хувьцааны индексүүд',
@@ -1793,7 +1793,7 @@ const EXTRA_TRANSLATIONS: Record<Language, Partial<Translations>> = {
     clockModeMinimal: 'Швейцарь типографи',
   },
   'ru': {
-    navFocus: 'Фокус',
+    navFocus: 'Обзор',
     navWorldClock: 'Часы',
     financeTitle: 'Рынки и финансовые индексы',
     stocksTitle: 'Ключевые мировые индексы акций',
@@ -1832,7 +1832,7 @@ const EXTRA_TRANSLATIONS: Record<Language, Partial<Translations>> = {
     clockModeMinimal: 'Швейцарская типографика',
   },
   'ug': {
-    navFocus: 'زېھىن',
+    navFocus: 'ئىزدىنىش',
     navWorldClock: 'سائەت',
     financeTitle: 'بازار ۋە پۇل مۇئامىلە كۆرسەتكۈچلىرى',
     stocksTitle: 'دۇنياۋى پاي كۆرسەتكۈچلىرى',

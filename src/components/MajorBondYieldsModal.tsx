@@ -213,7 +213,7 @@ export const MajorBondYieldsModal: React.FC<MajorBondYieldsModalProps> = ({
   const rowCount = Math.max(1, publishedItems.length);
   const VB_W = 620;
   const PAD_L = isZh ? 96 : 124;
-  const PAD_R = 30;
+  const PAD_R = 48;
   const PAD_T = 10;
   const PAD_B = 28;
   const ROW_STEP = rowCount <= 7 ? 36 : rowCount <= 9 ? 31 : 28;
@@ -269,12 +269,12 @@ export const MajorBondYieldsModal: React.FC<MajorBondYieldsModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="econ-modal-cq w-full max-w-2xl [@media(max-height:560px)]:max-w-5xl max-h-[calc(100dvh-0.8rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/90 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2.5 sm:p-4 [@media(max-height:560px)]:p-2.5 gap-1 sm:gap-1.5 animate-modal-sheet"
+        className="econ-modal-cq w-full max-w-2xl lg:max-w-4xl [@media(max-height:560px)]:max-w-5xl max-h-[calc(100dvh-0.8rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/90 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2.5 sm:p-4 [@media(max-height:560px)]:p-2.5 gap-1 sm:gap-1.5 animate-modal-sheet"
       >
         {/* Header Title + Divider */}
         <div className="shrink-0 flex items-center justify-between gap-2 pb-1.5 border-b border-neutral-900/75 dark:border-neutral-200/25 [.amoled-mode_&]:border-white/25">
           <div className="min-w-0 flex-1 flex items-baseline gap-2.5 flex-wrap">
-            <h2 className="text-sm sm:text-lg [@media(max-height:560px)]:text-sm font-bold tracking-tight text-neutral-900 dark:text-neutral-50 leading-tight truncate">
+            <h2 className="econ-modal-title [@media(max-height:560px)]:text-sm font-bold tracking-tight text-neutral-900 dark:text-neutral-50 leading-tight truncate">
               {title}
             </h2>
             {activeItem && (
@@ -363,7 +363,7 @@ export const MajorBondYieldsModal: React.FC<MajorBondYieldsModalProps> = ({
             </div>
           )}
 
-          <div className="econ-chart-cq flex-1 min-h-0 flex items-center justify-center">
+          <div className="econ-chart-cq flex-1 min-h-0 flex items-center justify-center overflow-hidden">
             {publishedItems.length === 0 ? (
               <p className="text-xs sm:text-sm text-neutral-500 dark:text-neutral-400 text-center px-4">
                 {isTw
@@ -375,7 +375,8 @@ export const MajorBondYieldsModal: React.FC<MajorBondYieldsModalProps> = ({
             ) : (
               <svg
                 viewBox={`0 0 ${VB_W} ${VB_H}`}
-                className="econ-svg-responsive econ-svg-tall overflow-visible touch-none"
+                preserveAspectRatio="xMidYMid meet"
+                className="econ-svg-responsive econ-svg-tall touch-none"
                 onMouseLeave={() => setHoveredId(null)}
               >
                 {/* Vertical Gridlines & X-Axis Labels */}

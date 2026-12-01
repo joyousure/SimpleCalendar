@@ -9,7 +9,13 @@ import {
   DownloadCloud,
   ExternalLink,
   ChevronLeft,
+  ChevronRight,
   HardDrive,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Maximize2,
+  Minimize2,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   OpinionArticle,
@@ -38,6 +44,34 @@ interface OpinionsHubPanelProps {
 
 type TierFilter = 'all' | 'offline_archive' | 'live_cache' | 'bookmarks';
 type YearFilter = 'all' | '2026' | '2025';
+type ReaderFontSize = 16 | 18 | 20 | 22;
+type ReaderMeasure = 'standard' | 'wide';
+type ReaderPaperTone = 'default' | 'sepia' | 'sage';
+
+interface ReaderPrefs {
+  fontSize: ReaderFontSize;
+  measure: ReaderMeasure;
+  paperTone: ReaderPaperTone;
+  indentParagraphs: boolean;
+}
+
+const READER_PREFS_KEY = 'opinions_reader_prefs_v2';
+
+function loadReaderPrefs(): ReaderPrefs {
+  try {
+    const raw = localStorage.getItem(READER_PREFS_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<ReaderPrefs>;
+      return {
+        fontSize: p.fontSize === 16 || p.fontSize === 18 || p.fontSize === 20 || p.fontSize === 22 ? p.fontSize : 18,
+        measure: p.measure === 'wide' ? 'wide' : 'standard',
+        paperTone: p.paperTone === 'sepia' || p.paperTone === 'sage' ? p.paperTone : 'default',
+        indentParagraphs: Boolean(p.indentParagraphs),
+      };
+    }
+  } catch {}
+  return { fontSize: 18, measure: 'standard', paperTone: 'default', indentParagraphs: false };
+}
 
 function formatBytesCompact(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
@@ -75,6 +109,13 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
   );
   const [mobilePane, setMobilePane] = useState<'list' | 'reader'>('list');
 
+  // Tablet & Desktop Dedicated Reading Layout Controls
+  const [isCatalogCollapsed, setIsCatalogCollapsed] = useState(false);
+  const [isZenReading, setIsZenReading] = useState(false);
+  const [showTypographyPopover, setShowTypographyPopover] = useState(false);
+  const [readerPrefs, setReaderPrefs] = useState<ReaderPrefs>(() => loadReaderPrefs());
+  const [readProgressPct, setReadProgressPct] = useState(0);
+
   const [bookmarkedIds, setBookmarkedIds] = useState<string[]>([]);
   const [readIds, setReadIds] = useState<string[]>([]);
   const [isSyncingLive, setIsSyncingLive] = useState(false);
@@ -83,8 +124,17 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
   const [showChannelBoard, setShowChannelBoard] = useState(false);
 
   const hydratedRef = useRef(false);
+  const readerScrollRef = useRef<HTMLDivElement | null>(null);
+  const autoFetchedIdsRef = useRef<Set<string>>(new Set());
 
-  // Hydrate archived corpus (2025-2026.10), live cache (2026.11+), fulltexts & user state from IndexedDB
+  // Persist reading typography preferences
+  useEffect(() => {
+    try {
+      localStorage.setItem(READER_PREFS_KEY, JSON.stringify(readerPrefs));
+    } catch {}
+  }, [readerPrefs]);
+
+  // Hydrate archived corpus, live cache, fulltexts & user state from IndexedDB
   useEffect(() => {
     let active = true;
     (async () => {
@@ -198,14 +248,54 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
     });
   }, [allArticles, selectedSource, tierFilter, yearFilter, searchQuery, bookmarkedIds]);
 
+  const activeArticleIndex = useMemo(
+    () => filteredArticles.findIndex((a) => a.id === selectedArticleId),
+    [filteredArticles, selectedArticleId]
+  );
+
   const activeArticle = useMemo(() => {
     return (
-      filteredArticles.find((a) => a.id === selectedArticleId) ||
+      (activeArticleIndex >= 0 ? filteredArticles[activeArticleIndex] : null) ||
       allArticles.find((a) => a.id === selectedArticleId) ||
       filteredArticles[0] ||
       null
     );
-  }, [filteredArticles, allArticles, selectedArticleId]);
+  }, [filteredArticles, activeArticleIndex, allArticles, selectedArticleId]);
+
+  // Reset scroll & automatically fetch full original article text when opening a live article without full body
+  useEffect(() => {
+    if (readerScrollRef.current) {
+      readerScrollRef.current.scrollTop = 0;
+    }
+    setReadProgressPct(0);
+
+    if (!activeArticle) return;
+    const hasShortOrEmptyBody = activeArticle.paragraphs.length < 4;
+    const alreadyTried = autoFetchedIdsRef.current.has(activeArticle.id);
+    if (
+      hasShortOrEmptyBody &&
+      !alreadyTried &&
+      isSafeHttpsUrl(activeArticle.sourceUrl) &&
+      activeArticle.tier === 'live_cache'
+    ) {
+      autoFetchedIdsRef.current.add(activeArticle.id);
+      let cancelled = false;
+      setIsFetchingArticle(true);
+      fetchAndCacheOpinionFullTextIdb(activeArticle)
+        .then(async (res) => {
+          if (cancelled) return;
+          setFullTextsMap(res.fullTextMap);
+          const report = await getOfflineStorageReport();
+          if (!cancelled && report) setStorageReport(report);
+        })
+        .finally(() => {
+          if (!cancelled) setIsFetchingArticle(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [activeArticle?.id]);
 
   const handleSelectArticle = useCallback((art: OpinionArticle) => {
     setSelectedArticleId(art.id);
@@ -247,30 +337,52 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
       const report = await getOfflineStorageReport();
       if (report) setStorageReport(report);
       if (res.ok) {
-        onToast(`已采集全文（${res.paragraphs.length} 段）并存入 IndexedDB 离线库`);
+        onToast(`已采集完整原文（${res.paragraphs.length} 段）并存入 IndexedDB 离线库`);
       } else {
-        onToast('暂无法抓取远程正文（可能受目标站付费墙或离线限制），保留本地摘要供阅读');
+        onToast('暂无法抓取远程正文（可能受目标站付费墙或离线限制），可点击底部原文链接前往阅读');
       }
     } finally {
       setIsFetchingArticle(false);
     }
   };
 
-  const handleCopyDigest = async (art: OpinionArticle) => {
+  const handleCopyArticle = async (art: OpinionArticle) => {
+    const cleanBody = art.paragraphs.map((p) => p.replace(/^##\s*/, '')).join('\n\n');
     const content = [
-      `【${art.sourceName} · ${art.column}】${art.title}`,
-      `发布时间：${art.publishedAt}（${art.issueLabel}）`,
+      art.title,
+      `${art.sourceName} · ${art.column} · ${art.author} · ${art.publishedAt}（${art.issueLabel}）`,
+      '',
+      cleanBody || art.summary,
+      '',
+      '— 导读摘要与核心评论要点 —',
       art.summary,
-      ...(art.paragraphs.length > 0 ? ['', ...art.paragraphs] : []),
+      ...(art.keyTakeaways?.map((k, i) => `${i + 1}. ${k}`) || []),
     ].join('\n');
     try {
       await navigator.clipboard.writeText(content);
       setCopiedId(art.id);
       window.setTimeout(() => setCopiedId((prev) => (prev === art.id ? null : prev)), 2000);
-      onToast('评论摘要与正文已复制');
+      onToast('完整原文与评论要点已复制');
     } catch {
-      onToast('复制失败，请手动选中复制');
+      onToast('复制失败，请直接在正文区长按拖选文本复制');
     }
+  };
+
+  const handleReaderScroll = () => {
+    const el = readerScrollRef.current;
+    if (!el) return;
+    const maxScroll = el.scrollHeight - el.clientHeight;
+    if (maxScroll <= 10) {
+      setReadProgressPct(0);
+      return;
+    }
+    setReadProgressPct(Math.min(100, Math.max(0, Math.round((el.scrollTop / maxScroll) * 100))));
+  };
+
+  const toggleZenReading = () => {
+    const next = !isZenReading;
+    setIsZenReading(next);
+    setIsCatalogCollapsed(next);
   };
 
   const activeSourceMeta = activeArticle ? OPINION_SOURCE_MAP[activeArticle.sourceId] : null;
@@ -285,48 +397,81 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
       })
     : '离线待机';
 
+  // Compute word count & reading time for the active article
+  const activeArticleMetrics = useMemo(() => {
+    if (!activeArticle) return { charCount: 0, readMinutes: 1 };
+    const text =
+      activeArticle.paragraphs.length > 0
+        ? activeArticle.paragraphs.join('')
+        : activeArticle.summary;
+    const charCount = text.replace(/\s+/g, '').length;
+    const readMinutes = Math.max(1, Math.round(charCount / 420));
+    return { charCount, readMinutes };
+  }, [activeArticle]);
+
+  const prevArticle =
+    activeArticleIndex > 0 ? filteredArticles[activeArticleIndex - 1] : null;
+  const nextArticle =
+    activeArticleIndex >= 0 && activeArticleIndex + 1 < filteredArticles.length
+      ? filteredArticles[activeArticleIndex + 1]
+      : null;
+
+  const paperThemeClass =
+    readerPrefs.paperTone === 'sepia'
+      ? 'bg-[#F5EFE2] dark:bg-[#191612]'
+      : readerPrefs.paperTone === 'sage'
+      ? 'bg-[#EEF3EC] dark:bg-[#111713]'
+      : 'bg-[#FBF9F5] dark:bg-neutral-950/80';
+
+  const measureClass =
+    readerPrefs.measure === 'wide' ? 'max-w-[78ch]' : 'max-w-[66ch]';
+
+  const hideSidebarDesktop = isCatalogCollapsed || isZenReading;
+
   return (
-    <div className="h-full flex flex-col overflow-hidden gap-3">
+    <div className="h-full flex flex-col overflow-hidden gap-2.5 select-text">
       {/* Top Header Bar */}
-      <div className="flex items-center justify-between gap-2 border-b border-stone-200/80 dark:border-white/10 pb-2.5 shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <h2 className="text-base sm:text-lg font-bold tracking-tight text-stone-900 dark:text-stone-50 flex items-center gap-2 whitespace-nowrap shrink-0">
-            <Newspaper className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
-            <span>观点荟萃</span>
-          </h2>
-          <span className="hidden md:inline text-xs text-stone-500 dark:text-stone-400 truncate">
-            2025–2026.10 应用内离线存档 · 2026.11+ 权威媒体实时缓存
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setShowChannelBoard((v) => !v)}
-            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-stone-200 dark:border-white/12 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <HardDrive className="w-3.5 h-3.5" />
-            <span className="tabular-nums">
-              IndexedDB {formatBytesCompact(storageReport?.totalIdbBytes || 0)}
+      {!isZenReading && (
+        <div className="flex items-center justify-between gap-2 border-b border-stone-200/80 dark:border-white/10 pb-2 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <h2 className="text-base sm:text-lg font-bold tracking-tight text-stone-900 dark:text-stone-50 flex items-center gap-2 whitespace-nowrap shrink-0">
+              <Newspaper className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+              <span>观点荟萃</span>
+            </h2>
+            <span className="hidden lg:inline text-xs text-stone-500 dark:text-stone-400 truncate">
+              9 大权威思想评论 · 原文沉浸阅读 · IndexedDB 全文离线
             </span>
-          </button>
+          </div>
 
-          <button
-            type="button"
-            onClick={handleManualSyncLive}
-            disabled={isSyncingLive}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 hover:bg-stone-800 dark:hover:bg-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isSyncingLive ? 'animate-spin' : ''}`} />
-            <span>{isSyncingLive ? '采集中...' : '更新最新评论'}</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowChannelBoard((v) => !v)}
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-stone-200 dark:border-white/12 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <HardDrive className="w-3.5 h-3.5" />
+              <span className="tabular-nums">
+                离线库 {formatBytesCompact(storageReport?.totalIdbBytes || 0)}
+              </span>
+            </button>
 
-          {closeButton}
+            <button
+              type="button"
+              onClick={handleManualSyncLive}
+              disabled={isSyncingLive}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 hover:bg-stone-800 dark:hover:bg-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncingLive ? 'animate-spin' : ''}`} />
+              <span>{isSyncingLive ? '采集中...' : '更新最新评论'}</span>
+            </button>
+
+            {closeButton}
+          </div>
         </div>
-      </div>
+      )}
 
-      {/* Expandable IndexedDB & 9-Source Telemetry Drawer (On-Demand Clean Table) */}
-      {showChannelBoard && (
+      {/* Expandable IndexedDB & 9-Source Telemetry Drawer */}
+      {showChannelBoard && !isZenReading && (
         <div className="shrink-0 rounded-xl border border-stone-200 dark:border-white/12 bg-stone-50/90 dark:bg-neutral-900/80 p-3 text-xs space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2 text-stone-600 dark:text-stone-300">
             <div className="flex flex-wrap items-center gap-2 tabular-nums">
@@ -336,7 +481,7 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
               <span aria-hidden="true">·</span>
               <span>2026.11+ 实时缓存 {counts.live} 篇</span>
               <span aria-hidden="true">·</span>
-              <span>原文离线缓存 {cachedArticleTextCount} 篇</span>
+              <span>已缓全文 {cachedArticleTextCount} 篇</span>
               <span aria-hidden="true">·</span>
               <span>
                 持久化配额：{storageReport?.persisted ? '已受保护' : '标准配额'}
@@ -364,103 +509,111 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
         </div>
       )}
 
-      {/* Operational Filter & 9-Source Navigation Toolbar */}
-      <div className="flex flex-col gap-2 shrink-0">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          {/* Archive Tier Filter Segmented Control */}
-          <div className="flex items-center gap-1 p-1 bg-stone-100/90 dark:bg-white/[0.06] rounded-lg overflow-x-auto max-w-full">
-            {(
-              [
-                { id: 'all', label: `全部 (${counts.total})` },
-                { id: 'offline_archive', label: `2025–2026.10 离线存档 (${counts.archived})` },
-                { id: 'live_cache', label: `2026.11+ 实时缓存 (${counts.live})` },
-                { id: 'bookmarks', label: `收藏 (${counts.bookmarks})` },
-              ] as Array<{ id: TierFilter; label: string }>
-            ).map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setTierFilter(item.id)}
-                className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 tabular-nums cursor-pointer ${
-                  tierFilter === item.id
-                    ? 'bg-white dark:bg-neutral-800 text-stone-900 dark:text-stone-50 shadow-xs'
-                    : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-
-          {/* Search & Year Selector */}
-          <div className="flex items-center gap-2 flex-1 sm:flex-initial min-w-[210px]">
-            <div className="relative flex-1 sm:w-52">
-              <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="检索标题、媒体、观点..."
-                className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-stone-100/90 dark:bg-white/[0.06] border border-stone-200/80 dark:border-white/10 text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:border-stone-400 dark:focus:border-white/30"
-              />
-            </div>
-
-            <div className="flex items-center gap-1 p-0.5 bg-stone-100/90 dark:bg-white/[0.06] rounded-lg shrink-0">
-              {(['all', '2026', '2025'] as YearFilter[]).map((yr) => (
+      {/* Compact Filter & 9-Source Navigation Toolbar (Hidden in Zen Reading Mode) */}
+      {!isZenReading && (
+        <div className="flex flex-col gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {/* Archive Tier Filter Segmented Control */}
+            <div className="flex items-center gap-1 p-1 bg-stone-100/90 dark:bg-white/[0.06] rounded-lg overflow-x-auto max-w-full">
+              {(
+                [
+                  { id: 'all', label: `全部 (${counts.total})` },
+                  { id: 'offline_archive', label: `离线存档 (${counts.archived})` },
+                  { id: 'live_cache', label: `实时缓存 (${counts.live})` },
+                  { id: 'bookmarks', label: `收藏 (${counts.bookmarks})` },
+                ] as Array<{ id: TierFilter; label: string }>
+              ).map((item) => (
                 <button
-                  key={yr}
+                  key={item.id}
                   type="button"
-                  onClick={() => setYearFilter(yr)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap shrink-0 tabular-nums cursor-pointer ${
-                    yearFilter === yr
+                  onClick={() => setTierFilter(item.id)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 tabular-nums cursor-pointer ${
+                    tierFilter === item.id
                       ? 'bg-white dark:bg-neutral-800 text-stone-900 dark:text-stone-50 shadow-xs'
                       : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
                   }`}
                 >
-                  {yr === 'all' ? '全部年份' : `${yr}年`}
+                  {item.label}
                 </button>
               ))}
             </div>
-          </div>
-        </div>
 
-        {/* 9 Authoritative Sources Horizontal Selector */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
-          <button
-            type="button"
-            onClick={() => setSelectedSource('all')}
-            className={`px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              selectedSource === 'all'
-                ? 'bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 border-stone-900 dark:border-stone-100'
-                : 'bg-transparent border-stone-200 dark:border-white/12 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-white/10'
-            }`}
-          >
-            全部 9 大信源
-          </button>
-          {OPINION_SOURCES.map((src) => (
+            {/* Search & Year Selector */}
+            <div className="flex items-center gap-2 flex-1 sm:flex-initial min-w-[210px]">
+              <div className="relative flex-1 sm:w-52">
+                <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="检索标题、媒体、正文..."
+                  className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-stone-100/90 dark:bg-white/[0.06] border border-stone-200/80 dark:border-white/10 text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:border-stone-400 dark:focus:border-white/30"
+                />
+              </div>
+
+              <div className="flex items-center gap-1 p-0.5 bg-stone-100/90 dark:bg-white/[0.06] rounded-lg shrink-0">
+                {(['all', '2026', '2025'] as YearFilter[]).map((yr) => (
+                  <button
+                    key={yr}
+                    type="button"
+                    onClick={() => setYearFilter(yr)}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap shrink-0 tabular-nums cursor-pointer ${
+                      yearFilter === yr
+                        ? 'bg-white dark:bg-neutral-800 text-stone-900 dark:text-stone-50 shadow-xs'
+                        : 'text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
+                    }`}
+                  >
+                    {yr === 'all' ? '全年份' : `${yr}年`}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* 9 Authoritative Sources Horizontal Selector */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
             <button
-              key={src.id}
               type="button"
-              onClick={() => setSelectedSource(src.id)}
-              title={`${src.publisher} · ${src.columnLabel}`}
+              onClick={() => setSelectedSource('all')}
               className={`px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                selectedSource === src.id
+                selectedSource === 'all'
                   ? 'bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 border-stone-900 dark:border-stone-100'
                   : 'bg-transparent border-stone-200 dark:border-white/12 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-white/10'
               }`}
             >
-              {src.name}·{src.columnLabel.split('·')[0].trim()}
+              全部 9 大信源
             </button>
-          ))}
+            {OPINION_SOURCES.map((src) => (
+              <button
+                key={src.id}
+                type="button"
+                onClick={() => setSelectedSource(src.id)}
+                title={`${src.publisher} · ${src.columnLabel}`}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  selectedSource === src.id
+                    ? 'bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 border-stone-900 dark:border-stone-100'
+                    : 'bg-transparent border-stone-200 dark:border-white/12 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-white/10'
+                }`}
+              >
+                {src.name}·{src.columnLabel.split('·')[0].trim()}
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
 
-      {/* Main Split Editorial Archive & Reader Grid */}
-      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4 overflow-hidden">
-        {/* Left List Pane (Archive Catalog + Lead Story) */}
-        <div
-          className={`lg:col-span-5 min-h-0 flex flex-col border border-stone-200/80 dark:border-white/10 rounded-xl bg-stone-50/70 dark:bg-neutral-900/40 overflow-hidden ${
-            mobilePane === 'reader' ? 'hidden lg:flex' : 'flex'
+      {/* Main Split Editorial Archive & Reader Workspace (Tablet md: & Desktop Split) */}
+      <div className="flex-1 min-h-0 flex gap-3 overflow-hidden">
+        {/* Left Catalog Sidebar (Fixed responsive width on tablets md: and large screens, collapsible) */}
+        <aside
+          className={`min-h-0 flex flex-col border border-stone-200/80 dark:border-white/10 rounded-xl bg-stone-50/80 dark:bg-neutral-900/50 overflow-hidden transition-all ${
+            mobilePane === 'reader'
+              ? 'hidden'
+              : 'flex w-full'
+          } ${
+            hideSidebarDesktop
+              ? 'md:hidden'
+              : 'md:flex md:w-[290px] lg:w-[320px] xl:w-[360px] shrink-0'
           }`}
         >
           <div className="px-3.5 py-2 border-b border-stone-200/70 dark:border-white/10 flex items-center justify-between text-xs text-stone-500 dark:text-stone-400 shrink-0 tabular-nums">
@@ -486,11 +639,11 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
                     onClick={() => handleSelectArticle(art)}
                     className={`w-full text-left px-3.5 py-3 transition-colors cursor-pointer block ${
                       isSelected
-                        ? 'bg-white dark:bg-white/[0.08]'
+                        ? 'bg-white dark:bg-white/[0.10]'
                         : 'hover:bg-white/80 dark:hover:bg-white/[0.04]'
                     }`}
                   >
-                    {/* Quiet unboxed metadata line — zero pills */}
+                    {/* Quiet unboxed metadata line */}
                     <div className="flex items-center justify-between gap-2 text-[11px] text-stone-500 dark:text-stone-400 mb-1 tabular-nums">
                       <div className="flex items-center gap-1.5 min-w-0 truncate">
                         <span className="font-semibold text-stone-700 dark:text-stone-200 shrink-0">
@@ -509,16 +662,15 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
                               : 'text-amber-700 dark:text-amber-400'
                           }
                         >
-                          {art.tier === 'offline_archive' ? '离线存档' : '实时缓存'}
+                          {art.tier === 'offline_archive' ? '存档' : '实时'}
                         </span>
                       </div>
                     </div>
 
-                    {/* Title (Lead Story stands out typographically) */}
                     <h3
                       className={`font-serif tracking-tight text-stone-900 dark:text-stone-50 leading-snug mb-1 ${
                         isLead ? 'text-[15px] font-bold' : 'text-[13.5px] font-semibold'
-                      } ${isRead && !isSelected ? 'opacity-80' : ''}`}
+                      } ${isRead && !isSelected ? 'opacity-75' : ''}`}
                     >
                       {art.title}
                     </h3>
@@ -538,46 +690,104 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
               })
             )}
           </div>
-        </div>
+        </aside>
 
-        {/* Right Reading Column (Broadsheet Reader View) */}
-        <div
-          className={`lg:col-span-7 min-h-0 flex flex-col border border-stone-200/80 dark:border-white/10 rounded-xl bg-[#FBF9F5] dark:bg-neutral-950/60 overflow-hidden ${
-            mobilePane === 'list' ? 'hidden lg:flex' : 'flex'
+        {/* Right Dedicated Reading Canvas (Full-height spacious reader for Tablets & Large Screens) */}
+        <section
+          className={`flex-1 min-w-0 min-h-0 flex flex-col border border-stone-200/80 dark:border-white/10 rounded-xl overflow-hidden relative transition-colors ${paperThemeClass} ${
+            mobilePane === 'list' ? 'hidden md:flex' : 'flex'
           }`}
         >
           {!activeArticle ? (
             <div className="flex-1 flex items-center justify-center p-8 text-xs text-stone-500 dark:text-stone-400">
-              从左侧目录选择一篇评论文章以展开阅读。
+              从左侧目录选择一篇评论文章以展开全文阅读。
             </div>
           ) : (
             <>
-              {/* Reader Action Toolbar */}
-              <div className="px-4 py-2.5 border-b border-stone-200/80 dark:border-white/10 flex items-center justify-between gap-2 shrink-0">
+              {/* Reader Action & Typography Toolbar */}
+              <div className="px-3 sm:px-5 py-2 border-b border-stone-200/80 dark:border-white/10 flex items-center justify-between gap-2 shrink-0 bg-white/55 dark:bg-black/25 backdrop-blur-md">
                 <div className="flex items-center gap-2 min-w-0">
+                  {/* Mobile Back to Catalog */}
                   <button
                     type="button"
                     onClick={() => setMobilePane('list')}
-                    className="lg:hidden inline-flex items-center gap-1 text-xs font-medium text-stone-700 dark:text-stone-200 hover:underline shrink-0 cursor-pointer"
+                    className="md:hidden inline-flex items-center gap-1 text-xs font-semibold text-stone-800 dark:text-stone-200 hover:underline shrink-0 cursor-pointer"
                   >
                     <ChevronLeft className="w-4 h-4" />
                     <span>目录</span>
                   </button>
+
+                  {/* Tablet / Desktop Catalog Collapse Toggle */}
+                  {!isZenReading && (
+                    <button
+                      type="button"
+                      onClick={() => setIsCatalogCollapsed((v) => !v)}
+                      title={isCatalogCollapsed ? '展开文章目录' : '收起目录以获得更宽阅读视野'}
+                      className="hidden md:inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-lg border border-stone-200/90 dark:border-white/12 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10 shrink-0 cursor-pointer"
+                    >
+                      {isCatalogCollapsed ? (
+                        <PanelLeftOpen className="w-3.5 h-3.5" />
+                      ) : (
+                        <PanelLeftClose className="w-3.5 h-3.5" />
+                      )}
+                      <span className="hidden xl:inline">
+                        {isCatalogCollapsed ? '展开目录' : '收起目录'}
+                      </span>
+                    </button>
+                  )}
+
                   <span className="text-xs text-stone-500 dark:text-stone-400 truncate tabular-nums">
                     {activeSourceMeta?.publisher || activeArticle.sourceName} · {activeArticle.issueLabel}
                   </span>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-1.5 shrink-0 relative">
+                  {/* Reader Typography Settings Popover Toggle */}
+                  <button
+                    type="button"
+                    onClick={() => setShowTypographyPopover((v) => !v)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      showTypographyPopover
+                        ? 'border-stone-900 dark:border-stone-200 bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900'
+                        : 'border-stone-200 dark:border-white/15 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10'
+                    }`}
+                    title="排版与阅读设置"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">阅读排版</span>
+                  </button>
+
+                  {/* Tablet & Desktop Zen Reading Mode Toggle */}
+                  <button
+                    type="button"
+                    onClick={toggleZenReading}
+                    title={isZenReading ? '退出专注阅读' : '全屏专注阅读'}
+                    className={`hidden md:inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      isZenReading
+                        ? 'border-amber-700 bg-amber-700 text-white'
+                        : 'border-stone-200 dark:border-white/15 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    {isZenReading ? (
+                      <Minimize2 className="w-3.5 h-3.5" />
+                    ) : (
+                      <Maximize2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isZenReading ? '退出全屏' : '沉浸阅读'}</span>
+                  </button>
+
                   {isSafeHttpsUrl(activeArticle.sourceUrl) && (
                     <button
                       type="button"
                       onClick={() => handleFetchArticleFullText(activeArticle)}
                       disabled={isFetchingArticle}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border border-stone-200 dark:border-white/15 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                      title="在线同步完整正文并存入本地离线库"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border border-stone-200 dark:border-white/15 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
                     >
                       <DownloadCloud className="w-3.5 h-3.5" />
-                      <span>{isFetchingArticle ? '抓取中...' : '抓取全文离线缓存'}</span>
+                      <span className="hidden lg:inline">
+                        {isFetchingArticle ? '加载原文中...' : '刷新原文缓存'}
+                      </span>
                     </button>
                   )}
 
@@ -596,12 +806,14 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
                         bookmarkedIds.includes(activeArticle.id) ? 'fill-current' : ''
                       }`}
                     />
-                    <span>{bookmarkedIds.includes(activeArticle.id) ? '已藏' : '收藏'}</span>
+                    <span className="hidden sm:inline">
+                      {bookmarkedIds.includes(activeArticle.id) ? '已藏' : '收藏'}
+                    </span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => handleCopyDigest(activeArticle)}
+                    onClick={() => handleCopyArticle(activeArticle)}
                     className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border border-stone-200 dark:border-white/15 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     {copiedId === activeArticle.id ? (
@@ -609,95 +821,300 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
                     ) : (
                       <Copy className="w-3.5 h-3.5" />
                     )}
-                    <span>{copiedId === activeArticle.id ? '已复制' : '复制'}</span>
+                    <span className="hidden sm:inline">
+                      {copiedId === activeArticle.id ? '已复制' : '复制'}
+                    </span>
                   </button>
+
+                  {isZenReading && closeButton}
+
+                  {/* Typography Popover */}
+                  {showTypographyPopover && (
+                    <div className="absolute right-0 top-full mt-2 z-30 w-72 rounded-2xl bg-white dark:bg-neutral-900 border border-stone-200 dark:border-white/15 shadow-xl p-4 space-y-3.5 text-xs">
+                      <div className="space-y-1.5">
+                        <div className="font-bold text-stone-600 dark:text-stone-300">字号大小</div>
+                        <div className="grid grid-cols-4 gap-1.5">
+                          {([16, 18, 20, 22] as ReaderFontSize[]).map((sz) => (
+                            <button
+                              key={sz}
+                              type="button"
+                              onClick={() => setReaderPrefs((p) => ({ ...p, fontSize: sz }))}
+                              className={`py-1.5 rounded-lg border font-semibold tabular-nums cursor-pointer ${
+                                readerPrefs.fontSize === sz
+                                  ? 'bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 border-stone-900'
+                                  : 'border-stone-200 dark:border-white/12 text-stone-700 dark:text-stone-300'
+                              }`}
+                            >
+                              {sz}px
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="font-bold text-stone-600 dark:text-stone-300">版心栏宽</div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setReaderPrefs((p) => ({ ...p, measure: 'standard' }))}
+                            className={`py-1.5 rounded-lg border font-semibold cursor-pointer ${
+                              readerPrefs.measure === 'standard'
+                                ? 'bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 border-stone-900'
+                                : 'border-stone-200 dark:border-white/12 text-stone-700 dark:text-stone-300'
+                            }`}
+                          >
+                            经典窄栏 (66字)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setReaderPrefs((p) => ({ ...p, measure: 'wide' }))}
+                            className={`py-1.5 rounded-lg border font-semibold cursor-pointer ${
+                              readerPrefs.measure === 'wide'
+                                ? 'bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 border-stone-900'
+                                : 'border-stone-200 dark:border-white/12 text-stone-700 dark:text-stone-300'
+                            }`}
+                          >
+                            宽屏舒展 (78字)
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="font-bold text-stone-600 dark:text-stone-300">纸张底色</div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(
+                            [
+                              { id: 'default', label: '象牙纸' },
+                              { id: 'sepia', label: '暖宣纸' },
+                              { id: 'sage', label: '护眼绿' },
+                            ] as const
+                          ).map((tone) => (
+                            <button
+                              key={tone.id}
+                              type="button"
+                              onClick={() => setReaderPrefs((p) => ({ ...p, paperTone: tone.id }))}
+                              className={`py-1.5 rounded-lg border font-semibold cursor-pointer ${
+                                readerPrefs.paperTone === tone.id
+                                  ? 'bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 border-stone-900'
+                                  : 'border-stone-200 dark:border-white/12 text-stone-700 dark:text-stone-300'
+                              }`}
+                            >
+                              {tone.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <label className="flex items-center justify-between pt-1 border-t border-stone-200/70 dark:border-white/10 cursor-pointer">
+                        <span className="font-semibold text-stone-700 dark:text-stone-300">
+                          正文段落首行缩进两字
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={readerPrefs.indentParagraphs}
+                          onChange={(e) =>
+                            setReaderPrefs((p) => ({ ...p, indentParagraphs: e.target.checked }))
+                          }
+                          className="accent-stone-900 dark:accent-stone-100 w-4 h-4 cursor-pointer"
+                        />
+                      </label>
+                    </div>
+                  )}
                 </div>
               </div>
 
-              {/* Broadsheet Editorial Prose Area */}
-              <div className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-8 py-6">
-                <article className="max-w-prose mx-auto space-y-5">
-                  {/* Quiet Editorial Header Kicker */}
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-stone-500 dark:text-stone-400 tabular-nums">
-                    <span className="font-semibold text-stone-800 dark:text-stone-200">
-                      {activeArticle.sourceName}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span>{activeArticle.column}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{activeArticle.author}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{activeArticle.publishedAt}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      {activeArticle.tier === 'offline_archive'
-                        ? '2025–2026.10 应用内离线存档'
-                        : '2026.11+ 实时更新缓存'}
-                    </span>
-                  </div>
+              {/* Thin Scroll Reading Progress Indicator */}
+              <div className="h-[2px] w-full bg-stone-200/50 dark:bg-white/[0.06] shrink-0">
+                <div
+                  className="h-full bg-amber-700 dark:bg-amber-400 transition-[width] duration-150"
+                  style={{ width: `${readProgressPct}%` }}
+                />
+              </div>
 
-                  <h1 className="text-xl sm:text-2xl font-serif font-bold text-stone-900 dark:text-stone-50 leading-snug text-balance">
-                    {activeArticle.title}
-                  </h1>
-
-                  {/* Key Takeaways — clean top/bottom hairline rules (no border-l-4) */}
-                  {activeArticle.keyTakeaways && activeArticle.keyTakeaways.length > 0 && (
-                    <div className="py-3.5 border-y border-stone-200 dark:border-white/12 space-y-1.5">
-                      <div className="text-xs font-semibold text-stone-700 dark:text-stone-300">
-                        核心立论与评论要点
-                      </div>
-                      <ul className="space-y-1 text-xs sm:text-[13px] text-stone-700 dark:text-stone-300 leading-relaxed">
-                        {activeArticle.keyTakeaways.map((pt, i) => (
-                          <li key={i} className="flex items-start gap-2">
-                            <span className="tabular-nums text-stone-400 shrink-0">0{i + 1}.</span>
-                            <span>{pt}</span>
-                          </li>
-                        ))}
-                      </ul>
+              {/* Spacious Broadsheet Full-Text Reading Viewport */}
+              <div
+                ref={readerScrollRef}
+                onScroll={handleReaderScroll}
+                onClick={() => {
+                  if (showTypographyPopover) setShowTypographyPopover(false);
+                }}
+                className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-8 md:px-12 lg:px-16 py-6 sm:py-8 md:py-10 select-text"
+              >
+                <article className={`${measureClass} mx-auto space-y-6`}>
+                  {/* 1. Quiet Editorial Header Kicker + Reading Metrics */}
+                  <header className="space-y-3 pb-5 border-b border-stone-300/60 dark:border-white/12">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-stone-500 dark:text-stone-400 tabular-nums">
+                      <span className="font-bold text-stone-800 dark:text-stone-200">
+                        {activeArticle.sourceName}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{activeArticle.column}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{activeArticle.author}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{activeArticle.publishedAt}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>约 {activeArticleMetrics.charCount} 字</span>
+                      <span aria-hidden="true">·</span>
+                      <span>预计阅读 {activeArticleMetrics.readMinutes} 分钟</span>
                     </div>
-                  )}
 
-                  {/* Body Paragraphs */}
-                  <div className="space-y-4 text-[14.5px] sm:text-[15px] text-stone-800 dark:text-stone-200 leading-[1.82] font-normal">
+                    <h1 className="text-2xl sm:text-[26px] md:text-[30px] font-serif font-bold text-stone-950 dark:text-stone-50 leading-[1.32] tracking-tight text-balance">
+                      {activeArticle.title}
+                    </h1>
+                  </header>
+
+                  {/* 2. ORIGINAL FULL-TEXT ARTICLE BODY (ALWAYS FIRST, IMMEDIATELY UNDER TITLE) */}
+                  <div
+                    style={{ fontSize: `${readerPrefs.fontSize}px` }}
+                    className="space-y-5 text-stone-800 dark:text-stone-200 leading-[1.9] tracking-[0.01em] font-normal select-text"
+                  >
+                    {isFetchingArticle && activeArticle.paragraphs.length < 4 && (
+                      <div className="text-xs text-amber-800 dark:text-amber-300 py-2">
+                        正在从官方源自动抓取完整原文并缓存至本地离线库...
+                      </div>
+                    )}
+
                     {activeArticle.paragraphs.length > 0 ? (
-                      activeArticle.paragraphs.map((para, idx) => (
-                        <p key={idx}>{para}</p>
-                      ))
+                      activeArticle.paragraphs.map((para, idx) => {
+                        if (para.startsWith('## ')) {
+                          return (
+                            <h2
+                              key={idx}
+                              className="text-[1.08em] sm:text-[1.14em] font-serif font-bold text-stone-950 dark:text-stone-50 pt-4 pb-0.5 leading-snug"
+                            >
+                              {para.replace(/^##\s*/, '')}
+                            </h2>
+                          );
+                        }
+                        return (
+                          <p
+                            key={idx}
+                            className={readerPrefs.indentParagraphs ? 'indent-[2em]' : undefined}
+                          >
+                            {para}
+                          </p>
+                        );
+                      })
                     ) : (
-                      <div className="space-y-3">
+                      <div className="space-y-4">
                         <p>{activeArticle.summary}</p>
                         {isSafeHttpsUrl(activeArticle.sourceUrl) && (
                           <p className="text-xs text-stone-500 dark:text-stone-400">
-                            提示：本条实时采编当前仅缓存标题与导语摘要，可点击右上角“抓取全文离线缓存”将完整正文持久化至本地 IndexedDB。
+                            提示：当前处于离线状态或目标网页启用了访问限制，暂未拉取到完整远程正文；您可点击上方“刷新原文缓存”或文末“查看原始发布页”阅读完整原文。
                           </p>
                         )}
                       </div>
                     )}
                   </div>
 
-                  {/* Provenance Footer */}
-                  <div className="pt-4 border-t border-stone-200/80 dark:border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-stone-500 dark:text-stone-400">
-                    <span>
-                      信源归属：{activeSourceMeta?.publisher || activeArticle.sourceName} ·{' '}
-                      {activeSourceMeta?.cadence || activeArticle.issueLabel}
-                    </span>
-                    {isSafeHttpsUrl(activeArticle.sourceUrl) && (
-                      <a
-                        href={activeArticle.sourceUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-stone-700 dark:text-stone-200 hover:underline font-medium"
-                      >
-                        <span>查看原始发布页</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
+                  {/* 3. POST-ARTICLE EDITORIAL SUMMARY & KEY TAKEAWAYS (STRICTLY BELOW FULL TEXT) */}
+                  <aside
+                    aria-label="原文末编者导读与核心评论要点"
+                    className="mt-10 pt-6 border-t border-stone-300/75 dark:border-white/15 space-y-4"
+                  >
+                    <div className="flex items-center justify-between text-xs text-stone-500 dark:text-stone-400">
+                      <span className="font-bold tracking-wide text-stone-700 dark:text-stone-200">
+                        原文阅读完 · 编者总结与评论要点
+                      </span>
+                      <span className="tabular-nums">
+                        {activeArticle.tier === 'offline_archive'
+                          ? '2025–2026.10 离线典藏全文'
+                          : '2026.11+ 实时抓取归档'}
+                      </span>
+                    </div>
+
+                    {activeArticle.summary && (
+                      <div className="p-4 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] space-y-1.5">
+                        <div className="text-xs font-bold text-stone-700 dark:text-stone-300">
+                          文章内容导读与评述
+                        </div>
+                        <p className="text-xs sm:text-[13.5px] text-stone-700 dark:text-stone-300 leading-relaxed">
+                          {activeArticle.summary}
+                        </p>
+                      </div>
                     )}
-                  </div>
+
+                    {activeArticle.keyTakeaways && activeArticle.keyTakeaways.length > 0 && (
+                      <div className="py-3 border-y border-stone-200/90 dark:border-white/10 space-y-2">
+                        <div className="text-xs font-bold text-stone-700 dark:text-stone-300">
+                          核心立论与要点梳理
+                        </div>
+                        <ul className="space-y-1.5 text-xs sm:text-[13.5px] text-stone-700 dark:text-stone-300 leading-relaxed">
+                          {activeArticle.keyTakeaways.map((pt, i) => (
+                            <li key={i} className="flex items-start gap-2">
+                              <span className="tabular-nums text-stone-400 font-semibold shrink-0">
+                                0{i + 1}.
+                              </span>
+                              <span>{pt}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </aside>
+
+                  {/* 4. Provenance & Continuous Prev/Next Article Navigation */}
+                  <footer className="pt-4 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-stone-500 dark:text-stone-400">
+                      <span>
+                        信源归属：{activeSourceMeta?.publisher || activeArticle.sourceName} ·{' '}
+                        {activeSourceMeta?.cadence || activeArticle.issueLabel}
+                      </span>
+                      {isSafeHttpsUrl(activeArticle.sourceUrl) && (
+                        <a
+                          href={activeArticle.sourceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-stone-800 dark:text-stone-200 hover:underline font-medium"
+                        >
+                          <span>查看原始发布页</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-stone-200/80 dark:border-white/10">
+                      {prevArticle ? (
+                        <button
+                          type="button"
+                          onClick={() => handleSelectArticle(prevArticle)}
+                          className="p-3 rounded-xl border border-stone-200/90 dark:border-white/12 hover:bg-black/[0.03] dark:hover:bg-white/[0.05] text-left transition-colors cursor-pointer"
+                        >
+                          <div className="flex items-center gap-1 text-[11px] text-stone-400 mb-0.5">
+                            <ChevronLeft className="w-3.5 h-3.5" />
+                            <span>上一篇</span>
+                          </div>
+                          <div className="text-xs font-serif font-semibold text-stone-800 dark:text-stone-200 truncate">
+                            {prevArticle.title}
+                          </div>
+                        </button>
+                      ) : (
+                        <div />
+                      )}
+
+                      {nextArticle && (
+                        <button
+                          type="button"
+                          onClick={() => handleSelectArticle(nextArticle)}
+                          className="p-3 rounded-xl border border-stone-200/90 dark:border-white/12 hover:bg-black/[0.03] dark:hover:bg-white/[0.05] text-right transition-colors cursor-pointer"
+                        >
+                          <div className="flex items-center justify-end gap-1 text-[11px] text-stone-400 mb-0.5">
+                            <span>下一篇</span>
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </div>
+                          <div className="text-xs font-serif font-semibold text-stone-800 dark:text-stone-200 truncate">
+                            {nextArticle.title}
+                          </div>
+                        </button>
+                      )}
+                    </div>
+                  </footer>
                 </article>
               </div>
             </>
           )}
-        </div>
+        </section>
       </div>
     </div>
   );

@@ -33,6 +33,13 @@ import {
   SystemNotificationPermission,
 } from '../utils/systemNotifications';
 import {
+  getOfflineStorageReport,
+  requestPersistentStorage,
+  exportFullVaultBackupBlob,
+  importFullVaultBackup,
+  OfflineStorageReport,
+} from '../utils/offlineDb';
+import {
   Palette,
   Globe,
   Sliders,
@@ -58,6 +65,7 @@ import {
   AlertCircle,
   CheckSquare,
   Square,
+  HardDrive,
 } from 'lucide-react';
 
 interface SettingsViewProps {
@@ -143,6 +151,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   });
   const [selectedCleanupIds, setSelectedCleanupIds] = useState<Set<string>>(new Set());
 
+  const [offlineReport, setOfflineReport] = useState<OfflineStorageReport | null>(null);
+  const [vaultProgressText, setVaultProgressText] = useState<string | null>(null);
+  const [isVaultBusy, setIsVaultBusy] = useState(false);
+
   const showNotice = useCallback((text: string, tone: NoticeTone = 'success', durationMs = 3200) => {
     if (noticeTimerRef.current !== null) {
       window.clearTimeout(noticeTimerRef.current);
@@ -153,6 +165,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       noticeTimerRef.current = null;
     }, durationMs);
   }, []);
+
+  const refreshOfflineStorage = useCallback(async () => {
+    try {
+      const rep = await getOfflineStorageReport();
+      setOfflineReport(rep);
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    if (activeSection === 'backup') {
+      void refreshOfflineStorage();
+    }
+  }, [activeSection, refreshOfflineStorage]);
 
   useEffect(() => {
     return () => {
@@ -453,17 +478,134 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handlePickAndImportJson = async () => {
     const file = await pickFileFromDevice({
-      accept: '.json',
-      mimeTypes: ['application/json'],
-      description: 'Calendar Backup JSON',
+      accept: '.json,.gz',
+      mimeTypes: ['application/json', 'application/gzip'],
+      description: 'Calendar / Full Vault Backup (.json / .json.gz)',
     });
     if (!file) return;
     try {
+      if (file.name.toLowerCase().endsWith('.gz') || file.size > 4 * 1024 * 1024) {
+        setIsVaultBusy(true);
+        const res = await importFullVaultBackup(file, (_pct, stage) => {
+          setVaultProgressText(stage);
+        });
+        setVaultProgressText(null);
+        setIsVaultBusy(false);
+        if (res.ok) {
+          onUpdateEvents(loadEventsFromStorage());
+          onUpdateCategories(loadCategoriesFromStorage());
+          onUpdateSettings(loadSettingsFromStorage());
+          await refreshOfflineStorage();
+          showNotice(res.message, 'success', 4200);
+        } else {
+          showNotice(res.message || ui.backupInvalidMsg, 'warning', 4200);
+        }
+        return;
+      }
       const content = await file.text();
+      if (content.includes('"smartcal_full_vault_v2"') || content.includes('"smartcal_opinions_backup_v')) {
+        setIsVaultBusy(true);
+        const res = await importFullVaultBackup(content, (_pct, stage) => {
+          setVaultProgressText(stage);
+        });
+        setVaultProgressText(null);
+        setIsVaultBusy(false);
+        if (res.ok) {
+          onUpdateEvents(loadEventsFromStorage());
+          onUpdateCategories(loadCategoriesFromStorage());
+          onUpdateSettings(loadSettingsFromStorage());
+          await refreshOfflineStorage();
+          showNotice(res.message, 'success', 4200);
+        } else {
+          showNotice(res.message || ui.backupInvalidMsg, 'warning', 4200);
+        }
+        return;
+      }
       processImportedJsonContent(content);
     } catch {
+      setVaultProgressText(null);
+      setIsVaultBusy(false);
       showNotice(ui.backupInvalidMsg, 'warning', 4000);
     }
+  };
+
+  const formatBytesLabel = (bytes: number | null | undefined): string => {
+    if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '0 KB';
+    if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  };
+
+  const handleExportFullVault = async (compress: boolean) => {
+    if (isVaultBusy) return;
+    setIsVaultBusy(true);
+    try {
+      const nowTs = Date.now();
+      const { blob, compressed, totalRecords } = await exportFullVaultBackupBlob({
+        compress,
+        onProgress: (_pct, stage) => setVaultProgressText(stage),
+      });
+      const ext = compressed ? 'json.gz' : 'json';
+      const mime = compressed ? 'application/gzip' : 'application/json;charset=utf-8';
+      const filename = `smartcal-full-vault-${toDateString(new Date(nowTs))}.${ext}`;
+      const res = await saveFileToDevice(filename, blob, mime);
+      if (res.ok) {
+        recordBackupTimestamp(nowTs);
+        onUpdateSettings({ ...settings, lastBackupAt: nowTs });
+        showNotice(
+          `全站离线库已无上限导出（${totalRecords} 项 · ${formatBytesLabel(blob.size)}${compressed ? ' · GZIP压缩' : ''}）`,
+          'success',
+          4200
+        );
+      } else if (res.error !== 'cancelled') {
+        showNotice(res.error || ui.backupInvalidMsg, 'warning', 3500);
+      }
+    } catch {
+      showNotice('导出全量离线备份失败，请重试', 'warning', 3800);
+    } finally {
+      setVaultProgressText(null);
+      setIsVaultBusy(false);
+    }
+  };
+
+  const handleImportFullVault = async () => {
+    if (isVaultBusy) return;
+    const file = await pickFileFromDevice({
+      accept: '.json,.gz',
+      mimeTypes: ['application/json', 'application/gzip'],
+      description: 'Full Offline Vault Backup (.json / .json.gz)',
+    });
+    if (!file) return;
+    setIsVaultBusy(true);
+    try {
+      const res = await importFullVaultBackup(file, (_pct, stage) => {
+        setVaultProgressText(stage);
+      });
+      if (res.ok) {
+        onUpdateEvents(loadEventsFromStorage());
+        onUpdateCategories(loadCategoriesFromStorage());
+        onUpdateSettings(loadSettingsFromStorage());
+        await refreshOfflineStorage();
+        showNotice(res.message, 'success', 4500);
+      } else {
+        showNotice(res.message || ui.backupInvalidMsg, 'warning', 4200);
+      }
+    } catch {
+      showNotice(ui.backupInvalidMsg, 'warning', 4200);
+    } finally {
+      setVaultProgressText(null);
+      setIsVaultBusy(false);
+    }
+  };
+
+  const handleEnablePersistentStorage = async () => {
+    const granted = await requestPersistentStorage();
+    await refreshOfflineStorage();
+    showNotice(
+      granted ? '已开启浏览器持久化防清理存储保护' : '当前浏览器环境保持标准配额存储',
+      granted ? 'success' : 'warning',
+      3200
+    );
   };
 
   const handleExportIcs = async () => {
@@ -1359,6 +1501,122 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               >
                 <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">{t.clearAll}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Unlimited IndexedDB Offline Vault Expansion & Full-Site Backup */}
+          <div className={`${cardSurfaceClass} p-3.5 sm:p-4 space-y-3`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <HardDrive className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-[13px] font-extrabold text-neutral-900 dark:text-neutral-100">
+                    全站离线库扩容与无上限备份（已解除 8MB 限制）
+                  </h3>
+                  <p className="text-[11px] text-neutral-400 mt-0.5">
+                    包含 IndexedDB 雅思语料、法律法规全文、观点荟萃、人生指南、宏观档案及日程待办进度，支持流式大文件与 GZIP 高压缩。
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleEnablePersistentStorage()}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                    offlineReport?.persisted
+                      ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-neutral-100 dark:bg-neutral-800 border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200'
+                  }`}
+                >
+                  {offlineReport?.persisted ? '持久化防清理：已启用' : '开启持久化保护'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void refreshOfflineStorage()}
+                  className="p-1.5 rounded-lg bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-600 dark:text-neutral-300 cursor-pointer"
+                  aria-label="刷新离线存储配额"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {offlineReport && (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 text-[11px]">
+                <div className="rounded-xl bg-neutral-100/80 dark:bg-neutral-800/60 px-2.5 py-2">
+                  <div className="text-neutral-400">IndexedDB 已用</div>
+                  <div className="font-bold font-mono tabular-nums text-neutral-900 dark:text-neutral-100 mt-0.5">
+                    {formatBytesLabel(offlineReport.totalIdbBytes)}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-neutral-100/80 dark:bg-neutral-800/60 px-2.5 py-2">
+                  <div className="text-neutral-400">浏览器可用配额</div>
+                  <div className="font-bold font-mono tabular-nums text-neutral-900 dark:text-neutral-100 mt-0.5">
+                    {offlineReport.browserQuotaBytes
+                      ? formatBytesLabel(offlineReport.browserQuotaBytes)
+                      : '动态扩容'}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-neutral-100/80 dark:bg-neutral-800/60 px-2.5 py-2">
+                  <div className="text-neutral-400">雅思 · 法规 · 指南</div>
+                  <div className="font-bold font-mono tabular-nums text-neutral-900 dark:text-neutral-100 mt-0.5">
+                    {formatBytesLabel(
+                      offlineReport.englishBytes +
+                        offlineReport.lawsPackBytes +
+                        offlineReport.lawsFullTextBytes +
+                        offlineReport.lifeGuideBytes
+                    )}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-neutral-100/80 dark:bg-neutral-800/60 px-2.5 py-2">
+                  <div className="text-neutral-400">观点 · 宏观 · 进度</div>
+                  <div className="font-bold font-mono tabular-nums text-neutral-900 dark:text-neutral-100 mt-0.5">
+                    {formatBytesLabel(
+                      offlineReport.opinionsBytes +
+                        offlineReport.macroBytes +
+                        offlineReport.progressBytes
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {vaultProgressText && (
+              <div className="rounded-xl bg-blue-500/10 border border-blue-500/20 px-3 py-2 text-xs font-semibold text-blue-700 dark:text-blue-300">
+                {vaultProgressText}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-0.5">
+              <button
+                type="button"
+                disabled={isVaultBusy}
+                onClick={() => void handleExportFullVault(false)}
+                className="min-h-[42px] flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-bold transition-all shadow-xs active:scale-95 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">全量离线库导出 (.json)</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isVaultBusy}
+                onClick={() => void handleExportFullVault(true)}
+                className="min-h-[42px] flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-bold transition-all shadow-xs active:scale-95 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">全量压缩备份 (.json.gz)</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isVaultBusy}
+                onClick={() => void handleImportFullVault()}
+                className="min-h-[42px] flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 disabled:opacity-60 text-neutral-800 dark:text-neutral-200 text-xs font-bold cursor-pointer transition-all border border-neutral-200 dark:border-neutral-700"
+              >
+                <Upload className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">无上限恢复全量备份</span>
               </button>
             </div>
           </div>

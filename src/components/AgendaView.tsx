@@ -106,6 +106,7 @@ interface AgendaViewProps {
   onUpdateCategories?: (categories: EventCategory[]) => void;
   onNavigateToDate?: (dateStr: string) => void;
   onStartFocusInTab?: (taskId: string) => void;
+  miniFocusRequest?: { taskId?: string; seq: number } | null;
   quickAddFocusSeq?: number;
 }
 
@@ -126,6 +127,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
   onUpdateCategories,
   onNavigateToDate,
   onStartFocusInTab,
+  miniFocusRequest,
   quickAddFocusSeq,
 }) => {
   const tt = getTickTickLabels(settings.language);
@@ -207,6 +209,17 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
   const [kanbanGroupBy, setKanbanGroupBy] = useState<KanbanGroupMode>('section');
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [showSidebarFocusCard, setShowSidebarFocusCard] = useState(false);
+  const [miniFocusTaskId, setMiniFocusTaskId] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (miniFocusRequest && miniFocusRequest.seq > 0) {
+      setWorkspaceMode('tasks');
+      setShowSidebarFocusCard(true);
+      if (miniFocusRequest.taskId) {
+        setMiniFocusTaskId(miniFocusRequest.taskId);
+      }
+    }
+  }, [miniFocusRequest]);
 
   useEffect(() => {
     try {
@@ -1419,6 +1432,8 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
         <PomodoroTimer
           events={allTaskEvents}
           settings={settings}
+          activeTaskId={miniFocusTaskId}
+          onSelectTask={setMiniFocusTaskId}
           onUpdateEvent={handleSaveInspected}
         />
       )}

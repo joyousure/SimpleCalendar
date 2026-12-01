@@ -33,6 +33,9 @@ interface MacroComparisonModalProps {
   mode: MacroComparisonMode | null;
   language: Language;
   onClose: () => void;
+  zIndexClass?: string;
+  suspendBackLayer?: boolean;
+  backPriority?: number;
 }
 
 function getComparisonCopy(language: Language) {
@@ -214,6 +217,9 @@ export const MacroComparisonModal: React.FC<MacroComparisonModalProps> = ({
   mode,
   language,
   onClose,
+  zIndexClass,
+  suspendBackLayer = false,
+  backPriority,
 }) => {
   const isRtl = isRtlLanguage(language);
   const copy = useMemo(() => getComparisonCopy(language), [language]);
@@ -282,9 +288,9 @@ export const MacroComparisonModal: React.FC<MacroComparisonModalProps> = ({
   }, [mode, timeframe, bondTimeframe]);
 
   useSystemBackLayer(
-    Boolean(mode),
+    Boolean(mode) && !suspendBackLayer,
     onClose,
-    BACK_PRIORITY.INNER_OVERLAY,
+    backPriority ?? BACK_PRIORITY.INNER_OVERLAY,
     'macro-comparison-modal'
   );
 
@@ -719,7 +725,7 @@ export const MacroComparisonModal: React.FC<MacroComparisonModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center p-1.5 sm:p-3 pt-[max(0.4rem,env(safe-area-inset-top))] pb-[max(0.4rem,env(safe-area-inset-bottom))] bg-black/60 backdrop-blur-md select-none animate-modal-backdrop"
+      className={`fixed inset-0 ${zIndexClass || 'z-[60]'} flex items-center justify-center p-1.5 sm:p-3 pt-[max(0.4rem,env(safe-area-inset-top))] pb-[max(0.4rem,env(safe-area-inset-bottom))] bg-black/60 backdrop-blur-md select-none animate-modal-backdrop`}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -729,12 +735,12 @@ export const MacroComparisonModal: React.FC<MacroComparisonModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="econ-modal-cq w-full max-w-2xl [@media(max-height:560px)]:max-w-5xl max-h-[calc(100dvh-0.8rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/90 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2.5 sm:p-3.5 [@media(max-height:560px)]:p-2 gap-1.5 sm:gap-2 [@media(max-height:560px)]:gap-1.5 animate-modal-sheet"
+        className="econ-modal-cq w-full max-w-2xl lg:max-w-4xl [@media(max-height:560px)]:max-w-5xl max-h-[calc(100dvh-0.8rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/90 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2.5 sm:p-3.5 [@media(max-height:560px)]:p-2 gap-1.5 sm:gap-2 [@media(max-height:560px)]:gap-1.5 animate-modal-sheet"
       >
         {/* Modal Header */}
         <div className="shrink-0 flex items-start justify-between gap-2 pb-1 border-b border-neutral-200/80 dark:border-neutral-800 [.amoled-mode_&]:border-white/10">
           <div className="min-w-0">
-            <h2 className="text-sm sm:text-lg [@media(max-height:560px)]:text-sm font-bold tracking-tight text-neutral-900 dark:text-neutral-50 leading-tight truncate">
+            <h2 className="econ-modal-title [@media(max-height:560px)]:text-sm font-bold tracking-tight text-neutral-900 dark:text-neutral-50 leading-tight truncate">
               {title}
             </h2>
             {isTsfSectors ? (
@@ -785,8 +791,8 @@ export const MacroComparisonModal: React.FC<MacroComparisonModalProps> = ({
         </div>
 
         {/* Comparison Chart Card */}
-        <div className="flex-1 min-h-0 rounded-2xl bg-neutral-100/85 dark:bg-neutral-800/75 [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/75 dark:border-neutral-700/70 [.amoled-mode_&]:border-white/12 p-2 sm:p-3 [@media(max-height:560px)]:p-2 flex flex-col justify-between gap-1.5 sm:gap-2 [@media(max-height:560px)]:grid [@media(max-height:560px)]:grid-cols-12 [@media(max-height:560px)]:gap-2.5 overflow-hidden">
-          <div className="shrink-0 [@media(max-height:560px)]:col-span-4 [@media(max-height:560px)]:flex [@media(max-height:560px)]:flex-col [@media(max-height:560px)]:justify-between [@media(max-height:560px)]:gap-1.5 [@media(max-height:560px)]:order-2 [@media(max-height:560px)]:border-s [@media(max-height:560px)]:border-neutral-200/80 dark:[@media(max-height:560px)]:border-neutral-700/70 [@media(max-height:560px)]:ps-2.5">
+        <div className="econ-compare-panel flex-1 min-h-0 rounded-2xl bg-neutral-100/85 dark:bg-neutral-800/75 [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/75 dark:border-neutral-700/70 [.amoled-mode_&]:border-white/12 p-2 sm:p-3 [@media(max-height:560px)]:p-2 flex flex-col justify-between gap-1.5 sm:gap-2 [@media(max-height:560px)]:grid [@media(max-height:560px)]:grid-cols-12 [@media(max-height:560px)]:gap-2.5 overflow-hidden">
+          <div className="econ-compare-kpis shrink-0 [@media(max-height:560px)]:col-span-4 [@media(max-height:560px)]:flex [@media(max-height:560px)]:flex-col [@media(max-height:560px)]:justify-between [@media(max-height:560px)]:gap-1.5 [@media(max-height:560px)]:order-2 [@media(max-height:560px)]:border-s [@media(max-height:560px)]:border-neutral-200/80 dark:[@media(max-height:560px)]:border-neutral-700/70 [@media(max-height:560px)]:ps-2.5">
           {/* Top KPI Strip */}
           {isTsfSectors ? (
             <div className="econ-kpi-grid grid grid-cols-2 sm:grid-cols-4 [@media(max-height:560px)]:grid-cols-2 gap-1 sm:gap-1.5">
@@ -913,7 +919,7 @@ export const MacroComparisonModal: React.FC<MacroComparisonModalProps> = ({
           )}
           </div>
 
-          <div className="flex-1 min-h-0 flex flex-col justify-between gap-1 [@media(max-height:560px)]:col-span-8 [@media(max-height:560px)]:order-1">
+          <div className="econ-compare-chart flex-1 min-h-0 flex flex-col justify-between gap-1 [@media(max-height:560px)]:col-span-8 [@media(max-height:560px)]:order-1">
           {/* Subheader: Active Timestamp + Mode Controls */}
           <div className="shrink-0 flex items-center justify-between gap-2">
             <span className="text-[10.5px] sm:text-[11px] font-semibold font-mono tabular-nums text-neutral-600 dark:text-neutral-300">
@@ -983,7 +989,7 @@ export const MacroComparisonModal: React.FC<MacroComparisonModalProps> = ({
           </div>
 
           {/* Multi-Line Comparison SVG Chart */}
-          <div className="econ-chart-cq relative w-full flex-1 min-h-[120px] sm:min-h-[168px] [@media(max-height:560px)]:min-h-[112px] flex items-center">
+          <div className="econ-chart-cq relative w-full flex-1 min-h-[112px] sm:min-h-[160px] [@media(max-height:560px)]:min-h-[104px] flex items-center justify-center overflow-hidden">
             {isLoading && pointCount === 0 ? (
               <div className="w-full h-28 sm:h-40 [@media(max-height:560px)]:h-28 flex flex-col items-center justify-center gap-1.5 text-xs text-neutral-400">
                 <RefreshCw className="w-4 h-4 animate-spin text-indigo-500" />
@@ -993,9 +999,10 @@ export const MacroComparisonModal: React.FC<MacroComparisonModalProps> = ({
               <svg
                 ref={svgRef}
                 viewBox={`0 0 ${VB_W} ${VB_H}`}
+                preserveAspectRatio="xMidYMid meet"
                 className={`econ-svg-responsive ${
                   isTsfSectors ? 'econ-svg-tsf' : 'econ-svg-compare'
-                } overflow-visible touch-none cursor-crosshair`}
+                } touch-none cursor-crosshair`}
                 onMouseMove={(e) => handlePointerMove(e.clientX)}
                 onMouseLeave={() => setHoverIdx(null)}
                 onTouchMove={(e) => {

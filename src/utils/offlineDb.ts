@@ -40,6 +40,8 @@ import type {
   SelfCheckModule,
   SelfCheckProfile,
 } from '../data/lifeGuideData';
+import type { MacroOfflineArchiveJson } from '../data/macroOfflineArchive';
+import type { MacroIndicator } from './financeService';
 
 const DB_NAME = 'smartcal_offline_v1';
 const DB_VERSION = 1;
@@ -70,9 +72,12 @@ export interface UserProgressRecord<T = unknown> {
 
 let dbOpenPromise: Promise<IDBDatabase | null> | null = null;
 
-function openOfflineDb(): Promise<IDBDatabase | null> {
+function openOfflineDb(forceReopen = false): Promise<IDBDatabase | null> {
   if (typeof window === 'undefined' || !('indexedDB' in window)) {
     return Promise.resolve(null);
+  }
+  if (forceReopen) {
+    dbOpenPromise = null;
   }
   if (dbOpenPromise) return dbOpenPromise;
 
@@ -94,7 +99,12 @@ function openOfflineDb(): Promise<IDBDatabase | null> {
       req.onsuccess = () => {
         const db = req.result;
         db.onversionchange = () => {
-          db.close();
+          try {
+            db.close();
+          } catch {}
+          dbOpenPromise = null;
+        };
+        db.onclose = () => {
           dbOpenPromise = null;
         };
         resolve(db);
@@ -115,53 +125,196 @@ function openOfflineDb(): Promise<IDBDatabase | null> {
   return dbOpenPromise;
 }
 
-async function idbGet<T>(storeName: string, key: string): Promise<T | null> {
-  const db = await openOfflineDb();
-  if (!db) return null;
-  return new Promise((resolve) => {
+async function withDbRetry<T>(fn: (db: IDBDatabase) => Promise<T>, fallback: T): Promise<T> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const db = await openOfflineDb(attempt > 0);
+    if (!db) return fallback;
     try {
-      const tx = db.transaction(storeName, 'readonly');
-      const store = tx.objectStore(storeName);
-      const req = store.get(key);
-      req.onsuccess = () => resolve((req.result as T) ?? null);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
+      return await fn(db);
+    } catch (err) {
+      const msg = err instanceof Error ? err.name + ' ' + err.message : '';
+      if (attempt === 0 && /InvalidState|closing|closed/i.test(msg)) {
+        dbOpenPromise = null;
+        continue;
+      }
+      return fallback;
     }
-  });
+  }
+  return fallback;
+}
+
+async function idbGet<T>(storeName: string, key: string): Promise<T | null> {
+  return withDbRetry<T | null>(
+    (db) =>
+      new Promise((resolve, reject) => {
+        try {
+          const tx = db.transaction(storeName, 'readonly');
+          const store = tx.objectStore(storeName);
+          const req = store.get(key);
+          req.onsuccess = () => resolve((req.result as T) ?? null);
+          req.onerror = () => resolve(null);
+        } catch (err) {
+          reject(err);
+        }
+      }),
+    null
+  );
 }
 
 async function idbGetAll<T>(storeName: string): Promise<T[]> {
-  const db = await openOfflineDb();
-  if (!db) return [];
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(storeName, 'readonly');
-      const store = tx.objectStore(storeName);
-      const req = store.getAll();
-      req.onsuccess = () => resolve(Array.isArray(req.result) ? (req.result as T[]) : []);
-      req.onerror = () => resolve([]);
-    } catch {
-      resolve([]);
-    }
-  });
+  return withDbRetry<T[]>(
+    (db) =>
+      new Promise((resolve, reject) => {
+        try {
+          const tx = db.transaction(storeName, 'readonly');
+          const store = tx.objectStore(storeName);
+          const req = store.getAll();
+          req.onsuccess = () => resolve(Array.isArray(req.result) ? (req.result as T[]) : []);
+          req.onerror = () => resolve([]);
+        } catch (err) {
+          reject(err);
+        }
+      }),
+    []
+  );
 }
 
 async function idbPut<T>(storeName: string, value: T): Promise<boolean> {
-  const db = await openOfflineDb();
-  if (!db) return false;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(storeName, 'readwrite');
-      const store = tx.objectStore(storeName);
-      store.put(value);
-      tx.oncomplete = () => resolve(true);
-      tx.onerror = () => resolve(false);
-      tx.onabort = () => resolve(false);
-    } catch {
-      resolve(false);
+  return withDbRetry<boolean>(
+    (db) =>
+      new Promise((resolve, reject) => {
+        try {
+          const tx = db.transaction(storeName, 'readwrite');
+          const store = tx.objectStore(storeName);
+          store.put(value);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+          tx.onabort = () => resolve(false);
+        } catch (err) {
+          reject(err);
+        }
+      }),
+    false
+  );
+}
+
+async function idbPutBatch<T>(
+  storeName: string,
+  values: T[],
+  batchSize = 80
+): Promise<number> {
+  if (!Array.isArray(values) || values.length === 0) return 0;
+  let written = 0;
+  for (let i = 0; i < values.length; i += batchSize) {
+    const chunk = values.slice(i, i + batchSize);
+    const ok = await withDbRetry<boolean>(
+      (db) =>
+        new Promise((resolve, reject) => {
+          try {
+            const tx = db.transaction(storeName, 'readwrite');
+            const store = tx.objectStore(storeName);
+            for (const item of chunk) {
+              store.put(item);
+            }
+            tx.oncomplete = () => resolve(true);
+            tx.onerror = () => resolve(false);
+            tx.onabort = () => resolve(false);
+          } catch (err) {
+            reject(err);
+          }
+        }),
+      false
+    );
+    if (ok) {
+      written += chunk.length;
     }
-  });
+    if (i + batchSize < values.length) {
+      await new Promise<void>((r) => setTimeout(r, 0));
+    }
+  }
+  return written;
+}
+
+const UNSAFE_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function safeJsonParse<T = unknown>(rawText: string): T | null {
+  try {
+    return JSON.parse(rawText, (key, value) => {
+      if (UNSAFE_JSON_KEYS.has(key)) return undefined;
+      return value;
+    }) as T;
+  } catch {
+    return null;
+  }
+}
+
+export function stripUnsafeKeysDeep<T>(value: T, depth = 0): T {
+  if (depth > 28 || value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUnsafeKeysDeep(item, depth + 1)) as unknown as T;
+  }
+  const src = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(src)) {
+    if (UNSAFE_JSON_KEYS.has(key)) continue;
+    out[key] = stripUnsafeKeysDeep(src[key], depth + 1);
+  }
+  return out as T;
+}
+
+async function readBackupTextFromInput(input: File | Blob | string): Promise<string> {
+  if (typeof input === 'string') return input;
+  const headerBuf = await input.slice(0, 4).arrayBuffer();
+  const headerBytes = new Uint8Array(headerBuf);
+  const isGzipMagic = headerBytes.length >= 2 && headerBytes[0] === 0x1f && headerBytes[1] === 0x8b;
+  const fileName = 'name' in input && typeof input.name === 'string' ? input.name.toLowerCase() : '';
+  const shouldDecompress = isGzipMagic || fileName.endsWith('.gz');
+  if (shouldDecompress) {
+    const DecompCtor = (
+      globalThis as unknown as {
+        DecompressionStream?: new (format: string) => TransformStream<Uint8Array, Uint8Array>;
+      }
+    ).DecompressionStream;
+    if (typeof DecompCtor !== 'function') {
+      throw new Error('当前浏览器不支持 .gz 压缩备份解压，请使用未压缩的 .json 备份文件');
+    }
+    const stream = input.stream().pipeThrough(new DecompCtor('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>);
+    return await new Response(stream).text();
+  }
+  return await input.text();
+}
+
+async function finalizeBackupBlob(
+  parts: BlobPart[],
+  compress = false
+): Promise<{ blob: Blob; compressed: boolean; rawBytes: number }> {
+  const plainBlob = new Blob(parts, { type: 'application/json;charset=utf-8' });
+  const rawBytes = plainBlob.size;
+  if (compress) {
+    const CompCtor = (
+      globalThis as unknown as {
+        CompressionStream?: new (format: string) => TransformStream<Uint8Array, Uint8Array>;
+      }
+    ).CompressionStream;
+    if (typeof CompCtor === 'function') {
+      try {
+        const compressedStream = plainBlob
+          .stream()
+          .pipeThrough(new CompCtor('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>);
+        const gzBlob = await new Response(compressedStream).blob();
+        return {
+          blob: new Blob([gzBlob], { type: 'application/gzip' }),
+          compressed: true,
+          rawBytes,
+        };
+      } catch {
+        // Fallback smoothly to uncompressed JSON Blob
+      }
+    }
+  }
+  return { blob: plainBlob, compressed: false, rawBytes };
 }
 
 function estimateJsonBytes(val: unknown): number {
@@ -198,6 +351,7 @@ export interface OfflineStorageReport {
   lawsFullTextCount: number;
   opinionsBytes: number;
   lifeGuideBytes: number;
+  macroBytes: number;
   progressBytes: number;
   totalIdbBytes: number;
   lastUpdatedAt: number | null;
@@ -232,6 +386,7 @@ export async function getOfflineStorageReport(): Promise<OfflineStorageReport> {
   let lawsPackBytes = 0;
   let opinionsBytes = 0;
   let lifeGuideBytes = 0;
+  let macroBytes = 0;
   let lastUpdatedAt: number | null = null;
 
   for (const row of packRows) {
@@ -244,6 +399,8 @@ export async function getOfflineStorageReport(): Promise<OfflineStorageReport> {
       opinionsBytes += bytes;
     } else if (row.id.startsWith('life_guide')) {
       lifeGuideBytes += bytes;
+    } else if (row.id.startsWith('macro_')) {
+      macroBytes += bytes;
     }
     if (typeof row.updatedAt === 'number') {
       lastUpdatedAt = lastUpdatedAt === null ? row.updatedAt : Math.max(lastUpdatedAt, row.updatedAt);
@@ -274,8 +431,9 @@ export async function getOfflineStorageReport(): Promise<OfflineStorageReport> {
     lawsFullTextCount: lawRows.length,
     opinionsBytes,
     lifeGuideBytes,
+    macroBytes,
     progressBytes,
-    totalIdbBytes: englishBytes + lawsPackBytes + lawsFullTextBytes + opinionsBytes + lifeGuideBytes + progressBytes,
+    totalIdbBytes: englishBytes + lawsPackBytes + lawsFullTextBytes + opinionsBytes + lifeGuideBytes + macroBytes + progressBytes,
     lastUpdatedAt,
   };
 }
@@ -982,6 +1140,8 @@ export interface OpinionsUserStatePayload {
   tierFilter: 'all' | 'offline_archive' | 'live_cache' | 'bookmarks';
   yearFilter: 'all' | '2026' | '2025';
   selectedArticleId: string | null;
+  einkMode?: boolean;
+  fontSize?: 'sm' | 'md' | 'lg';
 }
 
 export async function syncAndLoadOpinionsArchiveIdb(): Promise<OpinionsOfflineArchivePack | null> {
@@ -1206,6 +1366,613 @@ export async function saveOpinionsUserStateIdb(
   });
 }
 
+const OPINIONS_ALLOWED_SOURCES = new Set<OpinionSourceId>([
+  'qiushi',
+  'zjxc',
+  'zaobao',
+  'banyuetan',
+  'infzm',
+  'lifeweek',
+  'caixin',
+  'liaowang',
+  'yicai',
+]);
+
+export interface OpinionsBackupBundle {
+  schema: 'smartcal_opinions_backup_v1' | 'smartcal_opinions_backup_v2';
+  exportedAt: string;
+  version: string;
+  archiveArticles: OpinionArticle[];
+  liveArticles: OpinionArticle[];
+  fullTextMap: Record<string, { paragraphs: string[]; cachedAt: number }>;
+  userState: OpinionsUserStatePayload | null;
+}
+
+export async function exportOpinionsBackupJson(): Promise<string> {
+  const [archivePack, livePack, fullTextMap, userState, mod] = await Promise.all([
+    syncAndLoadOpinionsArchiveIdb(),
+    loadOpinionsLiveCacheIdb(),
+    loadOpinionsFullTextsMapIdb(),
+    loadOpinionsUserStateIdb(),
+    import('../data/opinionsArchivePack'),
+  ]);
+  const bundle: OpinionsBackupBundle = {
+    schema: 'smartcal_opinions_backup_v2',
+    exportedAt: new Date().toISOString(),
+    version: mod.OPINIONS_ARCHIVE_VERSION,
+    archiveArticles: archivePack?.articles || [],
+    liveArticles: livePack?.articles || [],
+    fullTextMap,
+    userState,
+  };
+  return JSON.stringify(bundle);
+}
+
+export async function exportOpinionsBackupBlob(options?: {
+  compress?: boolean;
+}): Promise<{ blob: Blob; compressed: boolean; articleCount: number; rawBytes: number }> {
+  const [archivePack, livePack, fullTextMap, userState, mod] = await Promise.all([
+    syncAndLoadOpinionsArchiveIdb(),
+    loadOpinionsLiveCacheIdb(),
+    loadOpinionsFullTextsMapIdb(),
+    loadOpinionsUserStateIdb(),
+    import('../data/opinionsArchivePack'),
+  ]);
+  const archiveArticles = archivePack?.articles || [];
+  const liveArticles = livePack?.articles || [];
+  const parts: BlobPart[] = [
+    `{"schema":"smartcal_opinions_backup_v2","exportedAt":${JSON.stringify(new Date().toISOString())},"version":${JSON.stringify(mod.OPINIONS_ARCHIVE_VERSION)},"archiveArticles":[`,
+  ];
+  for (let i = 0; i < archiveArticles.length; i += 1) {
+    if (i > 0) parts.push(',');
+    parts.push(JSON.stringify(archiveArticles[i]));
+  }
+  parts.push('],"liveArticles":[');
+  for (let i = 0; i < liveArticles.length; i += 1) {
+    if (i > 0) parts.push(',');
+    parts.push(JSON.stringify(liveArticles[i]));
+  }
+  parts.push(`],"fullTextMap":${JSON.stringify(fullTextMap)},"userState":${JSON.stringify(userState)}}`);
+  const finalized = await finalizeBackupBlob(parts, Boolean(options?.compress));
+  return {
+    ...finalized,
+    articleCount: archiveArticles.length + liveArticles.length,
+  };
+}
+
+export async function importOpinionsBackup(
+  input: File | Blob | string
+): Promise<{ ok: boolean; importedCount: number; message: string }> {
+  let rawText = '';
+  try {
+    rawText = await readBackupTextFromInput(input);
+  } catch (err) {
+    return {
+      ok: false,
+      importedCount: 0,
+      message: err instanceof Error ? err.message : '读取备份文件失败',
+    };
+  }
+  if (typeof rawText !== 'string' || !rawText.trim()) {
+    return { ok: false, importedCount: 0, message: '备份文件内容为空' };
+  }
+  const parsed = safeJsonParse<unknown>(rawText);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, importedCount: 0, message: '备份文件不是有效的 JSON 格式或根结构不合法' };
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (
+    obj.schema !== 'smartcal_opinions_backup_v1' &&
+    obj.schema !== 'smartcal_opinions_backup_v2'
+  ) {
+    return { ok: false, importedCount: 0, message: '不支持的观点备份 schema 版本' };
+  }
+
+  await requestPersistentStorage();
+  const mod = await import('../data/opinionsArchivePack');
+  const sanitizeArticle = (raw: unknown): OpinionArticle | null => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const r = raw as Record<string, unknown>;
+    const id = typeof r.id === 'string' ? r.id.trim().slice(0, 120) : '';
+    const sourceId =
+      typeof r.sourceId === 'string' && OPINIONS_ALLOWED_SOURCES.has(r.sourceId as OpinionSourceId)
+        ? (r.sourceId as OpinionSourceId)
+        : null;
+    const title = typeof r.title === 'string' ? r.title.trim().slice(0, 260) : '';
+    const publishedAt =
+      typeof r.publishedAt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.publishedAt.trim())
+        ? r.publishedAt.trim()
+        : null;
+    if (!id || !sourceId || !title || !publishedAt) return null;
+
+    const sourceMeta = mod.OPINION_SOURCES.find((s) => s.id === sourceId);
+    const paragraphs = Array.isArray(r.paragraphs)
+      ? r.paragraphs
+          .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+          .slice(0, 400)
+          .map((p) => p.trim().slice(0, 8000))
+      : [];
+    const keyTakeaways = Array.isArray(r.keyTakeaways)
+      ? r.keyTakeaways
+          .filter((k): k is string => typeof k === 'string' && k.trim().length > 0)
+          .slice(0, 20)
+          .map((k) => k.trim().slice(0, 600))
+      : [];
+    const summary =
+      typeof r.summary === 'string' && r.summary.trim()
+        ? r.summary.trim().slice(0, 800)
+        : (paragraphs[0] || title).slice(0, 300);
+
+    const rawUrl = typeof r.sourceUrl === 'string' ? r.sourceUrl.trim() : '';
+    const safeUrl = /^https?:\/\/[^\s"'<>]+$/i.test(rawUrl) ? rawUrl.slice(0, 500) : undefined;
+    return {
+      id,
+      sourceId,
+      sourceName:
+        typeof r.sourceName === 'string'
+          ? r.sourceName.trim().slice(0, 60)
+          : sourceMeta?.name || sourceId,
+      column:
+        typeof r.column === 'string'
+          ? r.column.trim().slice(0, 60)
+          : sourceMeta?.columnLabel || '评论',
+      author: typeof r.author === 'string' ? r.author.trim().slice(0, 80) : '评论员',
+      title,
+      publishedAt,
+      issueLabel:
+        typeof r.issueLabel === 'string'
+          ? r.issueLabel.trim().slice(0, 60)
+          : publishedAt.slice(0, 7),
+      tier: mod.classifyOpinionTier(publishedAt),
+      summary,
+      paragraphs,
+      keyTakeaways,
+      ...(safeUrl ? { sourceUrl: safeUrl } : {}),
+      cachedAt:
+        typeof r.cachedAt === 'number' && Number.isFinite(r.cachedAt) ? r.cachedAt : Date.now(),
+    };
+  };
+
+  const incomingArchive = Array.isArray(obj.archiveArticles) ? obj.archiveArticles : [];
+  const incomingLive = Array.isArray(obj.liveArticles) ? obj.liveArticles : [];
+
+  const [existingArchive, existingLive, existingFullMap] = await Promise.all([
+    syncAndLoadOpinionsArchiveIdb(),
+    loadOpinionsLiveCacheIdb(),
+    loadOpinionsFullTextsMapIdb(),
+  ]);
+
+  const archiveMap = new Map<string, OpinionArticle>();
+  (existingArchive?.articles || []).forEach((a) => archiveMap.set(a.id, a));
+  const liveMap = new Map<string, OpinionArticle>();
+  (existingLive?.articles || []).forEach((a) => liveMap.set(a.id, a));
+
+  let importedCount = 0;
+  const allIncoming = [...incomingArchive, ...incomingLive];
+  for (let i = 0; i < allIncoming.length; i += 1) {
+    const clean = sanitizeArticle(allIncoming[i]);
+    if (!clean) continue;
+    importedCount += 1;
+    if (clean.tier === 'offline_archive') {
+      archiveMap.set(clean.id, clean);
+    } else {
+      liveMap.set(clean.id, clean);
+    }
+    if (i > 0 && i % 200 === 0) {
+      await new Promise<void>((r) => setTimeout(r, 0));
+    }
+  }
+
+  const mergedArchived = Array.from(archiveMap.values()).sort((a, b) =>
+    b.publishedAt.localeCompare(a.publishedAt)
+  );
+  const mergedLive = Array.from(liveMap.values()).sort((a, b) =>
+    b.publishedAt.localeCompare(a.publishedAt)
+  );
+
+  await idbPut<ResourcePackRecord<OpinionsOfflineArchivePack>>(STORE_RESOURCE_PACKS, {
+    id: OPINIONS_ARCHIVE_PACK_ID,
+    version: mod.OPINIONS_ARCHIVE_VERSION,
+    updatedAt: Date.now(),
+    itemCount: mergedArchived.length,
+    payload: {
+      version: mod.OPINIONS_ARCHIVE_VERSION,
+      archivedCutoff: '2026-10-31',
+      updatedAt: Date.now(),
+      articles: mergedArchived,
+    },
+  });
+
+  await saveOpinionsLiveCacheIdb({
+    version: mod.OPINIONS_ARCHIVE_VERSION,
+    syncedAt: Date.now(),
+    articles: mergedLive,
+    channelStatuses: existingLive?.channelStatuses || [],
+  });
+
+  if (obj.fullTextMap && typeof obj.fullTextMap === 'object' && !Array.isArray(obj.fullTextMap)) {
+    const nextFullMap = { ...existingFullMap };
+    const entries = Object.entries(obj.fullTextMap as Record<string, unknown>);
+    for (let i = 0; i < entries.length; i += 1) {
+      const [k, v] = entries[i];
+      if (typeof k !== 'string' || !k.trim() || k.length > 120 || UNSAFE_JSON_KEYS.has(k)) continue;
+      if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+      const rec = v as Record<string, unknown>;
+      if (!Array.isArray(rec.paragraphs)) continue;
+      const paras = rec.paragraphs
+        .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+        .slice(0, 400)
+        .map((p) => p.trim().slice(0, 8000));
+      if (paras.length > 0) {
+        nextFullMap[k] = {
+          paragraphs: paras,
+          cachedAt:
+            typeof rec.cachedAt === 'number' && Number.isFinite(rec.cachedAt)
+              ? rec.cachedAt
+              : Date.now(),
+        };
+      }
+      if (i > 0 && i % 200 === 0) {
+        await new Promise<void>((r) => setTimeout(r, 0));
+      }
+    }
+    await idbPut<ResourcePackRecord<Record<string, { paragraphs: string[]; cachedAt: number }>>>(
+      STORE_RESOURCE_PACKS,
+      {
+        id: OPINIONS_FULLTEXT_MAP_ID,
+        version: mod.OPINIONS_ARCHIVE_VERSION,
+        updatedAt: Date.now(),
+        itemCount: Object.keys(nextFullMap).length,
+        payload: nextFullMap,
+      }
+    );
+  }
+
+  if (obj.userState && typeof obj.userState === 'object' && !Array.isArray(obj.userState)) {
+    const us = obj.userState as Record<string, unknown>;
+    const cleanIds = (val: unknown) =>
+      Array.isArray(val)
+        ? val.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        : [];
+    const safeSource =
+      us.selectedSource === 'all' ||
+      (typeof us.selectedSource === 'string' &&
+        OPINIONS_ALLOWED_SOURCES.has(us.selectedSource as OpinionSourceId))
+        ? (us.selectedSource as 'all' | OpinionSourceId)
+        : 'all';
+    const safeTier =
+      us.tierFilter === 'all' ||
+      us.tierFilter === 'offline_archive' ||
+      us.tierFilter === 'live_cache' ||
+      us.tierFilter === 'bookmarks'
+        ? us.tierFilter
+        : 'all';
+    const safeYear =
+      us.yearFilter === 'all' || us.yearFilter === '2026' || us.yearFilter === '2025'
+        ? us.yearFilter
+        : 'all';
+    const safeFont =
+      us.fontSize === 'sm' || us.fontSize === 'md' || us.fontSize === 'lg' ? us.fontSize : 'md';
+    await saveOpinionsUserStateIdb({
+      bookmarkedIds: cleanIds(us.bookmarkedIds),
+      readIds: cleanIds(us.readIds),
+      selectedSource: safeSource,
+      tierFilter: safeTier,
+      yearFilter: safeYear,
+      selectedArticleId:
+        typeof us.selectedArticleId === 'string' ? us.selectedArticleId.slice(0, 120) : null,
+      einkMode: Boolean(us.einkMode),
+      fontSize: safeFont,
+    });
+  }
+
+  return {
+    ok: importedCount > 0,
+    importedCount,
+    message:
+      importedCount > 0
+        ? `已无上限校验并恢复 ${importedCount} 篇评论及完整离线正文`
+        : '未检测到合法评论条目',
+  };
+}
+
+export async function importOpinionsBackupJson(
+  rawText: string
+): Promise<{ ok: boolean; importedCount: number; message: string }> {
+  return importOpinionsBackup(rawText);
+}
+
+// -------------------------------------------------------------
+// 全站无上限离线库全量备份与恢复 (IndexedDB 全存储 + 本地用户数据)
+// -------------------------------------------------------------
+
+const VAULT_LOCAL_STORAGE_ALLOWLIST = new Set<string>([
+  'smart_calendar_events_v2',
+  'smart_calendar_categories_v2',
+  'smart_calendar_settings_v2',
+  'simple_calendar_countdowns_v1',
+  'smartcal_ticktick_workspace_v1',
+  'keep_quick_notes_v1',
+  'keep_custom_labels_v1',
+  'apple_health_store_v1',
+  'calendar_focus_prefs_v1',
+  'calendar_focus_sessions_v1',
+  'user_device_detected_location',
+  'weather_saved_location_v2',
+]);
+
+export interface FullVaultBackupResult {
+  ok: boolean;
+  restoredResourcePacks: number;
+  restoredLawFullTexts: number;
+  restoredProgress: number;
+  restoredLocalKeys: number;
+  message: string;
+}
+
+export async function exportFullVaultBackupBlob(options?: {
+  compress?: boolean;
+  onProgress?: (pct: number, stage: string) => void;
+}): Promise<{ blob: Blob; compressed: boolean; totalRecords: number; rawBytes: number }> {
+  options?.onProgress?.(10, '正在读取 IndexedDB 离线资源库...');
+  const [resourcePacks, lawFullTexts, userProgress] = await Promise.all([
+    idbGetAll<ResourcePackRecord>(STORE_RESOURCE_PACKS),
+    idbGetAll<LawFullTextRecord>(STORE_LAW_FULLTEXTS),
+    idbGetAll<UserProgressRecord>(STORE_USER_PROGRESS),
+  ]);
+
+  options?.onProgress?.(45, '正在收集本地日程、待办、笔记与设置...');
+  const localData: Record<string, string> = {};
+  if (typeof localStorage !== 'undefined') {
+    for (const key of VAULT_LOCAL_STORAGE_ALLOWLIST) {
+      try {
+        const val = localStorage.getItem(key);
+        if (typeof val === 'string') {
+          localData[key] = val;
+        }
+      } catch {}
+    }
+  }
+
+  options?.onProgress?.(70, '正在流式分块打包大体积离线档案...');
+  const parts: BlobPart[] = [
+    `{"schema":"smartcal_full_vault_v2","exportedAt":${JSON.stringify(new Date().toISOString())},"localStorage":${JSON.stringify(localData)},"indexedDb":{"resourcePacks":[`,
+  ];
+
+  for (let i = 0; i < resourcePacks.length; i += 1) {
+    if (i > 0) parts.push(',');
+    parts.push(JSON.stringify(resourcePacks[i]));
+    if (i > 0 && i % 20 === 0) {
+      await new Promise<void>((r) => setTimeout(r, 0));
+    }
+  }
+  parts.push('],"lawFullTexts":[');
+  for (let i = 0; i < lawFullTexts.length; i += 1) {
+    if (i > 0) parts.push(',');
+    parts.push(JSON.stringify(lawFullTexts[i]));
+    if (i > 0 && i % 50 === 0) {
+      await new Promise<void>((r) => setTimeout(r, 0));
+    }
+  }
+  parts.push('],"userProgress":[');
+  for (let i = 0; i < userProgress.length; i += 1) {
+    if (i > 0) parts.push(',');
+    parts.push(JSON.stringify(userProgress[i]));
+  }
+  parts.push(']}}');
+
+  options?.onProgress?.(90, options?.compress ? '正在压缩离线档案 (.json.gz)...' : '正在生成离线备份文件...');
+  const finalized = await finalizeBackupBlob(parts, Boolean(options?.compress));
+  options?.onProgress?.(100, '导出完成');
+  return {
+    ...finalized,
+    totalRecords: resourcePacks.length + lawFullTexts.length + userProgress.length + Object.keys(localData).length,
+  };
+}
+
+export async function importFullVaultBackup(
+  input: File | Blob | string,
+  onProgress?: (pct: number, stage: string) => void
+): Promise<FullVaultBackupResult> {
+  onProgress?.(10, '正在读取并解压备份文件...');
+  let rawText = '';
+  try {
+    rawText = await readBackupTextFromInput(input);
+  } catch (err) {
+    return {
+      ok: false,
+      restoredResourcePacks: 0,
+      restoredLawFullTexts: 0,
+      restoredProgress: 0,
+      restoredLocalKeys: 0,
+      message: err instanceof Error ? err.message : '读取备份文件失败',
+    };
+  }
+  if (!rawText || !rawText.trim()) {
+    return {
+      ok: false,
+      restoredResourcePacks: 0,
+      restoredLawFullTexts: 0,
+      restoredProgress: 0,
+      restoredLocalKeys: 0,
+      message: '备份文件内容为空',
+    };
+  }
+
+  onProgress?.(25, '正在执行安全校验与结构解析...');
+  const parsed = safeJsonParse<unknown>(rawText);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {
+      ok: false,
+      restoredResourcePacks: 0,
+      restoredLawFullTexts: 0,
+      restoredProgress: 0,
+      restoredLocalKeys: 0,
+      message: '备份文件不是合法的 JSON 结构',
+    };
+  }
+  const root = parsed as Record<string, unknown>;
+
+  // Graceful compatibility: if user picked an opinions backup here, route seamlessly
+  if (root.schema === 'smartcal_opinions_backup_v1' || root.schema === 'smartcal_opinions_backup_v2') {
+    const opRes = await importOpinionsBackup(rawText);
+    return {
+      ok: opRes.ok,
+      restoredResourcePacks: opRes.ok ? 2 : 0,
+      restoredLawFullTexts: 0,
+      restoredProgress: opRes.ok ? 1 : 0,
+      restoredLocalKeys: 0,
+      message: opRes.message,
+    };
+  }
+
+  // Graceful compatibility: calendar-only backup
+  if (!root.schema && Array.isArray(root.events)) {
+    const { importDatabaseBackup } = await import('./storage');
+    const calRes = importDatabaseBackup(rawText);
+    return {
+      ok: calRes.success,
+      restoredResourcePacks: 0,
+      restoredLawFullTexts: 0,
+      restoredProgress: 0,
+      restoredLocalKeys: calRes.success ? 1 : 0,
+      message: calRes.success
+        ? `已兼容恢复 ${calRes.eventCount} 条日程备份`
+        : calRes.error || '日程备份格式校验失败',
+    };
+  }
+
+  if (root.schema !== 'smartcal_full_vault_v2') {
+    return {
+      ok: false,
+      restoredResourcePacks: 0,
+      restoredLawFullTexts: 0,
+      restoredProgress: 0,
+      restoredLocalKeys: 0,
+      message: '不支持的备份 schema 版本',
+    };
+  }
+
+  await requestPersistentStorage();
+
+  // 1. Validate & restore allowlisted localStorage keys
+  let restoredLocalKeys = 0;
+  if (root.localStorage && typeof root.localStorage === 'object' && !Array.isArray(root.localStorage)) {
+    const lsObj = root.localStorage as Record<string, unknown>;
+    const { importDatabaseBackup } = await import('./storage');
+    const calEventsRaw = lsObj['smart_calendar_events_v2'];
+    const calCatsRaw = lsObj['smart_calendar_categories_v2'];
+    const calSettingsRaw = lsObj['smart_calendar_settings_v2'];
+    if (typeof calEventsRaw === 'string') {
+      const evParsed = safeJsonParse<unknown>(calEventsRaw);
+      const catsParsed = typeof calCatsRaw === 'string' ? safeJsonParse<unknown>(calCatsRaw) : undefined;
+      const settingsParsed = typeof calSettingsRaw === 'string' ? safeJsonParse<unknown>(calSettingsRaw) : undefined;
+      if (Array.isArray(evParsed)) {
+        const res = importDatabaseBackup(
+          JSON.stringify({
+            events: evParsed,
+            categories: Array.isArray(catsParsed) ? catsParsed : undefined,
+            settings: settingsParsed && typeof settingsParsed === 'object' ? settingsParsed : undefined,
+          })
+        );
+        if (res.success) restoredLocalKeys += 1;
+      }
+    }
+
+    for (const [key, val] of Object.entries(lsObj)) {
+      if (
+        !VAULT_LOCAL_STORAGE_ALLOWLIST.has(key) ||
+        key === 'smart_calendar_events_v2' ||
+        key === 'smart_calendar_categories_v2' ||
+        key === 'smart_calendar_settings_v2'
+      ) {
+        continue;
+      }
+      if (typeof val !== 'string' || val.length > 4_500_000) continue;
+      const parsedVal = safeJsonParse<unknown>(val);
+      if (parsedVal === null) continue;
+      try {
+        localStorage.setItem(key, JSON.stringify(stripUnsafeKeysDeep(parsedVal)));
+        restoredLocalKeys += 1;
+      } catch {}
+    }
+  }
+
+  // 2. Validate & batch-restore IndexedDB stores without 8MB cap
+  const idbObj =
+    root.indexedDb && typeof root.indexedDb === 'object' && !Array.isArray(root.indexedDb)
+      ? (root.indexedDb as Record<string, unknown>)
+      : {};
+
+  onProgress?.(50, '正在分批写入 IndexedDB 离线资源包...');
+  const cleanPacks: ResourcePackRecord[] = [];
+  if (Array.isArray(idbObj.resourcePacks)) {
+    for (const raw of idbObj.resourcePacks) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const r = raw as Record<string, unknown>;
+      const id = typeof r.id === 'string' ? r.id.trim().slice(0, 120) : '';
+      if (!id || UNSAFE_JSON_KEYS.has(id) || r.payload === undefined) continue;
+      cleanPacks.push({
+        id,
+        version: typeof r.version === 'string' ? r.version.slice(0, 64) : 'restored',
+        updatedAt: typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) ? r.updatedAt : Date.now(),
+        itemCount: typeof r.itemCount === 'number' && Number.isFinite(r.itemCount) ? r.itemCount : 0,
+        payload: stripUnsafeKeysDeep(r.payload),
+      });
+    }
+  }
+  const restoredResourcePacks = await idbPutBatch(STORE_RESOURCE_PACKS, cleanPacks, 10);
+
+  onProgress?.(75, '正在写入法律法规与全文离线缓存...');
+  const cleanLaws: LawFullTextRecord[] = [];
+  if (Array.isArray(idbObj.lawFullTexts)) {
+    for (const raw of idbObj.lawFullTexts) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const r = raw as Record<string, unknown>;
+      const id = typeof r.id === 'string' ? r.id.trim().slice(0, 160) : '';
+      const text = typeof r.text === 'string' ? r.text : '';
+      if (!id || !text || UNSAFE_JSON_KEYS.has(id)) continue;
+      cleanLaws.push({
+        id,
+        text,
+        cachedAt: typeof r.cachedAt === 'number' && Number.isFinite(r.cachedAt) ? r.cachedAt : Date.now(),
+      });
+    }
+  }
+  const restoredLawFullTexts = await idbPutBatch(STORE_LAW_FULLTEXTS, cleanLaws, 40);
+
+  onProgress?.(90, '正在恢复学习进度、书签与待办状态...');
+  const cleanProgress: UserProgressRecord[] = [];
+  if (Array.isArray(idbObj.userProgress)) {
+    for (const raw of idbObj.userProgress) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const r = raw as Record<string, unknown>;
+      const id = typeof r.id === 'string' ? r.id.trim().slice(0, 120) : '';
+      if (!id || UNSAFE_JSON_KEYS.has(id) || r.payload === undefined) continue;
+      cleanProgress.push({
+        id,
+        updatedAt: typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) ? r.updatedAt : Date.now(),
+        payload: stripUnsafeKeysDeep(r.payload),
+      });
+    }
+  }
+  const restoredProgress = await idbPutBatch(STORE_USER_PROGRESS, cleanProgress, 20);
+
+  onProgress?.(100, '全量恢复完成');
+  const totalRestored = restoredResourcePacks + restoredLawFullTexts + restoredProgress + restoredLocalKeys;
+  return {
+    ok: totalRestored > 0,
+    restoredResourcePacks,
+    restoredLawFullTexts,
+    restoredProgress,
+    restoredLocalKeys,
+    message:
+      totalRestored > 0
+        ? `已安全恢复全站离线备份：资源包 ${restoredResourcePacks} 项、法条全文 ${restoredLawFullTexts} 篇、进度状态 ${restoredProgress} 项、本地数据 ${restoredLocalKeys} 项`
+        : '备份中未检测到可恢复的有效数据项',
+  };
+}
+
 // -------------------------------------------------------------
 // 人生指南（HowToLiveBetter 全 35 节 785 条 + 9 篇专题 + 生活自查 + IndexedDB 离线存档）
 // -------------------------------------------------------------
@@ -1315,10 +2082,67 @@ export async function saveLifeGuideUserStateIdb(
   });
 }
 
+// -------------------------------------------------------------
+// 宏观经济指标 (2016-01 至 2026-11 校准离线库 + 实时同步快照 IndexedDB)
+// -------------------------------------------------------------
+
+const MACRO_ARCHIVE_PACK_ID = 'macro_offline_archive_v1';
+const MACRO_LIVE_SNAPSHOT_ID = 'macro_live_snapshot_v1';
+
+export async function syncAndLoadMacroArchiveIdb(): Promise<MacroOfflineArchiveJson | null> {
+  try {
+    const mod = await import('../data/macroOfflineArchive');
+    const existing = await idbGet<ResourcePackRecord<MacroOfflineArchiveJson>>(
+      STORE_RESOURCE_PACKS,
+      MACRO_ARCHIVE_PACK_ID
+    );
+    if (
+      existing &&
+      existing.version === mod.MACRO_OFFLINE_ARCHIVE_VERSION &&
+      existing.payload?.months?.length >= 130
+    ) {
+      return existing.payload;
+    }
+    await requestPersistentStorage();
+    await idbPut<ResourcePackRecord<MacroOfflineArchiveJson>>(STORE_RESOURCE_PACKS, {
+      id: MACRO_ARCHIVE_PACK_ID,
+      version: mod.MACRO_OFFLINE_ARCHIVE_VERSION,
+      updatedAt: Date.now(),
+      itemCount: mod.MACRO_OFFLINE_ARCHIVE.months.length,
+      payload: mod.MACRO_OFFLINE_ARCHIVE,
+    });
+    return mod.MACRO_OFFLINE_ARCHIVE;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveLiveMacroSnapshotIdb(items: MacroIndicator[]): Promise<boolean> {
+  if (!Array.isArray(items) || items.length === 0) return false;
+  return idbPut<ResourcePackRecord<MacroIndicator[]>>(STORE_RESOURCE_PACKS, {
+    id: MACRO_LIVE_SNAPSHOT_ID,
+    version: '2026.11.30',
+    updatedAt: Date.now(),
+    itemCount: items.length,
+    payload: items,
+  });
+}
+
+export async function loadLiveMacroSnapshotIdb(): Promise<MacroIndicator[] | null> {
+  const rec = await idbGet<ResourcePackRecord<MacroIndicator[]>>(
+    STORE_RESOURCE_PACKS,
+    MACRO_LIVE_SNAPSHOT_ID
+  );
+  if (rec && Array.isArray(rec.payload) && rec.payload.length > 0) {
+    return rec.payload;
+  }
+  return null;
+}
+
 let prewarmStarted = false;
 
 /**
- * Silently warms IndexedDB with full expanded English, Legal, Commentary & Life Guide corpora
+ * Silently warms IndexedDB with full expanded English, Legal, Commentary, Life Guide & Macro corpora
  * in idle time after app launch, and requests durable storage persistence.
  */
 export function scheduleIdleOfflineDbPrewarm(): void {
@@ -1364,6 +2188,7 @@ export function scheduleIdleOfflineDbPrewarm(): void {
         syncAndLoadOpinionsArchiveIdb(),
         syncAndLoadLifeGuideCorpusIdb(),
         syncAndLoadLifeGuideDocsIdb(),
+        syncAndLoadMacroArchiveIdb(),
       ]);
     } catch {}
   };
