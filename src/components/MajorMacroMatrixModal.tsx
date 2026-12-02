@@ -88,15 +88,18 @@ function useReactiveDarkTheme(): boolean {
   return isDark;
 }
 
-function computeRowBinIndices(row: MajorMacroRow): number[] {
+function computeRowBinIndices(row: MajorMacroRow): (number | null)[] {
   const vals = row.values;
-  const mean = vals.reduce((s, v) => s + v, 0) / Math.max(1, vals.length);
-  const variance = vals.reduce((s, v) => s + (v - mean) * (v - mean), 0) / Math.max(1, vals.length);
+  const finiteVals = vals.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+  if (finiteVals.length === 0) return vals.map(() => null);
+  const mean = finiteVals.reduce((s, v) => s + v, 0) / finiteVals.length;
+  const variance = finiteVals.reduce((s, v) => s + (v - mean) * (v - mean), 0) / finiteVals.length;
   const std = Math.sqrt(variance);
-  const maxAbsDev = Math.max(...vals.map((v) => Math.abs(v - mean)), std * 1.4, 0.05);
+  const maxAbsDev = Math.max(...finiteVals.map((v) => Math.abs(v - mean)), std * 1.4, 0.05);
   const scale = Math.max(std * 1.75, maxAbsDev * 0.92, 0.05);
 
   return vals.map((val) => {
+    if (val === null || !Number.isFinite(val)) return null;
     let z = (val - mean) / scale;
     if (row.invertColor) z = -z;
     const clamped = Math.max(-1, Math.min(1, z));
@@ -105,7 +108,8 @@ function computeRowBinIndices(row: MajorMacroRow): number[] {
   });
 }
 
-function formatMatrixCell(val: number, row: MajorMacroRow): string {
+function formatMatrixCell(val: number | null | undefined, row: MajorMacroRow): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '';
   const sign = row.signed && val > 0 ? '+' : '';
   return `${sign}${val.toFixed(row.decimals)}`;
 }
@@ -351,8 +355,10 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
                   const isFirstInGroup = rowIdx === 0;
                   const isLastRowOverall = isLastGroup && rowIdx === group.rows.length - 1;
                   const isRowSelected = selectedRowId === row.id;
-                  const momUp = row.momDelta > 0;
-                  const momAbs = Math.abs(row.momDelta).toFixed(row.decimals);
+                  const momDeltaVal = row.momDelta;
+                  const hasMom = momDeltaVal !== null && Number.isFinite(momDeltaVal);
+                  const momUp = hasMom && momDeltaVal > 0;
+                  const momAbs = hasMom ? Math.abs(momDeltaVal).toFixed(row.decimals) : '';
                   const isLiveRow = dataset.liveSyncedRowIds.includes(row.id);
 
                   return (
@@ -412,7 +418,10 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
 
                       {/* 12 Monthly Heatmap Value Cells */}
                       {row.values.map((val, colIdx) => {
-                        const bin = palette[bins[colIdx]] || palette[4];
+                        const binIdx = bins[colIdx];
+                        const isPublishedCell =
+                          val !== null && Number.isFinite(val) && binIdx !== null;
+                        const bin = isPublishedCell ? palette[binIdx] || palette[4] : null;
                         const isHighlighted = colIdx === highlightIdx;
                         return (
                           <td
@@ -424,12 +433,16 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
                                   }`
                                 : 'rounded-[3px]'
                             }`}
-                            style={{
-                              backgroundColor: bin.bg,
-                              color: bin.text,
-                            }}
+                            style={
+                              bin
+                                ? {
+                                    backgroundColor: bin.bg,
+                                    color: bin.text,
+                                  }
+                                : undefined
+                            }
                           >
-                            {formatMatrixCell(val, row)}
+                            {isPublishedCell ? formatMatrixCell(val, row) : ''}
                           </td>
                         );
                       })}
@@ -443,16 +456,20 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
                         }`}
                       >
                         <div className="flex items-center justify-between gap-1 font-mono font-bold tabular-nums">
-                          <span
-                            className={
-                              momUp
-                                ? 'text-rose-600 dark:text-rose-400'
-                                : 'text-emerald-600 dark:text-emerald-400'
-                            }
-                          >
-                            {momUp ? '▲' : '▼'}
-                            {momAbs}
-                          </span>
+                          {hasMom ? (
+                            <span
+                              className={
+                                momUp
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-emerald-600 dark:text-emerald-400'
+                              }
+                            >
+                              {momUp ? '▲' : '▼'}
+                              {momAbs}
+                            </span>
+                          ) : (
+                            <span className="text-neutral-400 dark:text-neutral-500">--</span>
+                          )}
                           {row.badge === 'low' && (
                             <span className="px-1 py-[1px] rounded-[3px] bg-[#1673B1] text-white text-[8.5px] sm:text-[9px] font-sans font-bold leading-none">
                               新低
@@ -603,6 +620,10 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
           isNested={true}
           zIndexClass="z-[65]"
           backPriority={BACK_PRIORITY.INNER_OVERLAY + 5}
+          onRefreshMacro={() => {
+            void syncMatrix(true);
+            onRefreshMacro?.();
+          }}
           onClose={() => setMatrixSubLoanIndicator(null)}
         />
       )}

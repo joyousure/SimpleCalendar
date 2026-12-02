@@ -7,8 +7,10 @@ import {
   MacroChartSeries,
   MacroTimeframeKey,
   MatrixSiblingPeer,
+  fetchLiveMacroIndicators,
   fetchMacroChartSeries,
   formatMacroChangeMoM,
+  formatMacroDisplaySource,
   getMarketTrendTheme,
 } from '../utils/financeService';
 import { getExtraLabels, isChineseLocale, isRtlLanguage } from '../utils/i18n';
@@ -248,6 +250,7 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
   const [timeframe, setTimeframe] = useState<MacroTimeframeKey>('2Y');
   const [series, setSeries] = useState<MacroChartSeries | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [syncTick, setSyncTick] = useState(0);
   const [showDisclaimer, setShowDisclaimer] = useState(false);
   const [showMonthlyChange, setShowMonthlyChange] = useState(false);
   const [showConsumptionExp, setShowConsumptionExp] = useState(false);
@@ -281,7 +284,18 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
     return () => {
       active = false;
     };
-  }, [indicator, timeframe]);
+  }, [indicator, timeframe, syncTick]);
+
+  const handleSyncLive = async () => {
+    setIsLoading(true);
+    try {
+      await fetchLiveMacroIndicators(true);
+      setSyncTick((n) => n + 1);
+      onRefreshMacro?.();
+    } finally {
+      setIsLoading(false);
+    }
+  };
 
   useSystemBackLayer(
     Boolean(indicator) && !suspendBackLayer,
@@ -455,22 +469,21 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
             <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10.5px] sm:text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
               <span className="font-mono tracking-wide">{indicator.code}</span>
               <span aria-hidden="true">·</span>
-              <span className="truncate">{indicator.source}</span>
+              <span className="truncate">{formatMacroDisplaySource(indicator.source)}</span>
             </div>
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
-            {onRefreshMacro && (
-              <button
-                type="button"
-                onClick={onRefreshMacro}
-                className="w-9 h-9 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-8 rounded-full flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
-                title={ui.toolRefreshLive}
-                aria-label={ui.toolRefreshLive}
-              >
-                <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => void handleSyncLive()}
+              disabled={isLoading}
+              className="w-9 h-9 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-8 rounded-full flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+              title={ui.toolRefreshLive}
+              aria-label={ui.toolRefreshLive}
+            >
+              <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
+            </button>
             <button
               type="button"
               onClick={onClose}

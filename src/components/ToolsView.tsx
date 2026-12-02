@@ -3177,13 +3177,6 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                     <div className="p-3 sm:p-4 rounded-2xl bg-neutral-50/85 dark:bg-neutral-800/60 [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/60 dark:border-neutral-700/60 [.amoled-mode_&]:border-white/12 space-y-2.5">
                       {/* Big-4 Real-Time Bank Switcher (ICBC, ABC, CCB, BOC + Consensus) */}
                       <div className="space-y-1">
-                        <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-neutral-500 dark:text-neutral-400">
-                          <span>{isChinese ? '挂牌银行 (四大行实时同步)' : 'Big-4 Deposit Benchmark'}</span>
-                          <span className="text-[10px] font-mono tabular-nums text-emerald-600 dark:text-emerald-400 shrink-0">
-                            {activeBig4Entry?.effectiveDate || benchmarkRates.publishDate}
-                            {big4RatesSnapshot.syncedAt ? ` · ${big4RatesSnapshot.syncedAt}` : ''}
-                          </span>
-                        </div>
                         <div className="grid grid-cols-5 gap-1">
                           {(
                             [
@@ -5448,9 +5441,9 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               const ulDisplay = formatSpeedDisplay(speedMetrics.upload);
 
               return (
-                <div className="flex-1 min-h-0 flex flex-col justify-between gap-1.5 sm:gap-2 overflow-y-auto md:overflow-hidden">
-                  <div className="relative flex-1 min-h-0 flex flex-col items-center justify-center py-2 sm:py-3 [@media(max-height:560px)]:py-1 px-3 rounded-3xl bg-gradient-to-b from-neutral-50/90 via-white to-neutral-100/75 dark:from-neutral-800/50 dark:via-neutral-900/85 dark:to-neutral-950/95 border border-neutral-200/75 dark:border-neutral-800 shadow-2xs">
-                    <div className="relative w-full max-w-[min(320px,38dvh)] sm:max-w-[min(360px,42dvh)] [@media(max-height:560px)]:max-w-[180px] aspect-[360/274]">
+                <div className="flex-1 min-h-0 flex flex-col [@media(max-height:560px)]:grid [@media(max-height:560px)]:grid-cols-12 [@media(max-height:560px)]:items-stretch lg:grid lg:grid-cols-12 lg:items-stretch justify-between gap-1.5 sm:gap-2.5 overflow-y-auto md:overflow-hidden">
+                  <div className="relative flex-1 min-h-0 [@media(max-height:560px)]:col-span-7 lg:col-span-7 flex flex-col items-center justify-center py-2 sm:py-3 [@media(max-height:560px)]:py-1.5 px-3 rounded-3xl bg-gradient-to-b from-neutral-50/90 via-white to-neutral-100/75 dark:from-neutral-800/50 dark:via-neutral-900/85 dark:to-neutral-950/95 border border-neutral-200/75 dark:border-neutral-800 shadow-2xs">
+                    <div className="relative w-full max-w-[min(320px,40dvh)] sm:max-w-[min(360px,44dvh)] [@media(max-height:560px)]:max-w-[min(245px,62dvh)] aspect-[360/274]">
                       <svg className="w-full h-full overflow-visible" viewBox="0 0 360 274">
                         <defs>
                           <linearGradient id="speedtestDownGrad" x1="0%" y1="100%" x2="100%" y2="0%">
@@ -5638,22 +5631,22 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                       </svg>
 
                       {/* Bottom-Center Morphing Action Slot: Compact "开始" Button -> Immediate Live Rate Readout */}
-                      <div className="absolute inset-x-0 bottom-0 flex flex-col items-center justify-end pb-2 min-h-[70px]">
+                      <div className="absolute inset-x-0 top-[62%] bottom-[2%] flex flex-col items-center justify-center">
                         {!showLiveInButtonSlot ? (
                           <button
                             type="button"
                             onClick={runSpeedTest}
-                            className="group relative w-[54px] h-[54px] sm:w-[58px] sm:h-[58px] rounded-full bg-gradient-to-br from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:via-blue-500 hover:to-indigo-500 text-white shadow-[0_0_18px_rgba(14,165,233,0.38)] hover:shadow-[0_0_26px_rgba(6,182,212,0.58)] ring-[2.5px] ring-sky-500/20 dark:ring-cyan-400/25 active:scale-95 transition-all duration-200 cursor-pointer flex items-center justify-center"
+                            className="group relative w-12 h-12 sm:w-14 sm:h-14 [@media(max-height:560px)]:w-11 [@media(max-height:560px)]:h-11 rounded-full bg-gradient-to-br from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:via-blue-500 hover:to-indigo-500 text-white shadow-[0_0_18px_rgba(14,165,233,0.38)] hover:shadow-[0_0_26px_rgba(6,182,212,0.58)] ring-[2.5px] ring-sky-500/20 dark:ring-cyan-400/25 active:scale-95 transition-all duration-200 cursor-pointer flex items-center justify-center whitespace-nowrap shrink-0"
                           >
                             <span className="pointer-events-none absolute -inset-1 rounded-full border border-cyan-400/35 group-hover:border-cyan-400/65 transition-colors" />
-                            <span className="text-[13px] sm:text-sm font-black tracking-widest leading-none">
+                            <span className="text-xs sm:text-sm [@media(max-height:560px)]:text-xs font-black tracking-widest leading-none">
                               {ui.toolSpeedStart}
                             </span>
                           </button>
                         ) : (
                           <div className="flex flex-col items-center justify-center text-center animate-fade-in">
                             <span
-                              className={`text-[11px] font-bold tracking-wide mb-0.5 ${
+                              className={`text-[10.5px] sm:text-[11px] font-bold tracking-wide mb-0.5 ${
                                 speedPhase === 'ping'
                                   ? 'text-amber-600 dark:text-amber-400'
                                   : speedPhase === 'download'
@@ -5672,24 +5665,24 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                                 : ui.toolTabSpeedtest}
                             </span>
 
-                            <div className="flex items-baseline justify-center gap-1.5">
-                              <span className="text-3xl sm:text-[34px] font-black font-mono tracking-tight text-neutral-950 dark:text-white tabular-nums leading-none">
+                            <div className="flex items-baseline justify-center gap-1">
+                              <span className="text-2xl sm:text-[32px] [@media(max-height:560px)]:text-xl font-black font-mono tracking-tight text-neutral-950 dark:text-white tabular-nums leading-none">
                                 {centerDisplay.val}
                               </span>
-                              <span className="text-xs font-mono font-bold text-sky-600 dark:text-cyan-400">
+                              <span className="text-[11px] sm:text-xs font-mono font-bold text-sky-600 dark:text-cyan-400">
                                 {centerDisplay.unit}
                               </span>
                             </div>
 
-                            <div className="flex items-center gap-2 mt-1">
-                              <span className="text-[10px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400">
+                            <div className="flex items-center gap-2 mt-0.5 sm:mt-1">
+                              <span className="text-[9.5px] sm:text-[10px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400">
                                 {activeMbps > 0 ? `${(activeMbps / 8).toFixed(1)} MB/s` : '0.0 MB/s'}
                               </span>
                               {!isSpeedTesting && (
                                 <button
                                   type="button"
                                   onClick={runSpeedTest}
-                                  className="px-2.5 py-0.5 rounded-full bg-sky-500/12 hover:bg-sky-500/20 text-sky-600 dark:text-cyan-400 text-[10px] font-bold transition-colors cursor-pointer inline-flex items-center gap-1"
+                                  className="px-2 py-0.5 rounded-full bg-sky-500/12 hover:bg-sky-500/20 text-sky-600 dark:text-cyan-400 text-[10px] font-bold transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
                                 >
                                   <RefreshCw className="w-2.5 h-2.5" />
                                   <span>{ui.toolSpeedTestAgain}</span>
@@ -5702,8 +5695,8 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Bottom 4 Key Metric Cards */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 [@media(max-height:560px)]:grid-cols-4 gap-1.5 sm:gap-2 shrink-0">
+                  {/* Bottom / Side 4 Key Metric Cards */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 [@media(max-height:560px)]:col-span-5 [@media(max-height:560px)]:grid-cols-2 lg:col-span-5 lg:grid-cols-2 gap-1.5 sm:gap-2 shrink-0">
                     <div className="p-2.5 rounded-2xl bg-emerald-500/8 dark:bg-emerald-500/10 border border-emerald-500/20 text-center flex flex-col justify-between">
                       <div className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center justify-center gap-1">
                         <Download className="w-3.5 h-3.5" />

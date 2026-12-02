@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { RefreshCw, X } from 'lucide-react';
 import { Language } from '../types/calendar';
 import {
   MajorBondYieldItem,
@@ -41,30 +41,28 @@ export const MajorBondYieldsModal: React.FC<MajorBondYieldsModalProps> = ({
     'major-bond-yields-modal'
   );
 
+  const loadMonthlyList = useCallback(async (forceRefresh: boolean = false) => {
+    setIsLoading(true);
+    try {
+      const list = await fetchMajorBondYieldMonthlyList(forceRefresh);
+      setMonthlyList(list);
+      if (list.length > 0) {
+        setSelectedPeriodKey((prev) =>
+          prev && list.some((m) => m.periodKey === prev)
+            ? prev
+            : list[list.length - 1].periodKey
+        );
+      }
+      setHoveredId(null);
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (!open) return;
-    let active = true;
-    setIsLoading(true);
-    fetchMajorBondYieldMonthlyList(false)
-      .then((list) => {
-        if (!active) return;
-        setMonthlyList(list);
-        if (list.length > 0) {
-          setSelectedPeriodKey((prev) =>
-            prev && list.some((m) => m.periodKey === prev)
-              ? prev
-              : list[list.length - 1].periodKey
-          );
-        }
-        setHoveredId(null);
-      })
-      .finally(() => {
-        if (active) setIsLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [open]);
+    void loadMonthlyList(false);
+  }, [open, loadMonthlyList]);
 
   const years = useMemo(() => {
     const set = new Set<number>();
@@ -283,59 +281,63 @@ export const MajorBondYieldsModal: React.FC<MajorBondYieldsModalProps> = ({
               </span>
             )}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-8 rounded-full flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
-            aria-label="Close"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => void loadMonthlyList(true)}
+              disabled={isLoading}
+              title={isZh ? '实时同步数据' : 'Sync Live Data'}
+              aria-label={isZh ? '实时同步数据' : 'Sync Live Data'}
+              className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-8 rounded-full flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
+            >
+              <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-8 rounded-full flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
+              aria-label="Close"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
-        {/* 2016–Present Year + Month Selector */}
-        <div className="shrink-0 space-y-1">
-          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-            {years.map((yr) => {
-              const isSelected = yr === activeSeries.year;
-              return (
-                <button
-                  key={yr}
-                  type="button"
-                  onClick={() => handleSelectYear(yr)}
-                  className={`px-2 py-0.5 rounded-md text-[10.5px] font-mono tabular-nums font-semibold shrink-0 transition-all cursor-pointer border ${
-                    isSelected
-                      ? 'bg-neutral-900 text-white border-neutral-900 dark:bg-white dark:text-neutral-900 dark:border-white'
-                      : 'bg-neutral-100/80 dark:bg-neutral-800/70 text-neutral-600 dark:text-neutral-300 border-neutral-200/80 dark:border-neutral-700/70 hover:bg-neutral-200/70 dark:hover:bg-neutral-700/70'
-                  }`}
-                >
-                  {yr}
-                </button>
-              );
-            })}
-          </div>
-          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5">
-            {monthsInYear.map((m) => {
-              const isSelected = m.periodKey === activeSeries.periodKey;
-              return (
-                <button
-                  key={m.periodKey}
-                  type="button"
-                  onClick={() => {
-                    setSelectedPeriodKey(m.periodKey);
-                    setHoveredId(null);
-                  }}
-                  className={`px-2 py-0.5 rounded-md text-[10.5px] font-mono tabular-nums font-semibold shrink-0 transition-all cursor-pointer border ${
-                    isSelected
-                      ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
-                      : 'bg-neutral-100/80 dark:bg-neutral-800/70 text-neutral-600 dark:text-neutral-300 border-neutral-200/80 dark:border-neutral-700/70 hover:bg-neutral-200/70 dark:hover:bg-neutral-700/70'
-                  }`}
-                >
+        {/* 2016–Present Unified Year + Month Dropdown Selector */}
+        <div className="shrink-0 flex flex-wrap items-center gap-2">
+          <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+            <span>{isZh ? '年份' : 'Year'}</span>
+            <select
+              value={activeSeries.year}
+              onChange={(e) => handleSelectYear(Number(e.target.value))}
+              aria-label={isZh ? '年份' : 'Year'}
+              className="rounded-lg border border-neutral-200/90 dark:border-neutral-700/80 bg-neutral-100/90 dark:bg-neutral-800/85 px-2.5 py-1 text-xs font-mono tabular-nums font-semibold text-neutral-900 dark:text-neutral-100 focus:outline-none focus:ring-2 focus:ring-rose-500/35 cursor-pointer"
+            >
+              {years.map((yr) => (
+                <option key={yr} value={yr}>
+                  {isZh ? `${yr}年` : yr}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+            <span>{isZh ? '月份' : 'Month'}</span>
+            <select
+              value={activeSeries.periodKey}
+              onChange={(e) => {
+                setSelectedPeriodKey(e.target.value);
+                setHoveredId(null);
+              }}
+              aria-label={isZh ? '月份' : 'Month'}
+              className="rounded-lg border border-neutral-200/90 dark:border-neutral-700/80 bg-neutral-100/90 dark:bg-neutral-800/85 px-2.5 py-1 text-xs font-mono tabular-nums font-semibold text-neutral-900 dark:text-neutral-100 focus:outline-none focus:ring-2 focus:ring-rose-500/35 cursor-pointer"
+            >
+              {monthsInYear.map((m) => (
+                <option key={m.periodKey} value={m.periodKey}>
                   {isZh ? `${m.monthNumber}月` : `M${m.monthNumber}`}
-                </button>
-              );
-            })}
-          </div>
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
 
         {/* Subtitle Metadata Block */}

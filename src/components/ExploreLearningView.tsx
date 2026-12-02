@@ -746,7 +746,7 @@ export const ExploreLearningView: React.FC<ExploreLearningViewProps> = ({ settin
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h1 className="text-base sm:text-lg font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
-                  {isZh ? '探索 · 自适应学习中心' : 'Explore · Learning Studio'}
+                  {isZh ? '学习中心' : 'Learning Center'}
                 </h1>
                 <span className="hidden md:inline text-xs text-slate-500 dark:text-neutral-400 tabular-nums whitespace-nowrap">
                   · 11 学科 · 4,234 知识点 · 17,104 题全离线

@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
-import { AppSettings, EventCategory, CalendarEvent, Language, WorldClockMode } from '../types/calendar';
+import { AppSettings, EventCategory, CalendarEvent, Language } from '../types/calendar';
 import { getTranslation, getExtraLabels, isChineseLocale, isRtlLanguage } from '../utils/i18n';
 import { toDateString } from '../utils/dateUtils';
 import {
@@ -45,7 +45,6 @@ import {
   Sliders,
   FolderSync,
   Tag,
-  ShieldCheck,
   Shield,
   WifiOff,
   Check,
@@ -56,7 +55,6 @@ import {
   ChevronRight,
   CalendarDays,
   Bell,
-  Clock,
   Download,
   FolderDown,
   Upload,
@@ -1143,53 +1141,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          {/* Group 3: World Clock Style & Holiday Sync */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-            <div className={`${cardSurfaceClass} p-3.5 sm:p-4 space-y-2.5`}>
-              <div className="flex items-center gap-1.5 text-xs font-extrabold text-neutral-900 dark:text-neutral-100">
-                <Clock className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-                <span>{ui.worldClockStylesTitle}</span>
-              </div>
-              <div className="grid grid-cols-3 gap-1.5 text-xs font-bold">
-                {[
-                  { id: 'flip' as WorldClockMode, label: t.clockModeFlip || 'Flip' },
-                  { id: 'analog' as WorldClockMode, label: t.clockModeAnalog || 'Analog' },
-                  { id: 'capsule' as WorldClockMode, label: t.clockModeCapsule || 'Capsule' },
-                  { id: 'glass' as WorldClockMode, label: t.clockModeGlass || 'Glass' },
-                  { id: 'hud' as WorldClockMode, label: t.clockModeHud || 'HUD' },
-                  { id: 'minimal' as WorldClockMode, label: t.clockModeMinimal || 'Minimal' },
-                ].map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => {
-                      triggerHaptic('selection', hapticsEnabled);
-                      onUpdateSettings({ ...settings, worldClockMode: m.id });
-                    }}
-                    className={`min-h-[38px] py-2 px-2 rounded-xl border text-center transition-all cursor-pointer truncate ${
-                      (settings.worldClockMode || 'flip') === m.id
-                        ? 'bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 border-neutral-900 dark:border-white shadow-xs'
-                        : 'border-neutral-200/80 dark:border-neutral-700/80 bg-neutral-50/80 dark:bg-neutral-800/70 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-700'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
+          {/* Group 3: Holiday Sync */}
+          <div className="grid grid-cols-1 gap-3.5">
             <div className={`${cardSurfaceClass} p-3.5 sm:p-4 flex flex-col justify-between gap-2.5`}>
               <div>
                 <div className="text-xs font-extrabold text-neutral-900 dark:text-neutral-100">
                   {t.holidayCnLabel}
                 </div>
-                <p className="text-[11px] text-neutral-400 mt-1 leading-relaxed">
-                  {t.holidayCnDesc}
-                </p>
               </div>
               <div className="flex items-center justify-between gap-2 pt-2 border-t border-neutral-100 dark:border-white/8">
                 <span className="text-[11px] font-mono tabular-nums text-neutral-500 truncate">
-                  {currentYear} · {t.holidayCnLabel}
+                  {currentYear}
                 </span>
                 <button
                   type="button"
@@ -1512,7 +1474,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <HardDrive className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
                 <div className="min-w-0">
                   <h3 className="text-[13px] font-extrabold text-neutral-900 dark:text-neutral-100">
-                    全站离线库扩容与无上限备份（已解除 8MB 限制）
+                    全站离线库扩容与无上限备份
                   </h3>
                   <p className="text-[11px] text-neutral-400 mt-0.5">
                     包含 IndexedDB 雅思语料、法律法规全文、观点荟萃、人生指南、宏观档案及日程待办进度，支持流式大文件与 GZIP 高压缩。
@@ -1803,15 +1765,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       )}
                 </span>
               </button>
-            </div>
-          </div>
-
-          {/* Privacy Guarantee Note */}
-          <div className="px-3.5 py-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-800 dark:text-emerald-300 text-xs flex items-start gap-2">
-            <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-            <div className="min-w-0">
-              <div className="font-bold">{t.privacyOpenStandardTitle}</div>
-              <p className="text-[11px] opacity-90 mt-0.5">{t.privacyNoTrackingDesc}</p>
             </div>
           </div>
         </div>

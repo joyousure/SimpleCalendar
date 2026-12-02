@@ -18,6 +18,7 @@ import {
   RefreshCw,
   Info,
   RotateCcw,
+  X,
 } from 'lucide-react';
 import {
   LifeGuideChapter,
@@ -97,6 +98,7 @@ export const LifeGuidePanel: React.FC<LifeGuidePanelProps> = ({
   const [willFilters, setWillFilters] = useState<LifeGuideWill[]>([]);
   const [hideDisputed, setHideDisputed] = useState(false);
   const [showFiltersBar, setShowFiltersBar] = useState(false);
+  const [exploreResultsOpen, setExploreResultsOpen] = useState(false);
 
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
@@ -240,24 +242,60 @@ export const LifeGuidePanel: React.FC<LifeGuidePanelProps> = ({
   }, [allEntries]);
 
   const filteredEntries = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return allEntries.filter((e) => {
-      if (selectedSec !== 'all' && e.sec !== selectedSec) return false;
-      if (ratioFilters.length > 0 && !ratioFilters.includes(e.ratio)) return false;
-      if (gradeFilters.length > 0 && !gradeFilters.includes(e.grade)) return false;
-      if (lensFilters.length > 0 && !lensFilters.includes(e.lens)) return false;
-      if (moneyFilters.length > 0 && !moneyFilters.includes(e.money)) return false;
-      if (timeFilters.length > 0 && !timeFilters.includes(e.time)) return false;
-      if (willFilters.length > 0 && !willFilters.includes(e.will)) return false;
-      if (hideDisputed && e.dispute) return false;
-      if (q) {
-        const hay = `${e.sec}节 ${e.n}条 ${e.title} ${e.human} ${e.cost} ${e.gain} ${e.note} ${e.src} ${e.lens}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+    const rawQ = searchQuery.trim().toLowerCase();
+    const tokens = rawQ ? rawQ.split(/\s+/).filter(Boolean) : [];
+    const matched: Array<{ entry: LifeGuideEntry; score: number }> = [];
+
+    for (const e of allEntries) {
+      if (selectedSec !== 'all' && e.sec !== selectedSec) continue;
+      if (ratioFilters.length > 0 && !ratioFilters.includes(e.ratio)) continue;
+      if (gradeFilters.length > 0 && !gradeFilters.includes(e.grade)) continue;
+      if (lensFilters.length > 0 && !lensFilters.includes(e.lens)) continue;
+      if (moneyFilters.length > 0 && !moneyFilters.includes(e.money)) continue;
+      if (timeFilters.length > 0 && !timeFilters.includes(e.time)) continue;
+      if (willFilters.length > 0 && !willFilters.includes(e.will)) continue;
+      if (hideDisputed && e.dispute) continue;
+
+      if (tokens.length === 0) {
+        matched.push({ entry: e, score: 0 });
+        continue;
       }
-      return true;
-    });
+
+      const chTitle = chapterBySec.get(e.sec)?.title || '';
+      const titleLow = e.title.toLowerCase();
+      const humanLow = e.human.toLowerCase();
+      const chLow = chTitle.toLowerCase();
+      const hay = `${e.sec}节 ${e.n}条 ${chLow} ${titleLow} ${humanLow} ${e.cost} ${e.gain} ${e.note} ${e.src} ${e.lens}`.toLowerCase();
+
+      if (!tokens.every((tk) => hay.includes(tk))) continue;
+
+      let score = 0;
+      if (titleLow === rawQ) score += 200;
+      else if (titleLow.includes(rawQ)) score += 100;
+      if (humanLow.includes(rawQ)) score += 45;
+      for (const tk of tokens) {
+        if (titleLow.includes(tk)) score += 30;
+        if (humanLow.includes(tk)) score += 14;
+        if (chLow.includes(tk)) score += 10;
+      }
+      matched.push({ entry: e, score });
+    }
+
+    if (tokens.length > 0) {
+      matched.sort(
+        (a, b) =>
+          b.score - a.score ||
+          RATIO_ORDER[a.entry.ratio] - RATIO_ORDER[b.entry.ratio] ||
+          GRADE_ORDER[a.entry.grade] - GRADE_ORDER[b.entry.grade] ||
+          a.entry.sec - b.entry.sec ||
+          a.entry.n - b.entry.n
+      );
+    }
+
+    return matched.map((m) => m.entry);
   }, [
     allEntries,
+    chapterBySec,
     selectedSec,
     ratioFilters,
     gradeFilters,
@@ -283,7 +321,7 @@ export const LifeGuidePanel: React.FC<LifeGuidePanelProps> = ({
     return list.find((d) => d.id === selectedDocId) || list[0] || null;
   }, [docsPack, selectedDocId]);
 
-  const hasActiveExploreFilters =
+  const hasStructuredExploreFilters =
     selectedSec !== 'all' ||
     ratioFilters.length > 0 ||
     gradeFilters.length > 0 ||
@@ -291,8 +329,16 @@ export const LifeGuidePanel: React.FC<LifeGuidePanelProps> = ({
     moneyFilters.length > 0 ||
     timeFilters.length > 0 ||
     willFilters.length > 0 ||
-    hideDisputed ||
-    searchQuery.trim().length > 0;
+    hideDisputed;
+
+  const hasActiveExploreFilters =
+    hasStructuredExploreFilters || searchQuery.trim().length > 0;
+
+  const showGoogleLanding =
+    mode === 'explore' &&
+    !exploreResultsOpen &&
+    !showFiltersBar &&
+    !hasStructuredExploreFilters;
 
   const resetExploreFilters = useCallback(() => {
     setSearchQuery('');
@@ -306,6 +352,21 @@ export const LifeGuidePanel: React.FC<LifeGuidePanelProps> = ({
     setHideDisputed(false);
   }, []);
 
+  const submitGoogleSearch = useCallback(
+    (overrideQuery?: string) => {
+      if (typeof overrideQuery === 'string') {
+        setSearchQuery(overrideQuery);
+      }
+      setExploreResultsOpen(true);
+      setMobilePane('list');
+      setActiveTermMeaning(null);
+      if (filteredEntries.length > 0) {
+        setSelectedEntryId(filteredEntries[0].id);
+      }
+    },
+    [filteredEntries]
+  );
+
   const jumpToEntry = useCallback(
     (sec: number, n: number) => {
       const target = entryBySecAndN.get(`${sec}-${n}`);
@@ -314,6 +375,7 @@ export const LifeGuidePanel: React.FC<LifeGuidePanelProps> = ({
         return;
       }
       setMode('explore');
+      setExploreResultsOpen(true);
       setSelectedEntryId(target.id);
       setMobilePane('reader');
       setActiveTermMeaning(null);
@@ -597,23 +659,39 @@ export const LifeGuidePanel: React.FC<LifeGuidePanelProps> = ({
           })}
         </div>
 
-        {mode === 'explore' && (
+        {mode === 'explore' && !showGoogleLanding && (
           <div className="flex items-center gap-1.5 flex-1 sm:flex-initial min-w-[210px]">
-            <div className="relative flex-1 sm:w-56">
-              <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                submitGoogleSearch();
+              }}
+              className="relative flex-1 sm:w-64"
+            >
+              <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="搜关键词：睡眠、裁员、低钠盐..."
-                className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-stone-100/90 dark:bg-white/[0.06] border border-stone-200/80 dark:border-white/10 text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:border-stone-400 dark:focus:border-white/30"
+                placeholder="搜关键词（支持多词空格组合）..."
+                className="w-full pl-8 pr-7 py-1.5 text-xs rounded-full bg-white dark:bg-white/[0.06] border border-stone-200/90 dark:border-white/12 text-stone-900 dark:text-stone-100 placeholder:text-stone-400 shadow-xs focus:outline-none focus:border-stone-400 dark:focus:border-white/30"
               />
-            </div>
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="清空搜索"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </form>
 
             <button
               type="button"
               onClick={() => setShowFiltersBar((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-full border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 showFiltersBar || hasActiveExploreFilters
                   ? 'border-emerald-600/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
                   : 'border-stone-200 dark:border-white/12 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10'
@@ -621,6 +699,18 @@ export const LifeGuidePanel: React.FC<LifeGuidePanelProps> = ({
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
               <span>筛选</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                resetExploreFilters();
+                setShowFiltersBar(false);
+                setExploreResultsOpen(false);
+              }}
+              className="inline-flex items-center px-2.5 py-1.5 text-xs font-medium rounded-full border border-stone-200 dark:border-white/12 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              搜索首页
             </button>
           </div>
         )}
@@ -632,8 +722,169 @@ export const LifeGuidePanel: React.FC<LifeGuidePanelProps> = ({
         </div>
       ) : (
         <>
-          {/* ================= MODE 1: HIGH-ROI EXPLORER (35 CHAPTERS · 785 ITEMS) ================= */}
-          {mode === 'explore' && (
+          {/* ================= MODE 1: HIGH-ROI EXPLORER (GOOGLE-STYLE SEARCH + READER) ================= */}
+          {mode === 'explore' && showGoogleLanding && (
+            <div className="flex-1 min-h-0 flex flex-col items-center justify-center px-4 sm:px-6 py-6 overflow-y-auto">
+              <div className="w-full max-w-xl flex flex-col items-center">
+                {/* Clean Google-style Wordmark */}
+                <div className="text-center mb-6 sm:mb-7 select-none">
+                  <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-stone-900 dark:text-stone-50">
+                    人生指南
+                  </h1>
+                  <p className="mt-2 text-xs sm:text-sm text-stone-500 dark:text-stone-400 tabular-nums">
+                    {chapters.length || 35} 节 · {ratioCounts.total || 785} 条循证生活决策 · 本地离线秒搜
+                  </p>
+                </div>
+
+                {/* Centered Rounded Search Pill + Live Autocomplete Suggestions */}
+                <div className="relative w-full">
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      submitGoogleSearch();
+                    }}
+                    className="w-full rounded-full bg-white dark:bg-neutral-900 border border-stone-200/95 dark:border-white/15 shadow-sm hover:shadow-md focus-within:shadow-md focus-within:border-stone-400 dark:focus-within:border-white/30 px-4 sm:px-5 py-2.5 sm:py-3 flex items-center gap-3 transition-all"
+                  >
+                    <Search className="w-4 h-4 sm:w-5 sm:h-5 text-stone-400 shrink-0" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="搜任何生活问题：睡眠、低钠盐、裁员、买房防坑..."
+                      className="flex-1 min-w-0 bg-transparent text-sm sm:text-base text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        aria-label="清空搜索"
+                        className="w-7 h-7 rounded-full flex items-center justify-center text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowFiltersBar(true);
+                        setExploreResultsOpen(true);
+                      }}
+                      title="高级多维筛选"
+                      aria-label="高级多维筛选"
+                      className="w-8 h-8 rounded-full flex items-center justify-center text-stone-500 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                    >
+                      <SlidersHorizontal className="w-4 h-4" />
+                    </button>
+                  </form>
+
+                  {/* Instant Google-style Search Suggestions while typing */}
+                  {searchQuery.trim().length > 0 && (
+                    <div className="mt-2 rounded-2xl bg-white dark:bg-neutral-900 border border-stone-200 dark:border-white/15 shadow-xl overflow-hidden divide-y divide-stone-100 dark:divide-white/8">
+                      {filteredEntries.length === 0 ? (
+                        <div className="px-4 py-3 text-xs text-stone-500 dark:text-stone-400">
+                          未找到与 “{searchQuery.trim()}” 匹配的条目，试试更换关键词或空格分隔多词
+                        </div>
+                      ) : (
+                        <>
+                          {filteredEntries.slice(0, 6).map((entry) => (
+                            <button
+                              key={entry.id}
+                              type="button"
+                              onClick={() => {
+                                setSelectedEntryId(entry.id);
+                                setExploreResultsOpen(true);
+                                setMobilePane('reader');
+                                setActiveTermMeaning(null);
+                              }}
+                              className="w-full text-left px-4 py-2.5 hover:bg-stone-50 dark:hover:bg-white/[0.06] flex items-center justify-between gap-3 transition-colors cursor-pointer"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <Search className="w-3.5 h-3.5 text-stone-400 shrink-0" />
+                                <span className="text-xs sm:text-sm text-stone-800 dark:text-stone-100 truncate">
+                                  {cleanLifeGuideMarkdown(entry.title)}
+                                </span>
+                              </div>
+                              <span className="text-[11px] text-stone-400 dark:text-stone-500 shrink-0 tabular-nums">
+                                第{entry.sec}节 · {entry.ratio}
+                              </span>
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() => submitGoogleSearch()}
+                            className="w-full px-4 py-2 text-center text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:bg-stone-50 dark:hover:bg-white/[0.06] cursor-pointer tabular-nums"
+                          >
+                            查看全部 {filteredEntries.length} 条结果 →
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Classic Dual Google Buttons */}
+                <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => submitGoogleSearch()}
+                    className="px-5 py-2 text-xs sm:text-sm font-medium rounded-lg bg-stone-100 dark:bg-white/[0.08] hover:bg-stone-200/80 dark:hover:bg-white/[0.14] border border-transparent hover:border-stone-300/70 dark:hover:border-white/15 text-stone-800 dark:text-stone-100 transition-colors cursor-pointer"
+                  >
+                    指南搜索
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetExploreFilters();
+                      setRatioFilters(['极高']);
+                      setExploreResultsOpen(true);
+                      setMobilePane('list');
+                    }}
+                    className="px-5 py-2 text-xs sm:text-sm font-medium rounded-lg bg-stone-100 dark:bg-white/[0.08] hover:bg-stone-200/80 dark:hover:bg-white/[0.14] border border-transparent hover:border-stone-300/70 dark:hover:border-white/15 text-stone-800 dark:text-stone-100 transition-colors cursor-pointer tabular-nums"
+                  >
+                    手气不错 · 极高性价比 ({ratioCounts.ultra})
+                  </button>
+                </div>
+
+                {/* Quiet Quick Topic Links (Zero pill clutter) */}
+                <div className="mt-7 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-stone-500 dark:text-stone-400">
+                  {[
+                    { label: '省钱防坑', apply: () => setSelectedSec(5) },
+                    { label: '急救保命', apply: () => setSelectedSec(13) },
+                    { label: '慢病长寿', apply: () => setSelectedSec(2) },
+                    { label: '职场工伤', apply: () => setSelectedSec(19) },
+                    {
+                      label: '不花钱一次办完',
+                      apply: () => {
+                        setMoneyFilters(['0']);
+                        setWillFilters(['否']);
+                      },
+                    },
+                    {
+                      label: 'A级强证据',
+                      apply: () => setGradeFilters(['A']),
+                    },
+                    { label: `全部 ${ratioCounts.total || 785} 条`, apply: () => {} },
+                  ].map((item) => (
+                    <button
+                      key={item.label}
+                      type="button"
+                      onClick={() => {
+                        resetExploreFilters();
+                        item.apply();
+                        setExploreResultsOpen(true);
+                        setMobilePane('list');
+                      }}
+                      className="hover:text-stone-900 dark:hover:text-stone-100 hover:underline underline-offset-4 transition-colors cursor-pointer"
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {mode === 'explore' && !showGoogleLanding && (
             <div className="flex-1 min-h-0 flex flex-col gap-2 overflow-hidden">
               {/* Quick Presets Row */}
               <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar shrink-0">

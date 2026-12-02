@@ -2584,7 +2584,7 @@ export const DEFAULT_MACRO_INDICATORS: MacroIndicator[] = (() => {
       statPeriod: '2026年10月',
       publishDate: '2026年11月09日',
       updateDate: '2026年11月09日',
-      source: '国家统计局 · 第一财经 · 华尔街日报中文网',
+      source: '国家统计局',
       summary: '核心 CPI 运行平稳，食品及文旅服务消费保持韧性，已内置 2016年1月至2026年10月全部已公布月度离线校准序列。',
       benchmarkValue: 2.0,
       benchmarkLabel: '温和通胀锚',
@@ -2634,7 +2634,7 @@ export const DEFAULT_MACRO_INDICATORS: MacroIndicator[] = (() => {
       statPeriod: '2026年10月',
       publishDate: '2026年11月09日',
       updateDate: '2026年11月09日',
-      source: '国家统计局 · 第一财经 · 华尔街日报中文网',
+      source: '国家统计局',
       summary: '受国际大宗商品及国内工业需求改善带动，工业品出厂价格同比上行；已内置 2016年1月至2026年10月全部已公布历史序列。',
       benchmarkValue: 0,
       benchmarkLabel: '零增长轴',
@@ -2660,7 +2660,7 @@ export const DEFAULT_MACRO_INDICATORS: MacroIndicator[] = (() => {
       statPeriod: '2026年11月',
       publishDate: '2026年11月30日',
       updateDate: '2026年11月30日',
-      source: '国家统计局服务业调查中心 · 第一财经 · 华尔街日报中文网',
+      source: '国家统计局服务业调查中心',
       summary: '2026年11月官方制造业PMI为49.4%（环比+0.1个百分点），非制造业PMI为49.7%，已内置2016年1月至2026年11月全部官方月度数据。',
       benchmarkValue: 50.0,
       benchmarkLabel: '50% 荣枯线',
@@ -2686,7 +2686,7 @@ export const DEFAULT_MACRO_INDICATORS: MacroIndicator[] = (() => {
       statPeriod: '2026年10月',
       publishDate: '2026年11月13日',
       updateDate: '2026年11月13日',
-      source: '中国人民银行 · 第一财经 · 华尔街日报中文网',
+      source: '中国人民银行',
       summary: '政府债券发行与企业中长期信贷形成双轮驱动，2026年10月末社融存量达469.16万亿元、同比增长7.2%（环比上月+0.1个百分点；9月末468.17万亿元/+7.1%，8月末464.80万亿元/+7.2%）；走势图按社融存量同比增速(%)展示（2016至今）。',
       secondaryLabel: '存量规模 / 同比',
       secondaryVal: '469.16 万亿 / +7.2%',
@@ -2735,7 +2735,7 @@ export const DEFAULT_MACRO_INDICATORS: MacroIndicator[] = (() => {
       statPeriod: '2026年11月',
       publishDate: '2026年11月27日',
       updateDate: '2026年11月27日',
-      source: '中债估值中心 · 第一财经 · 华尔街日报中文网',
+      source: '中债估值中心',
       summary: '2026年11月末中国10年期国债收益率为1.60%，已内置2016年1月至2026年11月中债月末收盘官方校准序列。',
       benchmarkValue: 1.75,
       benchmarkLabel: '中债均值参考',
@@ -2761,7 +2761,7 @@ export const DEFAULT_MACRO_INDICATORS: MacroIndicator[] = (() => {
       statPeriod: '2026年11月',
       publishDate: '2026年11月27日',
       updateDate: '2026年11月27日',
-      source: '美国财政部 · 第一财经 · 华尔街日报中文网',
+      source: '美国财政部',
       summary: '2026年11月末美国10年期国债收益率为4.94%，已内置2016年1月至2026年11月美国财政部月末官方校准序列。',
       benchmarkValue: 4.15,
       benchmarkLabel: '美债均衡参考',
@@ -3406,6 +3406,22 @@ export const HOUSEHOLD_LOAN_MONTHLY_CHANGE_MAP: Record<
   },
 };
 
+export function formatMacroDisplaySource(source: string): string {
+  const cleaned = String(source || '')
+    .split(/\s*·\s*/)
+    .map((part) => part.trim())
+    .filter(
+      (part) =>
+        part.length > 0 &&
+        part !== '第一财经' &&
+        part !== '华尔街日报中文网' &&
+        part !== 'Yicai' &&
+        part !== 'WSJ Chinese'
+    )
+    .join(' · ');
+  return cleaned || '官方发布';
+}
+
 export function loadCachedMacroIndicators(): MacroIndicator[] {
   try {
     const raw = localStorage.getItem(MACRO_CACHE_KEY);
@@ -3434,7 +3450,11 @@ export function loadCachedMacroIndicators(): MacroIndicator[] {
           ) {
             return def;
           }
-          return { ...def, ...hit };
+          return {
+            ...def,
+            ...hit,
+            source: formatMacroDisplaySource(hit.source || def.source),
+          };
         });
       }
     }
@@ -3629,12 +3649,8 @@ export async function fetchTriSourceMacroEnvelope(forceRefresh: boolean = false)
   return null;
 }
 
-function buildReconciledSourceLabel(baseAgency: string, channels: TriSourceChannelHealth[]): string {
-  const activeMedia = channels
-    .filter((c) => c.ok && (c.id === 'yicai' || c.id === 'wsj_cn'))
-    .map((c) => (c.id === 'yicai' ? '第一财经' : '华尔街日报中文网'));
-  if (activeMedia.length === 0) return `${baseAgency} · 第一财经 · 华尔街日报中文网`;
-  return [baseAgency, ...activeMedia].join(' · ');
+function buildReconciledSourceLabel(baseAgency: string, _channels: TriSourceChannelHealth[]): string {
+  return formatMacroDisplaySource(baseAgency);
 }
 
 /**
@@ -6022,10 +6038,10 @@ export async function fetchBondYieldComparisonSeries(
 export interface MajorMacroRow {
   id: string;
   name: string;
-  values: number[]; // 12 columns: 25.10, 25.11, 25.12, 26.1-2, 26.3..26.10
+  values: (number | null)[]; // 12 columns: 25.10, 25.11, 25.12, 26.1-2, 26.3..26.10 (null when unpublished)
   signed: boolean;
   decimals: number;
-  momDelta: number; // Latest - Previous
+  momDelta: number | null; // Latest published - Previous published
   invertColor?: boolean; // Lower is stronger/redder (e.g., unemployment rate)
   badge?: 'high' | 'low';
 }
@@ -6053,13 +6069,18 @@ export interface MajorMacroMatrixDataset {
   groups: MajorMacroGroup[];
 }
 
-const MAJOR_MACRO_MATRIX_CACHE_KEY = 'major_macro_matrix_v5';
+const MAJOR_MACRO_MATRIX_CACHE_KEY = 'major_macro_matrix_v6';
+
+function getFiniteRowValues(values: (number | null)[]): number[] {
+  return values.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+}
 
 function computeTrailingBadge(row: MajorMacroRow): 'high' | 'low' | undefined {
-  if (row.values.length < 2) return undefined;
-  const last = row.values[row.values.length - 1];
-  const minVal = Math.min(...row.values);
-  const maxVal = Math.max(...row.values);
+  const finite = getFiniteRowValues(row.values);
+  if (finite.length < 2) return undefined;
+  const last = finite[finite.length - 1];
+  const minVal = Math.min(...finite);
+  const maxVal = Math.max(...finite);
   if (maxVal === minVal) return undefined;
 
   if (row.invertColor) {
@@ -6092,7 +6113,9 @@ function buildMatrixEvaluation(dataset: MajorMacroMatrixDataset): {
 
   dataset.groups.forEach((grp) => {
     grp.rows.forEach((row) => {
-      const latest = row.values[row.values.length - 1];
+      const finite = getFiniteRowValues(row.values);
+      if (finite.length === 0) return;
+      const latest = finite[finite.length - 1];
       const formatted = `${row.signed && latest > 0 ? '+' : ''}${latest.toFixed(row.decimals)}${
         row.id === 'mfg_pmi' ? '' : '%'
       }`;
@@ -6160,15 +6183,16 @@ export function evaluateMajorMacroRow(
   group: MajorMacroGroup,
   language: string = 'zh-CN'
 ): MajorMacroRowEvaluation {
-  const vals = row.values;
-  const mean = vals.reduce((s, v) => s + v, 0) / Math.max(1, vals.length);
-  const high = Math.max(...vals);
-  const low = Math.min(...vals);
-  const latest = vals[vals.length - 1] ?? 0;
+  const vals = getFiniteRowValues(row.values);
+  const safeVals = vals.length > 0 ? vals : [0];
+  const mean = safeVals.reduce((s, v) => s + v, 0) / safeVals.length;
+  const high = Math.max(...safeVals);
+  const low = Math.min(...safeVals);
+  const latest = safeVals[safeVals.length - 1] ?? 0;
   const deltaFromMean = Number((latest - mean).toFixed(row.decimals + 1));
 
-  const recent3 = vals.slice(-3);
-  const prev3 = vals.slice(-6, -3);
+  const recent3 = safeVals.slice(-3);
+  const prev3 = safeVals.slice(-6, -3);
   const avgRecent3 = recent3.reduce((s, v) => s + v, 0) / Math.max(1, recent3.length);
   const avgPrev3 = prev3.length > 0 ? prev3.reduce((s, v) => s + v, 0) / prev3.length : avgRecent3;
   const momentum3m = Number((avgRecent3 - avgPrev3).toFixed(2));
@@ -6239,13 +6263,13 @@ export function evaluateMajorMacroRow(
         ? '剔除食品和能源后的核心CPI回落至近一年低位，反映终端服务业与耐用消费品内生涨价动能偏弱。'
         : '核心CPI运行总体平稳，服务消费与房租分项保持温和节奏。',
     ppi_row:
-      latest >= maxThreshold(vals)
+      latest >= maxThreshold(safeVals)
         ? 'PPI同比连续攀升并创近一年新高，上游原材料与中游工业品价格显著修复，带动工业企业毛利预期改善。'
         : 'PPI逐步走出负增长区间，大宗商品回暖与供给侧出清共同推动工业出厂价改善。',
     re_dev_inv:
       '房地产开发投资累计降幅仍处深水区，房企拿地与新开工延续审慎策略，行业处于存量去化与新模式转型期。',
     housing_starts:
-      row.momDelta > 0
+      (row.momDelta ?? 0) > 0
         ? '房屋新开工面积同比降幅较上月小幅收窄，但绝对跌幅仍大，筑底修复仍需销售端回暖传导。'
         : '房屋新开工面积继续在低位筑底，房企当前以盘活存量土地与保交楼为主。',
     home_sales:
@@ -6471,13 +6495,13 @@ const BASE_MAJOR_MACRO_GROUPS: MajorMacroGroup[] = [
   },
   {
     id: 'social_fin',
-    title: '社会融资',
+    title: '社融',
     cadence: '存量同比',
     accentHex: '#0F766E',
     rows: [
       {
         id: 'tsf_row',
-        name: '社融存量同比',
+        name: '社融存量',
         values: [8.5, 8.5, 8.3, 8.2, 7.9, 7.8, 7.7, 7.4, 7.4, 7.2, 7.1, 7.2],
         signed: true,
         decimals: 1,
@@ -6487,13 +6511,13 @@ const BASE_MAJOR_MACRO_GROUPS: MajorMacroGroup[] = [
   },
   {
     id: 'bond_yield',
-    title: '国债收益',
+    title: '国债',
     cadence: '月末到期',
     accentHex: '#0369A1',
     rows: [
       {
         id: 'cn10y_row',
-        name: '中国10年期国债',
+        name: '10年期国债',
         values: [1.80, 1.84, 1.85, 1.78, 1.82, 1.75, 1.71, 1.73, 1.71, 1.69, 1.68, 1.65],
         signed: false,
         decimals: 2,
@@ -6757,8 +6781,7 @@ export async function fetchLiveMajorMacroMatrix(
       base.periodKeys = [...base.periodKeys.slice(1), nextKey];
       base.groups.forEach((grp) => {
         grp.rows.forEach((row) => {
-          const prevVal = row.values[row.values.length - 1];
-          row.values = [...row.values.slice(1), prevVal];
+          row.values = [...row.values.slice(1), null];
         });
       });
       cursor = checkKey;
@@ -6795,9 +6818,11 @@ export async function fetchLiveMajorMacroMatrix(
   // Recompute MoM deltas & trailing-1-year High/Low badges dynamically across all 18 rows
   base.groups.forEach((grp) => {
     grp.rows.forEach((row) => {
-      const n = row.values.length;
-      if (n >= 2) {
-        row.momDelta = Number((row.values[n - 1] - row.values[n - 2]).toFixed(row.decimals));
+      const finite = getFiniteRowValues(row.values);
+      if (finite.length >= 2) {
+        row.momDelta = Number((finite[finite.length - 1] - finite[finite.length - 2]).toFixed(row.decimals));
+      } else {
+        row.momDelta = null;
       }
       row.badge = computeTrailingBadge(row);
     });
@@ -6998,6 +7023,20 @@ export function buildMajorMacroDetailSeries(
         val = archiveMap.get(periodKey)!;
       } else if (isJanFebMergedPt && archiveMap.has(`${yr}-01~02`)) {
         val = archiveMap.get(`${yr}-01~02`)!;
+      } else if (periodKey > '2026-10') {
+        points.push({
+          periodKey,
+          year: yr,
+          month: m,
+          labelZh,
+          labelEn,
+          value: null,
+          published: false,
+          isMergedJanFeb: isJanFebMergedPt,
+          unpublishedReasonZh: '尚未公布',
+          unpublishedReasonEn: 'Not yet released',
+        });
+        continue;
       } else {
         val = interpolatePiecewisePeriod(yearAnchorList, periodKey, row.decimals);
       }
@@ -7335,13 +7374,15 @@ export function buildMatrixAnalysisBundle(
   const siblingPeers: MatrixSiblingPeer[] = foundGroup.rows
     .filter((r) => r.id !== foundRow!.id)
     .map((peer) => {
-      const latestPeerVal = peer.values[peer.values.length - 1] ?? 0;
+      const finitePeer = getFiniteRowValues(peer.values);
+      const latestPeerVal = finitePeer.length > 0 ? finitePeer[finitePeer.length - 1] : null;
       const peerUnit = peer.id === 'mfg_pmi' ? '' : '%';
-      const peerSign = peer.signed && latestPeerVal > 0 ? '+' : '';
+      const peerSign = latestPeerVal !== null && peer.signed && latestPeerVal > 0 ? '+' : '';
       return {
         rowId: peer.id,
         name: peer.name,
-        formattedVal: `${peerSign}${latestPeerVal.toFixed(peer.decimals)}${peerUnit}`,
+        formattedVal:
+          latestPeerVal !== null ? `${peerSign}${latestPeerVal.toFixed(peer.decimals)}${peerUnit}` : '--',
       };
     });
 
@@ -7454,7 +7495,8 @@ export function buildMatrixAnalysisBundle(
         )
       : undefined;
 
-  const latestValNum = latestPt?.value ?? foundRow.values[foundRow.values.length - 1] ?? 0;
+  const finiteRowVals = getFiniteRowValues(foundRow.values);
+  const latestValNum = latestPt?.value ?? finiteRowVals[finiteRowVals.length - 1] ?? 0;
   const prevValNum = prevPt?.value ?? latestValNum;
   const momDiff = Number((latestValNum - prevValNum).toFixed(foundRow.decimals));
   const yoyDiff =

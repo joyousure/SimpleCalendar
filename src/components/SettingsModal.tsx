@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { AppSettings, EventCategory, Language, ThemeMode, WorldClockMode } from '../types/calendar';
+import { AppSettings, EventCategory, Language, ThemeMode } from '../types/calendar';
 import { getTranslation, getExtraLabels, isRtlLanguage } from '../utils/i18n';
 import {
   ACCENT_PALETTES,
@@ -470,36 +470,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               </div>
 
-              {/* World Clock Mode Selector */}
-              <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200/80 dark:border-neutral-800 space-y-2">
-                <div className="text-xs font-bold text-neutral-900 dark:text-neutral-100">
-                  {ui.worldClockStylesTitle}
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 text-xs font-bold">
-                  {[
-                    { id: 'flip', label: t.clockModeFlip || 'Flip' },
-                    { id: 'analog', label: t.clockModeAnalog || 'Analog' },
-                    { id: 'capsule', label: t.clockModeCapsule || 'Capsule' },
-                    { id: 'glass', label: t.clockModeGlass || 'Glass' },
-                    { id: 'hud', label: t.clockModeHud || 'HUD' },
-                    { id: 'minimal', label: t.clockModeMinimal || 'Minimal' },
-                  ].map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => onUpdateSettings({ ...settings, worldClockMode: m.id as WorldClockMode })}
-                      className={`p-2 rounded-xl transition-all border ${
-                        (settings.worldClockMode || 'flip') === m.id
-                          ? 'bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 border-neutral-900 shadow-xs'
-                          : 'bg-white dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 border-neutral-200 dark:border-neutral-700'
-                      }`}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
               {/* Statutory Holidays Sync */}
               <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200/80 dark:border-neutral-800 space-y-2">
                 <div className="flex items-center justify-between">
@@ -517,7 +487,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <RefreshCw className={`w-3.5 h-3.5 ${isSyncingHolidays ? 'animate-spin' : ''}`} />
                   </button>
                 </div>
-                <p className="text-[11px] text-neutral-500">{t.holidayCnDesc}</p>
               </div>
             </div>
           )}

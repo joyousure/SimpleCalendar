@@ -23,8 +23,8 @@ import {
   X,
   MapPin,
   Search,
-  Navigation,
   RefreshCw,
+  MoreVertical,
   Wind,
   Droplets,
   Sunrise,
@@ -848,12 +848,13 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
 }) => {
   const [weatherData, setWeatherData] = useState<DetailedWeatherData | null>(null);
   const [isLoading, setIsLoading] = useState(false);
-  const [isLocating, setIsLocating] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const weatherSearchHistory = useSearchHistory('weather');
   const [isSearchingCity, setIsSearchingCity] = useState(false);
   const [searchResults, setSearchResults] = useState<WeatherLocation[]>(POPULAR_CITIES.slice(0, 8));
   const [tempUnit, setTempUnit] = useState<'C' | 'F'>('C');
+  const [showUnitMenu, setShowUnitMenu] = useState(false);
+  const unitMenuRef = useRef<HTMLDivElement | null>(null);
   const [selectedHourIdx, setSelectedHourIdx] = useState<number>(0);
   const [expandedDayDate, setExpandedDayDate] = useState<string | null>(null);
   const [isAppDark, setIsAppDark] = useState<boolean>(() =>
@@ -876,6 +877,24 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
     return () => observer.disconnect();
   }, [isOpen]);
 
+  useEffect(() => {
+    if (!showUnitMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (unitMenuRef.current && !unitMenuRef.current.contains(e.target as Node)) {
+        setShowUnitMenu(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowUnitMenu(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [showUnitMenu]);
+
   const ui = getExtraLabels(language);
   const localeCode = getLocaleCode(language);
   const isRtl = isRtlLanguage(language);
@@ -894,7 +913,6 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
   }, [language]);
 
   const handleAutoLocate = useCallback(async () => {
-    setIsLocating(true);
     try {
       const detected = await detectCurrentLocation();
       onUpdateLocation(detected);
@@ -902,8 +920,6 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
       loadWeather(detected, true);
     } catch {
       // ignore geolocation failures cleanly
-    } finally {
-      setIsLocating(false);
     }
   }, [onUpdateLocation, loadWeather]);
 
@@ -1150,7 +1166,7 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={`${location.name} ${ui.weatherBtnTooltip}`}
-        className={`relative w-full h-[100dvh] sm:h-auto sm:max-h-[calc(100dvh-2rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] sm:max-w-5xl flex flex-col sm:rounded-[32px] bg-gradient-to-b ${modalGradientClass} text-white shadow-2xl border-0 sm:border sm:border-white/20 overflow-hidden animate-modal-sheet pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] sm:pt-0 sm:pb-0`}
+        className={`econ-modal-cq relative w-full h-[100dvh] sm:h-auto sm:max-h-[calc(100dvh-2rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] sm:max-w-5xl flex flex-col sm:rounded-[32px] bg-gradient-to-b ${modalGradientClass} text-white shadow-2xl border-0 sm:border sm:border-white/20 overflow-hidden animate-modal-sheet pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] sm:pt-0 sm:pb-0`}
       >
         {/* Subtle Pixel Ambient Sky Backdrop Decoration */}
         <svg
@@ -1178,79 +1194,67 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
           )}
         </svg>
 
-        {/* Top Navigation Row (Pixel Weather Clean Header) */}
-        <div className="relative z-30 px-4 sm:px-6 py-3 flex items-center justify-between gap-2 bg-black/10 backdrop-blur-xl border-b border-white/10 shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
+        {/* Top Navigation Row (Sync, Vertical 3-Dots Unit Menu, Close) */}
+        <div className="relative z-30 px-3.5 sm:px-6 py-2.5 [@media(max-height:560px)]:py-2 flex items-center justify-end gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => loadWeather(location, true)}
+            disabled={isLoading}
+            className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white/15 hover:bg-white/25 active:scale-95 flex items-center justify-center transition-all cursor-pointer shrink-0 disabled:opacity-60"
+            title={ui.toolRefreshLive}
+            aria-label={ui.toolRefreshLive}
+          >
+            <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
+          </button>
+
+          <div ref={unitMenuRef} className="relative shrink-0">
             <button
               type="button"
-              onClick={() => setIsSearchingCity((v) => !v)}
-              className="flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-full bg-white/15 hover:bg-white/25 active:scale-95 transition-all text-xs sm:text-sm font-bold cursor-pointer min-w-0"
+              onClick={() => setShowUnitMenu((v) => !v)}
+              className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white/15 hover:bg-white/25 active:scale-95 flex items-center justify-center transition-all cursor-pointer shrink-0"
+              aria-label="Temperature Unit"
+              aria-expanded={showUnitMenu}
             >
-              <MapPin className="w-4 h-4 shrink-0" />
-              <span className="truncate max-w-[140px] sm:max-w-[240px]">{location.name}</span>
-              <ChevronDown className={`w-3.5 h-3.5 shrink-0 transition-transform ${isSearchingCity ? 'rotate-180' : ''}`} />
+              <MoreVertical className="w-4 h-4" />
             </button>
 
-            <button
-              type="button"
-              onClick={handleAutoLocate}
-              disabled={isLocating}
-              className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 active:scale-95 flex items-center justify-center transition-all cursor-pointer shrink-0 disabled:opacity-60"
-              title={ui.weatherLocateTooltip}
-              aria-label={ui.weatherLocateTooltip}
-            >
-              <Navigation className={`w-4 h-4 ${isLocating ? 'animate-spin' : ''}`} />
-            </button>
+            {showUnitMenu && (
+              <div className="absolute right-0 top-full mt-1.5 w-24 rounded-2xl bg-neutral-900/95 backdrop-blur-2xl border border-white/15 shadow-2xl p-1 z-50 text-xs font-bold">
+                {(['C', 'F'] as const).map((u) => (
+                  <button
+                    key={u}
+                    type="button"
+                    onClick={() => {
+                      setTempUnit(u);
+                      setShowUnitMenu(false);
+                    }}
+                    className={`w-full px-3 py-2 rounded-xl flex items-center justify-between transition-colors cursor-pointer ${
+                      tempUnit === u
+                        ? 'bg-white text-slate-900'
+                        : 'text-white/85 hover:bg-white/12'
+                    }`}
+                  >
+                    <span>°{u}</span>
+                    {tempUnit === u && <span aria-hidden="true">✓</span>}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {/* °C / °F Segmented Toggle */}
-            <div className="flex items-center p-0.5 rounded-full bg-black/25 border border-white/15 text-xs font-bold">
-              <button
-                type="button"
-                onClick={() => setTempUnit('C')}
-                className={`px-2.5 py-1 rounded-full transition-colors cursor-pointer ${
-                  tempUnit === 'C' ? 'bg-white text-slate-900 shadow-xs' : 'text-white/75 hover:text-white'
-                }`}
-              >
-                °C
-              </button>
-              <button
-                type="button"
-                onClick={() => setTempUnit('F')}
-                className={`px-2.5 py-1 rounded-full transition-colors cursor-pointer ${
-                  tempUnit === 'F' ? 'bg-white text-slate-900 shadow-xs' : 'text-white/75 hover:text-white'
-                }`}
-              >
-                °F
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => loadWeather(location)}
-              disabled={isLoading}
-              className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 active:scale-95 flex items-center justify-center transition-all cursor-pointer shrink-0 disabled:opacity-60"
-              title={ui.toolRefreshLive}
-              aria-label={ui.toolRefreshLive}
-            >
-              <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
-            </button>
-
-            <button
-              type="button"
-              onClick={onClose}
-              className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 active:scale-95 flex items-center justify-center transition-all cursor-pointer shrink-0"
-              aria-label="Close"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white/15 hover:bg-white/25 active:scale-95 flex items-center justify-center transition-all cursor-pointer shrink-0"
+            aria-label="Close"
+          >
+            <X className="w-5 h-5" />
+          </button>
         </div>
 
         {/* Collapsible City Search & Saved Cities Panel */}
         {isSearchingCity && (
-          <div className="relative z-30 px-4 sm:px-6 py-3.5 bg-neutral-950/75 backdrop-blur-2xl border-b border-white/15 space-y-3 shrink-0">
+          <div className="relative z-30 px-3.5 sm:px-6 py-3 bg-neutral-950/80 backdrop-blur-2xl border-y border-white/15 space-y-2.5 shrink-0 max-h-[60dvh] overflow-y-auto">
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -1329,7 +1333,7 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
         )}
 
         {/* Main Scrollable Pixel Weather Workspace */}
-        <div className="relative z-10 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6 space-y-4">
+        <div className="relative z-10 flex-1 overflow-y-auto overscroll-contain px-3.5 pb-4 sm:px-6 sm:pb-6 [@media(max-height:560px)]:px-4 [@media(max-height:560px)]:pb-3.5 space-y-3.5 sm:space-y-4">
           {isLoading && !weatherData ? (
             <div className="py-24 flex flex-col items-center justify-center gap-3 text-white/80">
               <RefreshCw className="w-8 h-8 animate-spin" />
@@ -1338,25 +1342,34 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
           ) : weatherData ? (
             <>
               {/* 1. Weather Hero Section + Concise Forecast Summary */}
-              <div className="space-y-3">
-                <div className="flex items-center justify-between gap-4 px-1">
+              <div className="space-y-3 [@media(max-height:560px)]:space-y-2">
+                <div className="flex items-center justify-between gap-3 sm:gap-4 px-0.5">
                   <div className="space-y-1.5 min-w-0">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-medium text-white/80">
-                      <span className="font-semibold text-white/95">
-                        {location.admin1 ? `${location.admin1} · ` : ''}{location.name}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono tabular-nums">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-white/85">
+                      <button
+                        type="button"
+                        onClick={() => setIsSearchingCity((v) => !v)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/14 hover:bg-white/24 border border-white/15 active:scale-95 transition-all font-semibold text-white cursor-pointer min-w-0 max-w-full"
+                        title={ui.weatherSearchPlaceholder}
+                      >
+                        <MapPin className="w-3.5 h-3.5 shrink-0 text-white/90" />
+                        <span className="truncate">
+                          {location.admin1 ? `${location.admin1} · ` : ''}{location.name}
+                        </span>
+                        <Search className="w-3 h-3 shrink-0 text-white/75" />
+                      </button>
+                      <span aria-hidden="true" className="text-white/50">·</span>
+                      <span className="font-mono tabular-nums text-white/80">
                         {wCopy.localLabel} {locationClockStr}
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-3.5 sm:gap-4">
-                      <span className="text-[4.5rem] sm:text-[5.5rem] font-bold tracking-tighter font-mono tabular-nums leading-none drop-shadow-md">
+                    <div className="flex items-center gap-3 sm:gap-4">
+                      <span className="text-[clamp(3.25rem,12vw,5.25rem)] [@media(max-height:560px)]:text-[3rem] font-bold tracking-tighter font-mono tabular-nums leading-none drop-shadow-md">
                         {fmtTemp(weatherData.current.temp)}°
                       </span>
-                      <div className="space-y-1">
-                        <div className="text-lg sm:text-xl font-bold leading-tight">
+                      <div className="space-y-1 min-w-0">
+                        <div className="text-base sm:text-xl font-bold leading-tight truncate">
                           {getLocalizedWeatherText(weatherData.current.weatherCode, language)}
                         </div>
                         <div className="text-xs sm:text-[13px] font-medium text-white/85 font-mono tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -1374,12 +1387,12 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="shrink-0 drop-shadow-lg">
+                  <div className="shrink-0 drop-shadow-lg [@media(max-height:560px)]:scale-90 origin-right">
                     <PixelWeatherIllustration code={weatherData.current.weatherCode} isDay={isDayNow} size="hero" />
                   </div>
                 </div>
 
-                {/* Clean Concise Weather Summary Strip (No 'Pixel 今日气象洞察' label) */}
+                {/* Clean Concise Weather Summary Strip */}
                 {pixelInsightText && (
                   <div className="rounded-2xl bg-white/14 backdrop-blur-xl border border-white/18 px-3.5 py-2.5 flex items-center gap-2.5 shadow-sm">
                     <div className="w-6 h-6 rounded-lg bg-white/18 flex items-center justify-center shrink-0">
@@ -1393,7 +1406,7 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
               </div>
 
               {/* 2. 24-Hour Forecast Card with Interactive Smooth Temperature Spline */}
-              <div className={`rounded-[26px] ${cardGlassClass} backdrop-blur-2xl border p-4 sm:p-5 space-y-3`}>
+              <div className={`rounded-[24px] sm:rounded-[26px] ${cardGlassClass} backdrop-blur-2xl border p-3.5 sm:p-5 space-y-3`}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs sm:text-sm font-bold text-white/95 tracking-tight">
                     {wCopy.hourlyTitle}
@@ -1502,9 +1515,9 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
               </div>
 
               {/* 3. Main Bento Grid: 10-Day Forecast (Left) + Modular Telemetry Widgets (Right) */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-start">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-start">
                 {/* Left: 10-Day Range Bar Forecast */}
-                <div className={`lg:col-span-5 rounded-[26px] ${cardGlassClass} backdrop-blur-2xl border p-4 sm:p-5 space-y-2`}>
+                <div className={`md:col-span-5 rounded-[24px] sm:rounded-[26px] ${cardGlassClass} backdrop-blur-2xl border p-3.5 sm:p-5 space-y-2`}>
                   <div className="flex items-center justify-between pb-1">
                     <span className="text-xs sm:text-sm font-bold text-white/95 tracking-tight">
                       {wCopy.tenDayTitle}
@@ -1636,7 +1649,7 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
                 </div>
 
                 {/* Right: Modular Telemetry Bento Grid */}
-                <div className="lg:col-span-7 grid grid-cols-1 min-[420px]:grid-cols-2 gap-3 items-stretch">
+                <div className="md:col-span-7 grid grid-cols-1 min-[420px]:grid-cols-2 gap-3 items-stretch">
                   {/* Bento 1: Air Quality (AQI) - Full 2 Cols */}
                   <div className={`col-span-1 min-[420px]:col-span-2 rounded-[24px] ${cardGlassClass} backdrop-blur-2xl border p-4 space-y-2.5`}>
                     <div className="flex items-center justify-between gap-2">

@@ -35,7 +35,6 @@ import {
   TICKTICK_UPDATED_EVENT,
   addDaysToDateStr,
   advanceRecurringTaskOnComplete,
-  computeTickTickAnalytics,
   getHabitLogForDate,
   getTickTickLabels,
   hydrateTickTickStateFromIdb,
@@ -438,18 +437,6 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
     nowMinuteTick,
     sortMode,
   ]);
-
-  const analyticsSnapshot = useMemo(
-    () =>
-      computeTickTickAnalytics(
-        allTaskEvents,
-        ttState.habits,
-        ttState.habitLogs,
-        focusSessions,
-        todayStr
-      ),
-    [allTaskEvents, ttState.habits, ttState.habitLogs, focusSessions, todayStr]
-  );
 
   const todayHabits = useMemo(
     () => ttState.habits.filter((h) => !h.archived && isHabitScheduledOnDate(h, todayStr)),
@@ -1387,9 +1374,46 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
           <div>
             <h1 className="text-base sm:text-lg font-extrabold text-neutral-900 dark:text-neutral-100 flex items-center gap-2">
               <span>{tt.workspaceTasks}</span>
-              <span className="text-xs font-bold text-orange-600 dark:text-orange-400 tabular-nums">
-                · {tt.achievementScore} {analyticsSnapshot.achievementScore}
-              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('tab', hapticsEnabled);
+                  setShowSidebarFocusCard((s) => !s);
+                }}
+                aria-label={isZh ? '番茄时钟' : 'Pomodoro Timer'}
+                aria-expanded={showSidebarFocusCard}
+                title={isZh ? '番茄时钟' : 'Pomodoro Timer'}
+                className={`inline-flex items-center justify-center w-7 h-7 rounded-full transition-all cursor-pointer shrink-0 ${
+                  showSidebarFocusCard
+                    ? 'bg-rose-500/15 ring-1 ring-rose-500/40 scale-105'
+                    : 'hover:bg-rose-500/10 active:scale-95'
+                }`}
+              >
+                <svg viewBox="0 0 24 24" className="w-[18px] h-[18px]" aria-hidden="true">
+                  <path
+                    d="M12 6.2c3.8 0 6.8 2.8 6.8 6.8 0 4.3-3 7.5-6.8 7.5S5.2 17.3 5.2 13c0-4 3-6.8 6.8-6.8z"
+                    fill="#EF4444"
+                  />
+                  <path
+                    d="M9.4 9.1c-1.4.8-2.2 2.2-2.2 3.8"
+                    fill="none"
+                    stroke="#FCA5A5"
+                    strokeWidth="1.4"
+                    strokeLinecap="round"
+                  />
+                  <path
+                    d="M12 6.5c-.4-1.6-.2-2.8.8-3.7"
+                    fill="none"
+                    stroke="#15803D"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                  />
+                  <path
+                    d="M12 6.6c-1.6-1.3-3.2-1.4-4.2-.6 1.2.9 2.6 1.1 4.2.6zm0 0c1.6-1.3 3.2-1.4 4.2-.6-1.2.9-2.6 1.1-4.2.6z"
+                    fill="#22C55E"
+                  />
+                </svg>
+              </button>
             </h1>
           </div>
         </div>

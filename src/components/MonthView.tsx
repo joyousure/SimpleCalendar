@@ -373,8 +373,12 @@ export const MonthView: React.FC<MonthViewProps> = ({
     }
   };
 
-  // Integrated Countdowns + Upcoming 24 Solar Terms
+  // Integrated Countdowns + Upcoming 24 Solar Terms (only populated once user adds their own countdowns)
   const upcomingCountdowns = useMemo(() => {
+    if (countdowns.length === 0) {
+      return [];
+    }
+
     const baseOnly = new Date(todayDate.getFullYear(), todayDate.getMonth(), todayDate.getDate());
     const localizedWeekdays = getWeekdayNames(settings.language, 0);
 
@@ -424,7 +428,7 @@ export const MonthView: React.FC<MonthViewProps> = ({
     }
 
     return items.sort((a, b) => a.daysAway - b.daysAway).slice(0, 3);
-  }, [countdowns, todayDate, isChinese, localeCode]);
+  }, [countdowns, todayDate, isChinese, localeCode, settings.language]);
 
   const todoSection = useMemo(() => {
     const active = events.filter(
@@ -1105,65 +1109,90 @@ export const MonthView: React.FC<MonthViewProps> = ({
               )}
             </section>
 
-            {/* CARD 3: 最近的倒数日 (Integrated Countdowns & Solar Terms Card) */}
-            <section className="rounded-3xl bg-white/85 dark:bg-white/[0.06] backdrop-blur-2xl border border-white/85 dark:border-white/12 shadow-2xs p-4 flex-1 flex flex-col justify-between">
-              <div className="flex items-center justify-between mb-2">
-                <button
-                  type="button"
-                  onClick={() => onOpenCountdowns?.()}
-                  className="text-xs font-extrabold text-[#558B2F] dark:text-emerald-400 hover:underline cursor-pointer flex items-center gap-1"
-                >
-                  <span>{ui.recentCountdownsTitle}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenCountdowns?.()}
-                  className="text-[11px] text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 flex items-center gap-0.5 cursor-pointer"
-                >
-                  <CalendarIcon className="w-3 h-3" />
-                  <ArrowRight className="w-3 h-3" />
-                </button>
-              </div>
-
-              <div className="space-y-2.5">
-                {upcomingCountdowns.length === 0 ? (
-                  <div className="py-3 text-center text-xs text-neutral-400">
-                    {t.emptyCountdownsTitle}
+            {/* CARD 3: 最近的倒数日 (Mirrors Todo Card empty state when user has no countdowns) */}
+            <section className="rounded-3xl bg-white/85 dark:bg-white/[0.06] backdrop-blur-2xl border border-neutral-200/85 dark:border-white/12 shadow-2xs p-4 flex-1 flex flex-col justify-between">
+              {upcomingCountdowns.length === 0 ? (
+                <div className="flex flex-col gap-2.5">
+                  <div className="flex items-center justify-between gap-2 text-xs text-neutral-500 dark:text-neutral-400">
+                    <span>{t.emptyCountdownsTitle}</span>
+                    {onOpenCountdowns && (
+                      <button
+                        type="button"
+                        onClick={onOpenCountdowns}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold transition-colors cursor-pointer shrink-0"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>{t.add}</span>
+                      </button>
+                    )}
                   </div>
-                ) : (
-                  upcomingCountdowns.map((item) => (
-                    <div
-                      key={item.id}
-                      onClick={() => onOpenCountdowns?.()}
-                      className="flex items-center justify-between gap-2 py-1 px-1.5 -mx-1.5 rounded-xl hover:bg-neutral-50 dark:hover:bg-neutral-800/60 transition-colors cursor-pointer"
-                    >
-                      <div className="flex items-baseline gap-2.5 min-w-0">
-                        <span className="text-sm font-bold text-neutral-900 dark:text-neutral-100 truncate">
-                          {item.title}
-                        </span>
-                        <span className="text-xs text-neutral-400 dark:text-neutral-500 font-mono tabular-nums shrink-0">
-                          {item.dateLabel}
-                        </span>
-                      </div>
-
-                      <div className="text-right shrink-0 font-mono tabular-nums">
-                        {item.daysAway === 0 ? (
-                          <span className="text-sm font-black text-[#558B2F] dark:text-emerald-400">
-                            {t.today}
-                          </span>
-                        ) : (
-                          <span className="text-base font-black text-neutral-900 dark:text-neutral-100">
-                            {item.daysAway}
-                            <span className="text-[11px] font-sans font-normal text-neutral-500 dark:text-neutral-400 ml-0.5">
-                              {ui.daysLaterSuffix}
-                            </span>
-                          </span>
-                        )}
-                      </div>
+                  {onOpenCountdowns && (
+                    <div className="flex justify-end border-t border-neutral-100/90 dark:border-white/10 pt-2">
+                      <button
+                        type="button"
+                        onClick={onOpenCountdowns}
+                        className="text-[11px] font-bold text-[#689F38] dark:text-emerald-400 hover:underline cursor-pointer shrink-0"
+                      >
+                        {isChinese ? '查看全部倒数日 →' : `${t.countdownsTitle} →`}
+                      </button>
                     </div>
-                  ))
-                )}
-              </div>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between mb-2">
+                    <button
+                      type="button"
+                      onClick={() => onOpenCountdowns?.()}
+                      className="text-xs font-extrabold text-[#558B2F] dark:text-emerald-400 hover:underline cursor-pointer flex items-center gap-1"
+                    >
+                      <span>{ui.recentCountdownsTitle}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenCountdowns?.()}
+                      className="text-[11px] text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 flex items-center gap-0.5 cursor-pointer"
+                    >
+                      <CalendarIcon className="w-3 h-3" />
+                      <ArrowRight className="w-3 h-3" />
+                    </button>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {upcomingCountdowns.map((item) => (
+                      <div
+                        key={item.id}
+                        onClick={() => onOpenCountdowns?.()}
+                        className="flex items-center justify-between gap-2 py-1 px-1.5 -mx-1.5 rounded-xl hover:bg-neutral-50 dark:hover:bg-neutral-800/60 transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-baseline gap-2.5 min-w-0">
+                          <span className="text-sm font-bold text-neutral-900 dark:text-neutral-100 truncate">
+                            {item.title}
+                          </span>
+                          <span className="text-xs text-neutral-400 dark:text-neutral-500 font-mono tabular-nums shrink-0">
+                            {item.dateLabel}
+                          </span>
+                        </div>
+
+                        <div className="text-right shrink-0 font-mono tabular-nums">
+                          {item.daysAway === 0 ? (
+                            <span className="text-sm font-black text-[#558B2F] dark:text-emerald-400">
+                              {t.today}
+                            </span>
+                          ) : (
+                            <span className="text-base font-black text-neutral-900 dark:text-neutral-100">
+                              {item.daysAway}
+                              <span className="text-[11px] font-sans font-normal text-neutral-500 dark:text-neutral-400 ml-0.5">
+                                {ui.daysLaterSuffix}
+                              </span>
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
             </section>
           </div>
         </div>

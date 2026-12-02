@@ -233,6 +233,7 @@ export const MacroComparisonModal: React.FC<MacroComparisonModalProps> = ({
   const [timeframe, setTimeframe] = useState<'1Y' | '2Y' | '5Y' | 'MAX'>('1Y');
   const [bondTimeframe, setBondTimeframe] = useState<BondYieldTimeframe>('1Y');
   const [isLoading, setIsLoading] = useState(false);
+  const [syncTick, setSyncTick] = useState(0);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
@@ -285,7 +286,7 @@ export const MacroComparisonModal: React.FC<MacroComparisonModalProps> = ({
     return () => {
       active = false;
     };
-  }, [mode, timeframe, bondTimeframe]);
+  }, [mode, timeframe, bondTimeframe, syncTick]);
 
   useSystemBackLayer(
     Boolean(mode) && !suspendBackLayer,
@@ -780,14 +781,26 @@ export const MacroComparisonModal: React.FC<MacroComparisonModalProps> = ({
               </p>
             )}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-8 rounded-full flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
-            aria-label="Close"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSyncTick((n) => n + 1)}
+              disabled={isLoading}
+              title={isChineseLocale(language) ? '实时同步数据' : 'Sync Live Data'}
+              aria-label={isChineseLocale(language) ? '实时同步数据' : 'Sync Live Data'}
+              className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-8 rounded-full flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
+            >
+              <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-8 rounded-full flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
+              aria-label="Close"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Comparison Chart Card */}
@@ -865,33 +878,61 @@ export const MacroComparisonModal: React.FC<MacroComparisonModalProps> = ({
               })}
             </div>
           ) : (
-            <div className="grid grid-cols-3 [@media(max-height:560px)]:grid-cols-1 gap-1.5 sm:gap-2">
-              <div className="rounded-xl bg-white/85 dark:bg-neutral-900/80 [.amoled-mode_&]:bg-neutral-900 border border-neutral-200/70 dark:border-neutral-700/70 px-2 py-1.5 [@media(max-height:560px)]:py-1">
-                <div className="flex items-center gap-1 text-[10px] font-medium text-neutral-500 dark:text-neutral-400 truncate">
-                  <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: primaryColor }} />
+            <div
+              className={`grid ${
+                isIndRetail
+                  ? 'grid-cols-4 [@media(max-height:560px)]:grid-cols-2 gap-1 sm:gap-2'
+                  : 'grid-cols-3 [@media(max-height:560px)]:grid-cols-1 gap-1.5 sm:gap-2'
+              }`}
+            >
+              <div
+                className={`rounded-xl bg-white/85 dark:bg-neutral-900/80 [.amoled-mode_&]:bg-neutral-900 border border-neutral-200/70 dark:border-neutral-700/70 ${
+                  isIndRetail ? 'px-1.5 sm:px-2 py-1 sm:py-1.5 min-w-0' : 'px-2 py-1.5 [@media(max-height:560px)]:py-1'
+                }`}
+              >
+                <div className="flex items-center gap-1 text-[9.5px] sm:text-[10px] font-medium text-neutral-500 dark:text-neutral-400 truncate">
+                  <span className="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full shrink-0" style={{ backgroundColor: primaryColor }} />
                   <span className="truncate">{primaryLabel}</span>
                 </div>
-                <div className="text-sm sm:text-lg [@media(max-height:560px)]:text-sm font-extrabold font-mono tabular-nums text-neutral-950 dark:text-white mt-0.5">
+                <div
+                  className={`${
+                    isIndRetail ? 'text-xs sm:text-base [@media(max-height:560px)]:text-xs' : 'text-sm sm:text-lg [@media(max-height:560px)]:text-sm'
+                  } font-extrabold font-mono tabular-nums text-neutral-950 dark:text-white mt-0.5 truncate`}
+                >
                   {activeDualPt ? formatDualVal(activeDualPt.primaryValue) : '--'}
                 </div>
               </div>
 
-              <div className="rounded-xl bg-white/85 dark:bg-neutral-900/80 [.amoled-mode_&]:bg-neutral-900 border border-neutral-200/70 dark:border-neutral-700/70 px-2 py-1.5 [@media(max-height:560px)]:py-1">
-                <div className="flex items-center gap-1 text-[10px] font-medium text-neutral-500 dark:text-neutral-400 truncate">
-                  <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: secondaryColor }} />
+              <div
+                className={`rounded-xl bg-white/85 dark:bg-neutral-900/80 [.amoled-mode_&]:bg-neutral-900 border border-neutral-200/70 dark:border-neutral-700/70 ${
+                  isIndRetail ? 'px-1.5 sm:px-2 py-1 sm:py-1.5 min-w-0' : 'px-2 py-1.5 [@media(max-height:560px)]:py-1'
+                }`}
+              >
+                <div className="flex items-center gap-1 text-[9.5px] sm:text-[10px] font-medium text-neutral-500 dark:text-neutral-400 truncate">
+                  <span className="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full shrink-0" style={{ backgroundColor: secondaryColor }} />
                   <span className="truncate">{secondaryLabel}</span>
                 </div>
-                <div className="text-sm sm:text-lg [@media(max-height:560px)]:text-sm font-extrabold font-mono tabular-nums text-neutral-950 dark:text-white mt-0.5">
+                <div
+                  className={`${
+                    isIndRetail ? 'text-xs sm:text-base [@media(max-height:560px)]:text-xs' : 'text-sm sm:text-lg [@media(max-height:560px)]:text-sm'
+                  } font-extrabold font-mono tabular-nums text-neutral-950 dark:text-white mt-0.5 truncate`}
+                >
                   {activeDualPt ? formatDualVal(activeDualPt.secondaryValue) : '--'}
                 </div>
               </div>
 
-              <div className="rounded-xl bg-white/85 dark:bg-neutral-900/80 [.amoled-mode_&]:bg-neutral-900 border border-neutral-200/70 dark:border-neutral-700/70 px-2 py-1.5 [@media(max-height:560px)]:py-1">
-                <div className="text-[10px] font-medium text-neutral-500 dark:text-neutral-400 truncate">
+              <div
+                className={`rounded-xl bg-white/85 dark:bg-neutral-900/80 [.amoled-mode_&]:bg-neutral-900 border border-neutral-200/70 dark:border-neutral-700/70 ${
+                  isIndRetail ? 'px-1.5 sm:px-2 py-1 sm:py-1.5 min-w-0' : 'px-2 py-1.5 [@media(max-height:560px)]:py-1'
+                }`}
+              >
+                <div className="text-[9.5px] sm:text-[10px] font-medium text-neutral-500 dark:text-neutral-400 truncate">
                   {spreadLabel}
                 </div>
                 <div
-                  className={`text-sm sm:text-lg [@media(max-height:560px)]:text-sm font-extrabold font-mono tabular-nums mt-0.5 ${
+                  className={`${
+                    isIndRetail ? 'text-xs sm:text-base [@media(max-height:560px)]:text-xs' : 'text-sm sm:text-lg [@media(max-height:560px)]:text-sm'
+                  } font-extrabold font-mono tabular-nums mt-0.5 truncate ${
                     (activeDualPt?.spread ?? 0) >= 0
                       ? 'text-rose-600 dark:text-rose-400'
                       : 'text-emerald-600 dark:text-emerald-400'
@@ -904,6 +945,19 @@ export const MacroComparisonModal: React.FC<MacroComparisonModalProps> = ({
                     : '--'}
                 </div>
               </div>
+
+              {isIndRetail && (
+                <div className="rounded-xl bg-white/85 dark:bg-neutral-900/80 [.amoled-mode_&]:bg-neutral-900 border border-neutral-200/70 dark:border-neutral-700/70 px-1.5 sm:px-2 py-1 sm:py-1.5 min-w-0">
+                  <div className="text-[9.5px] sm:text-[10px] font-medium text-neutral-500 dark:text-neutral-400 truncate">
+                    {copy.avgGapLabel}
+                  </div>
+                  <div className="text-xs sm:text-base [@media(max-height:560px)]:text-xs font-extrabold font-mono tabular-nums mt-0.5 text-emerald-600 dark:text-emerald-400 truncate">
+                    {indRetailData
+                      ? `${indRetailData.avgSpread > 0 ? '+' : ''}${indRetailData.avgSpread.toFixed(1)} pt`
+                      : '--'}
+                  </div>
+                </div>
+              )}
             </div>
           )}
           {!isPmi && (
@@ -930,12 +984,6 @@ export const MacroComparisonModal: React.FC<MacroComparisonModalProps> = ({
             {isTsfSectors && activeTsfPt && (
               <span className="px-2 py-0.5 rounded-md bg-blue-500/12 border border-blue-500/25 text-[10px] sm:text-[10.5px] font-bold font-mono tabular-nums text-blue-700 dark:text-blue-300">
                 {copy.tsfTotalLabel}: {activeTsfPt.totalScale.toFixed(1)} {copy.tsfUnit}
-              </span>
-            )}
-            {isIndRetail && indRetailData && (
-              <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-500/25 text-[10.5px] font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
-                {copy.avgGapLabel}: {indRetailData.avgSpread > 0 ? '+' : ''}
-                {indRetailData.avgSpread.toFixed(1)} pt
               </span>
             )}
             {isBondCompare && (

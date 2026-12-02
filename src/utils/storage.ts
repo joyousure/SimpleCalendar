@@ -92,8 +92,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   language: detectSystemLanguage(),
   themeMode: 'system',
   accentColor: DEFAULT_ACCENT_COLOR,
-  firstDayOfWeek: 0, // Sunday
-  use24HourFormat: false,
+  firstDayOfWeek: 1, // Monday
+  use24HourFormat: true,
   defaultView: 'month',
   enableSoundAlerts: true,
   showHolidays: true,

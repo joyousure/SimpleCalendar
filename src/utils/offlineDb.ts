@@ -42,6 +42,7 @@ import type {
 } from '../data/lifeGuideData';
 import type { MacroOfflineArchiveJson } from '../data/macroOfflineArchive';
 import type { MacroIndicator } from './financeService';
+import { fetchWithTimeout } from './network';
 
 const DB_NAME = 'smartcal_offline_v1';
 const DB_VERSION = 1;
@@ -1241,6 +1242,119 @@ export async function saveOpinionFullTextIdb(
   return next;
 }
 
+export interface ExtractedArticleDto {
+  id: number;
+  url_hash: string;
+  source_url: string;
+  title: string;
+  author: string;
+  publish_date: string;
+  summary: string;
+  clean_html?: string;
+  markdown?: string;
+  created_at: string;
+}
+
+export function cleanHtmlToParagraphs(cleanHtml: string): string[] {
+  if (!cleanHtml || typeof DOMParser === 'undefined') return [];
+  try {
+    const doc = new DOMParser().parseFromString(cleanHtml, 'text/html');
+    const out: string[] = [];
+    const walk = (node: Element) => {
+      const tag = node.tagName.toLowerCase();
+      const text = (node.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!text) return;
+      if (tag === 'h2' || tag === 'h3') {
+        out.push(`## ${text}`);
+      } else if (tag === 'blockquote') {
+        out.push(`> ${text}`);
+      } else if (tag === 'li') {
+        const parentTag = node.parentElement?.tagName.toLowerCase();
+        if (parentTag === 'ol') {
+          const idx = Array.from(node.parentElement?.children || []).indexOf(node) + 1;
+          out.push(`${Math.max(1, idx)}. ${text}`);
+        } else {
+          out.push(`- ${text}`);
+        }
+      } else if (tag === 'p') {
+        if (node.parentElement?.tagName.toLowerCase() !== 'blockquote') {
+          out.push(text);
+        }
+      } else {
+        Array.from(node.children).forEach(walk);
+      }
+    };
+    Array.from(doc.body.children).forEach(walk);
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export async function extractCleanArticleByUrlIdb(
+  url: string
+): Promise<{ ok: boolean; article?: OpinionArticle; error?: string }> {
+  try {
+    const res = await fetch('/api/articles/extract', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    });
+    const data = (await res.json()) as ExtractedArticleDto & { error?: string };
+    if (!res.ok) {
+      return { ok: false, error: data.error || '采集失败，请检查链接是否可公网访问' };
+    }
+    const paragraphs = data.clean_html ? cleanHtmlToParagraphs(data.clean_html) : [];
+    const finalParagraphs =
+      paragraphs.length > 0
+        ? paragraphs
+        : (data.markdown || '')
+            .split(/\n{2,}/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+
+    let hostLabel = '外部精选';
+    try {
+      hostLabel = new URL(data.source_url).hostname.replace(/^www\./, '');
+    } catch {}
+
+    const article: OpinionArticle = {
+      id: `extracted-${data.id}-${data.url_hash.slice(0, 8)}`,
+      sourceId: 'yicai',
+      sourceName: hostLabel,
+      column: '链接采编·纯净正文',
+      author: data.author || '专栏作者',
+      title: data.title || '采编文章',
+      publishedAt: (data.publish_date || new Date().toISOString()).slice(0, 10),
+      issueLabel: `SQLite 归档 #${data.id}`,
+      tier: 'live_cache',
+      summary: data.summary || '',
+      paragraphs: finalParagraphs,
+      keyTakeaways: ['已完成网页导航/广告/脚本深度净化，以纯净正文格式离线保存'],
+      sourceUrl: data.source_url,
+      cachedAt: Date.now(),
+    };
+
+    const existingLive = await loadOpinionsLiveCacheIdb();
+    const mergedLive: OpinionsLiveCachePack = {
+      version: existingLive?.version || '2026.11.2',
+      syncedAt: Date.now(),
+      articles: [
+        article,
+        ...(existingLive?.articles || []).filter((a) => a.id !== article.id),
+      ],
+      channelStatuses: existingLive?.channelStatuses || [],
+    };
+    await saveOpinionsLiveCacheIdb(mergedLive);
+    if (finalParagraphs.length > 0) {
+      await saveOpinionFullTextIdb(article.id, finalParagraphs);
+    }
+    return { ok: true, article };
+  } catch {
+    return { ok: false, error: '网络请求异常，请确认本地服务已启动' };
+  }
+}
+
 export async function fetchAndCacheOpinionFullTextIdb(
   article: OpinionArticle
 ): Promise<{ ok: boolean; paragraphs: string[]; fullTextMap: Record<string, { paragraphs: string[]; cachedAt: number }> }> {
@@ -1253,17 +1367,286 @@ export async function fetchAndCacheOpinionFullTextIdb(
     };
   }
   try {
-    const res = await fetch(`/api/opinions/article-text?url=${encodeURIComponent(article.sourceUrl)}`);
+    const res = await fetchWithTimeout(
+      `/api/opinions/article-text?url=${encodeURIComponent(article.sourceUrl)}`,
+      { cache: 'no-store', headers: { Accept: 'application/json' } },
+      14000
+    );
     if (!res.ok) {
       return { ok: false, paragraphs: article.paragraphs, fullTextMap: currentMap };
     }
-    const data = (await res.json()) as { ok?: boolean; paragraphs?: string[] };
-    if (data.ok && Array.isArray(data.paragraphs) && data.paragraphs.length > 0) {
-      const updatedMap = await saveOpinionFullTextIdb(article.id, data.paragraphs);
-      return { ok: true, paragraphs: data.paragraphs, fullTextMap: updatedMap };
+    const rawText = await res.text();
+    const data = JSON.parse(rawText) as {
+      ok?: boolean;
+      paragraphs?: string[];
+      cleanHtml?: string;
+    };
+    const parsedFromHtml =
+      data.cleanHtml && (!data.paragraphs || data.paragraphs.length === 0)
+        ? cleanHtmlToParagraphs(data.cleanHtml)
+        : [];
+    const finalParagraphs =
+      Array.isArray(data.paragraphs) && data.paragraphs.length > 0
+        ? data.paragraphs
+        : parsedFromHtml;
+    if (data.ok && finalParagraphs.length > 0) {
+      const updatedMap = await saveOpinionFullTextIdb(article.id, finalParagraphs);
+      return { ok: true, paragraphs: finalParagraphs, fullTextMap: updatedMap };
     }
   } catch {}
   return { ok: false, paragraphs: article.paragraphs, fullTextMap: currentMap };
+}
+
+async function harvestDirectClientOpinionsFallback(): Promise<{
+  ok: boolean;
+  articles: OpinionArticle[];
+  channelStatuses: OpinionsLiveCachePack['channelStatuses'];
+}> {
+  const now = Date.now();
+  const collected: OpinionArticle[] = [];
+  const channelStatuses: OpinionsLiveCachePack['channelStatuses'] = [];
+
+  const stripTags = (raw: string) =>
+    raw
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&quot;/gi, '"')
+      .replace(/&ldquo;/gi, '“')
+      .replace(/&rdquo;/gi, '”')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const fmtDate = (raw: string): string | null => {
+    const m = raw.match(/(202[5-9])[-/.]?(\d{2})[-/.]?(\d{2})/);
+    if (!m) return null;
+    return `${m[1]}-${m[2]}-${m[3]}`;
+  };
+
+  const fetchViaCors = async (url: string, timeoutMs = 8500): Promise<{ ok: boolean; text: string; latencyMs: number }> => {
+    const t0 = Date.now();
+    try {
+      const res = await fetchWithTimeout(
+        `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
+        { cache: 'no-store' },
+        timeoutMs
+      );
+      if (!res.ok) return { ok: false, text: '', latencyMs: Date.now() - t0 };
+      const text = await res.text();
+      return { ok: text.length > 150, text, latencyMs: Date.now() - t0 };
+    } catch {
+      return { ok: false, text: '', latencyMs: Date.now() - t0 };
+    }
+  };
+
+  const [yicaiDirect, zaobaoCors, zjxcCors, caixinCors] = await Promise.all([
+    (async () => {
+      const t0 = Date.now();
+      try {
+        const res = await fetchWithTimeout(
+          'https://www.yicai.com/api/ajax/getlatest?page=1&pagesize=45',
+          { cache: 'no-store' },
+          7500
+        );
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data)) return { ok: true, data, latencyMs: Date.now() - t0 };
+        }
+      } catch {}
+      const viaCors = await fetchViaCors('https://www.yicai.com/api/ajax/getlatest?page=1&pagesize=45', 8500);
+      if (viaCors.ok) {
+        try {
+          const parsed = JSON.parse(viaCors.text);
+          if (Array.isArray(parsed)) return { ok: true, data: parsed, latencyMs: viaCors.latencyMs };
+        } catch {}
+      }
+      return { ok: false, data: [] as unknown[], latencyMs: Date.now() - t0 };
+    })(),
+    fetchViaCors('https://www.zaobao.com.sg/forum/editorial', 8500),
+    fetchViaCors('https://zjnews.zjol.com.cn/zjxc/', 8500),
+    fetchViaCors('https://weekly.caixin.com/', 8500),
+  ]);
+
+  // 1. Yicai
+  {
+    let count = 0;
+    const seen = new Set<string>();
+    for (const row of yicaiDirect.data as Array<{
+      NewsTitle?: string;
+      CreateDate?: string;
+      url?: string;
+      ChannelName?: string;
+      NewsNotes?: string;
+      NewsAuthor?: string;
+    }>) {
+      const title = (row?.NewsTitle || '').trim();
+      const ch = (row?.ChannelName || '').trim();
+      const combined = `${ch} ${title}`;
+      if (!title || !/(编者按|一财社论|社论|评论|观点|洞察|商论)/.test(combined)) continue;
+      const fullUrl = row?.url?.startsWith('http') ? row.url : `https://www.yicai.com${row?.url || ''}`;
+      if (!fullUrl.startsWith('https://') || seen.has(fullUrl)) continue;
+      seen.add(fullUrl);
+      const dateStr = fmtDate(row?.CreateDate || '') || '2026-11-01';
+      const notes = stripTags(row?.NewsNotes || '');
+      collected.push({
+        id: `live-yicai-${fullUrl.replace(/\D/g, '').slice(-10) || count}`,
+        sourceId: 'yicai',
+        sourceName: '《第一财经》',
+        column: /编者按/.test(combined) ? '编者按' : /社论/.test(combined) ? '一财社论' : '商业评论',
+        author: (row?.NewsAuthor || '').trim() || '第一财经评论员',
+        title,
+        publishedAt: dateStr,
+        issueLabel: `${dateStr} ${ch || '评论'}`,
+        tier: dateStr < '2026-11-01' ? 'offline_archive' : 'live_cache',
+        summary: notes || `${title}——《第一财经》编者按与商业评论实时采编。`,
+        paragraphs: notes ? [notes] : [],
+        keyTakeaways: ['来源：《第一财经》官网评论与编者按频道'],
+        sourceUrl: fullUrl,
+        cachedAt: now,
+      });
+      count += 1;
+      if (count >= 10) break;
+    }
+    channelStatuses.push({
+      sourceId: 'yicai',
+      sourceName: '《第一财经》',
+      ok: yicaiDirect.ok || count > 0,
+      fetchedCount: count,
+      latencyMs: yicaiDirect.latencyMs,
+    });
+  }
+
+  // 2. Zaobao
+  {
+    let count = 0;
+    if (zaobaoCors.ok) {
+      const seen = new Set<string>();
+      const re = /<a[^>]+href="(\/forum\/editorial\/story[^"]+)"[^>]*>([\s\S]{6,220}?)<\/a>/g;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(zaobaoCors.text)) !== null && count < 8) {
+        const href = `https://www.zaobao.com.sg${m[1]}`;
+        const title = stripTags(m[2]);
+        const dateStr = fmtDate(m[1]) || '2026-11-01';
+        if (title.length >= 6 && !seen.has(href) && dateStr >= '2025-01-01') {
+          seen.add(href);
+          collected.push({
+            id: `live-zaobao-${m[1].replace(/[^a-zA-Z0-9]/g, '').slice(-14)}`,
+            sourceId: 'zaobao',
+            sourceName: '《联合早报》',
+            column: '社论',
+            author: '联合早报社论委员会',
+            title,
+            publishedAt: dateStr,
+            issueLabel: `${dateStr} 社论`,
+            tier: dateStr < '2026-11-01' ? 'offline_archive' : 'live_cache',
+            summary: `${title}——刊载于《联合早报》言论·社论栏目。`,
+            paragraphs: [],
+            keyTakeaways: ['来源：新加坡《联合早报》社论官方专栏'],
+            sourceUrl: href,
+            cachedAt: now,
+          });
+          count += 1;
+        }
+      }
+    }
+    channelStatuses.push({
+      sourceId: 'zaobao',
+      sourceName: '《联合早报》社论',
+      ok: zaobaoCors.ok && count > 0,
+      fetchedCount: count,
+      latencyMs: zaobaoCors.latencyMs,
+    });
+  }
+
+  // 3. ZJXC
+  {
+    let count = 0;
+    if (zjxcCors.ok) {
+      const seen = new Set<string>();
+      const re = /<a[^>]+href="([^"]*\/zjxc\/202[5-9]\d{2}\/t(202[5-9]\d{4})_[^"]+\.shtml)"[^>]*>([\s\S]{4,160}?)<\/a>/g;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(zjxcCors.text)) !== null && count < 8) {
+        const href = m[1].startsWith('http') ? m[1] : `https://zjnews.zjol.com.cn${m[1]}`;
+        const dateStr = fmtDate(m[2]) || '2026-11-01';
+        const title = stripTags(m[3]);
+        if (href.startsWith('https://') && title.length >= 5 && !seen.has(href)) {
+          seen.add(href);
+          collected.push({
+            id: `live-zjxc-${m[2]}-${count}`,
+            sourceId: 'zjxc',
+            sourceName: '浙江宣传',
+            column: '浙江宣传专栏',
+            author: '浙江宣传编辑部',
+            title,
+            publishedAt: dateStr,
+            issueLabel: `${dateStr} 发布`,
+            tier: dateStr < '2026-11-01' ? 'offline_archive' : 'live_cache',
+            summary: `${title}——中共浙江省委宣传部“浙江宣传”权威专栏文章。`,
+            paragraphs: [],
+            keyTakeaways: ['来源：中共浙江省委宣传部“浙江宣传”'],
+            sourceUrl: href,
+            cachedAt: now,
+          });
+          count += 1;
+        }
+      }
+    }
+    channelStatuses.push({
+      sourceId: 'zjxc',
+      sourceName: '浙江宣传',
+      ok: zjxcCors.ok && count > 0,
+      fetchedCount: count,
+      latencyMs: zjxcCors.latencyMs,
+    });
+  }
+
+  // 4. Caixin
+  {
+    let count = 0;
+    if (caixinCors.ok) {
+      const seen = new Set<string>();
+      const re = /<a[^>]+href="(https?:\/\/(?:weekly|opinion)\.caixin\.com\/(202[5-9]-\d{2}-\d{2})\/[^"]+\.html)"[^>]*>([\s\S]{5,180}?)<\/a>/g;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(caixinCors.text)) !== null && count < 8) {
+        const href = m[1].replace(/^http:/, 'https:');
+        const dateStr = m[2];
+        const title = stripTags(m[3]);
+        if (title.length >= 6 && !seen.has(href)) {
+          seen.add(href);
+          collected.push({
+            id: `live-caixin-${dateStr}-${count}`,
+            sourceId: 'caixin',
+            sourceName: '《财新周刊》',
+            column: /社评|社论/.test(title) ? '社评' : '周刊重点评论',
+            author: '财新周刊编辑部',
+            title,
+            publishedAt: dateStr,
+            issueLabel: `${dateStr} 财新周刊`,
+            tier: dateStr < '2026-11-01' ? 'offline_archive' : 'live_cache',
+            summary: `${title}——《财新周刊》深度社评与政策观察。`,
+            paragraphs: [],
+            keyTakeaways: ['来源：《财新周刊》社评栏目'],
+            sourceUrl: href,
+            cachedAt: now,
+          });
+          count += 1;
+        }
+      }
+    }
+    channelStatuses.push({
+      sourceId: 'caixin',
+      sourceName: '《财新周刊》社评',
+      ok: caixinCors.ok && count > 0,
+      fetchedCount: count,
+      latencyMs: caixinCors.latencyMs,
+    });
+  }
+
+  return {
+    ok: collected.length > 0 || channelStatuses.some((c) => c.ok),
+    articles: collected,
+    channelStatuses,
+  };
 }
 
 export async function harvestLiveOpinionsIdb(force = false): Promise<{
@@ -1271,27 +1654,69 @@ export async function harvestLiveOpinionsIdb(force = false): Promise<{
   archivePack: OpinionsOfflineArchivePack | null;
   livePack: OpinionsLiveCachePack | null;
 }> {
-  await requestPersistentStorage();
+  try {
+    await requestPersistentStorage();
+  } catch {}
   const archivePack = await syncAndLoadOpinionsArchiveIdb();
   const existingLive = await loadOpinionsLiveCacheIdb();
 
-  try {
-    const res = await fetch(`/api/opinions/live-feed${force ? '?force=1' : ''}`);
-    if (!res.ok) {
-      return { ok: false, archivePack, livePack: existingLive };
-    }
-    const json = (await res.json()) as {
-      ok?: boolean;
-      syncedAt?: number;
-      articles?: OpinionArticle[];
-      channelStatuses?: OpinionsLiveCachePack['channelStatuses'];
-    };
+  let syncedOk = false;
+  let syncedAt = Date.now();
+  let incoming: OpinionArticle[] = [];
+  let channelStatuses: OpinionsLiveCachePack['channelStatuses'] = existingLive?.channelStatuses || [];
 
+  try {
+    const res = await fetchWithTimeout(
+      `/api/opinions/live-feed${force ? '?force=1' : ''}`,
+      {
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      },
+      18000
+    );
+    if (res.ok) {
+      const rawText = await res.text();
+      if (rawText.trim().startsWith('{')) {
+        const json = JSON.parse(rawText) as {
+          ok?: boolean;
+          syncedAt?: number;
+          articles?: OpinionArticle[];
+          channelStatuses?: OpinionsLiveCachePack['channelStatuses'];
+        };
+        if (json.ok || (Array.isArray(json.articles) && json.articles.length > 0)) {
+          syncedOk = true;
+          syncedAt = json.syncedAt || Date.now();
+          incoming = Array.isArray(json.articles) ? json.articles : [];
+          if (Array.isArray(json.channelStatuses) && json.channelStatuses.length > 0) {
+            channelStatuses = json.channelStatuses;
+          }
+        }
+      }
+    }
+  } catch {}
+
+  // Fallback to direct client HTTPS multi-source sync if backend proxy is unavailable
+  if (!syncedOk) {
+    try {
+      const direct = await harvestDirectClientOpinionsFallback();
+      if (direct.ok) {
+        syncedOk = true;
+        syncedAt = Date.now();
+        incoming = direct.articles;
+        channelStatuses = direct.channelStatuses;
+      }
+    } catch {}
+  }
+
+  if (!syncedOk) {
+    return { ok: false, archivePack, livePack: existingLive };
+  }
+
+  try {
     const { ARCHIVE_CUTOFF_DATE, OPINIONS_ARCHIVE_VERSION } = await import(
       '../data/opinionsArchivePack'
     );
 
-    const incoming = Array.isArray(json.articles) ? json.articles : [];
     const archiveMap = new Map<string, OpinionArticle>();
     (archivePack?.articles || []).forEach((a) => archiveMap.set(a.id, a));
 
@@ -1301,7 +1726,6 @@ export async function harvestLiveOpinionsIdb(force = false): Promise<{
     let archiveUpdated = false;
     for (const art of incoming) {
       if (art.publishedAt < ARCHIVE_CUTOFF_DATE) {
-        // Pre-2026-11 articles discovered online are promoted permanently into the offline archive!
         if (!archiveMap.has(art.id)) {
           archiveUpdated = true;
         }
@@ -1336,13 +1760,13 @@ export async function harvestLiveOpinionsIdb(force = false): Promise<{
     );
     const livePack: OpinionsLiveCachePack = {
       version: OPINIONS_ARCHIVE_VERSION,
-      syncedAt: json.syncedAt || Date.now(),
+      syncedAt,
       articles: mergedLive,
-      channelStatuses: json.channelStatuses || existingLive?.channelStatuses || [],
+      channelStatuses,
     };
     await saveOpinionsLiveCacheIdb(livePack);
 
-    return { ok: Boolean(json.ok), archivePack: finalArchivePack, livePack };
+    return { ok: true, archivePack: finalArchivePack, livePack };
   } catch {
     return { ok: false, archivePack, livePack: existingLive };
   }

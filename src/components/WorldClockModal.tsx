@@ -825,111 +825,8 @@ export const WorldClockModal: React.FC<WorldClockModalProps> = ({
         <div className="absolute bottom-0 right-1/4 w-[340px] h-[220px] rounded-full bg-orange-300/14 dark:bg-indigo-500/8 [.amoled-mode_&]:bg-indigo-500/[0.05] blur-[110px]" />
       </div>
 
-      {/* Top Row: Search Bar + Circular Close Button */}
-      <div className="px-3.5 sm:px-6 pt-3 pb-2.5 shrink-0 z-40 max-w-5xl mx-auto w-full flex items-center gap-2.5">
-        <div ref={searchBoxRef} className="relative flex-1 min-w-0">
-          <div className="flex items-center gap-2.5 px-4 py-2.5 rounded-2xl bg-white/92 dark:bg-white/[0.06] [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/85 dark:border-white/12 [.amoled-mode_&]:border-white/[0.1] shadow-xs dark:shadow-none focus-within:border-blue-500/75 dark:focus-within:border-blue-400/75 transition-all">
-            <Search className="w-4 h-4 text-neutral-400 shrink-0" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-                setShowSearchDropdown(true);
-              }}
-              onFocus={() => setShowSearchDropdown(true)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && filteredCities.length > 0) {
-                  const chosen = filteredCities[0];
-                  const q = searchQuery.trim();
-                  worldClockSearchHistory.recordQuery(q.length >= 2 ? q : getCityName(chosen, settings.language));
-                  userSelectedManualCityRef.current = true;
-                  setSelectedCity(chosen);
-                  setShowSearchDropdown(false);
-                  setSearchQuery('');
-                }
-              }}
-              onBlur={() => {
-                const q = searchQuery.trim();
-                if (q.length >= 2) worldClockSearchHistory.recordQuery(q);
-              }}
-              placeholder={ui.wcSearchPlaceholder}
-              className="flex-1 bg-transparent text-xs sm:text-sm text-neutral-900 dark:text-white focus:outline-none placeholder:text-neutral-400 dark:placeholder:text-neutral-500 font-medium min-w-0"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchQuery('');
-                  setShowSearchDropdown(false);
-                }}
-                className="w-8 h-8 rounded-full flex items-center justify-center text-neutral-400 hover:text-neutral-800 dark:hover:text-white cursor-pointer shrink-0"
-                aria-label="Clear"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            )}
-          </div>
-
-          {showSearchDropdown && searchQuery.trim() && (
-            <div className="absolute top-full left-0 right-0 mt-1.5 z-50 max-h-64 overflow-y-auto rounded-2xl bg-white/98 dark:bg-neutral-900/98 [.amoled-mode_&]:bg-neutral-950/98 border border-neutral-200/90 dark:border-white/15 shadow-2xl p-1.5 divide-y divide-neutral-100 dark:divide-white/8 backdrop-blur-2xl">
-              {filteredCities.length > 0 ? (
-                filteredCities.map((c) => {
-                  const cOffset = getLiveUtcOffsetHours(c.timeZone, now, c.utcOffset);
-                  const displayName = getCityName(c, settings.language);
-                  const subName = isZh
-                    ? (c.nameEn !== displayName ? c.nameEn : getCityCountry(c, settings.language))
-                    : getCityCountry(c, settings.language) || c.timeZone;
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => {
-                        const q = searchQuery.trim();
-                        worldClockSearchHistory.recordQuery(q.length >= 2 ? q : displayName);
-                        userSelectedManualCityRef.current = true;
-                        setSelectedCity(c);
-                        setShowSearchDropdown(false);
-                        setSearchQuery('');
-                      }}
-                      className="w-full text-start flex items-center justify-between p-2.5 rounded-xl hover:bg-neutral-100 dark:hover:bg-white/10 cursor-pointer text-xs transition-colors"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="text-base shrink-0">{c.flag}</span>
-                        <div className="min-w-0">
-                          <div className="font-bold text-neutral-900 dark:text-neutral-100 truncate">
-                            {displayName}
-                          </div>
-                          <div className="text-[10px] text-neutral-500 dark:text-neutral-400 truncate">
-                            {subName}
-                          </div>
-                        </div>
-                      </div>
-                      <div className="text-end font-mono tabular-nums shrink-0 ms-2">
-                        <div className="text-sm font-bold text-blue-600 dark:text-blue-400">
-                          {formatTimeInZone(c.timeZone, false)}
-                        </div>
-                        <div className="text-[10px] text-neutral-400 dark:text-neutral-500">
-                          {formatUtcLabel(cOffset)}
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })
-              ) : isSearchingRemote ? (
-                <div className="p-4 text-center text-xs text-neutral-500 dark:text-neutral-400 flex items-center justify-center gap-2">
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-blue-500" />
-                  <span>{ui.wcCalibrating}</span>
-                </div>
-              ) : (
-                <div className="p-4 text-center text-xs text-neutral-500 dark:text-neutral-400">
-                  {ui.wcNoCityFound}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
+      {/* Top Row: Clean Right-Aligned Circular Close Button */}
+      <div className="px-3.5 sm:px-6 pt-3 pb-1.5 shrink-0 z-40 max-w-5xl mx-auto w-full flex items-center justify-end">
         <button
           type="button"
           onClick={onClose}
@@ -940,23 +837,6 @@ export const WorldClockModal: React.FC<WorldClockModalProps> = ({
           <X className="w-5 h-5" />
         </button>
       </div>
-
-      {(!showSearchDropdown || !searchQuery.trim()) && worldClockSearchHistory.history.length > 0 && (
-        <div className="px-3.5 sm:px-6 pb-2 shrink-0 z-30 max-w-5xl mx-auto w-full">
-          <SearchHistoryBar
-            history={worldClockSearchHistory.history}
-            language={settings.language}
-            onSelectQuery={(q) => {
-              setSearchQuery(q);
-              setShowSearchDropdown(true);
-              worldClockSearchHistory.recordQuery(q);
-            }}
-            onRemoveQuery={worldClockSearchHistory.removeQuery}
-            onClearHistory={worldClockSearchHistory.clearHistory}
-            compact
-          />
-        </div>
-      )}
 
       {/* Scrollable Main Area */}
       <div className="flex-1 overflow-y-auto overscroll-contain relative px-3.5 sm:px-6 pb-6 max-w-5xl mx-auto w-full z-10 space-y-3.5 sm:space-y-4">
@@ -1097,10 +977,116 @@ export const WorldClockModal: React.FC<WorldClockModalProps> = ({
 
         {/* Lower Section: Global Core Cities Grid */}
         <div className="rounded-[24px] bg-white/92 dark:bg-white/[0.04] [.amoled-mode_&]:bg-neutral-950/95 backdrop-blur-2xl border border-neutral-200/85 dark:border-white/10 [.amoled-mode_&]:border-white/[0.08] shadow-[0_10px_30px_rgba(15,23,42,0.04)] dark:shadow-none p-3.5 sm:p-4 space-y-3">
-          <div className="flex items-center justify-between text-xs font-bold text-neutral-800 dark:text-neutral-200 px-0.5 gap-2">
-            <span className="truncate">
-              {ui.wcGridTitle} · <span className="text-neutral-500 dark:text-neutral-400 font-normal">{ui.wcGridHint}</span>
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2.5 text-xs font-bold text-neutral-800 dark:text-neutral-200 px-0.5">
+            <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
+              <span className="shrink-0 whitespace-nowrap">
+                {ui.wcGridTitle}
+              </span>
+
+              <div ref={searchBoxRef} className="relative flex-1 min-w-[160px] max-w-xs">
+                <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-neutral-100/90 dark:bg-white/[0.06] [.amoled-mode_&]:bg-neutral-900 border border-neutral-200/80 dark:border-white/12 focus-within:border-blue-500/75 dark:focus-within:border-blue-400/75 transition-all">
+                  <Search className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setShowSearchDropdown(true);
+                    }}
+                    onFocus={() => setShowSearchDropdown(true)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && filteredCities.length > 0) {
+                        const chosen = filteredCities[0];
+                        const q = searchQuery.trim();
+                        worldClockSearchHistory.recordQuery(q.length >= 2 ? q : getCityName(chosen, settings.language));
+                        userSelectedManualCityRef.current = true;
+                        setSelectedCity(chosen);
+                        setShowSearchDropdown(false);
+                        setSearchQuery('');
+                      }
+                    }}
+                    onBlur={() => {
+                      const q = searchQuery.trim();
+                      if (q.length >= 2) worldClockSearchHistory.recordQuery(q);
+                    }}
+                    placeholder={ui.wcSearchPlaceholder}
+                    className="flex-1 bg-transparent text-xs text-neutral-900 dark:text-white focus:outline-none placeholder:text-neutral-400 dark:placeholder:text-neutral-500 font-medium min-w-0"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery('');
+                        setShowSearchDropdown(false);
+                      }}
+                      className="w-5 h-5 rounded-full flex items-center justify-center text-neutral-400 hover:text-neutral-800 dark:hover:text-white cursor-pointer shrink-0"
+                      aria-label="Clear"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {showSearchDropdown && searchQuery.trim() && (
+                  <div className="absolute top-full left-0 right-0 mt-1.5 z-50 max-h-60 overflow-y-auto rounded-2xl bg-white/98 dark:bg-neutral-900/98 [.amoled-mode_&]:bg-neutral-950/98 border border-neutral-200/90 dark:border-white/15 shadow-2xl p-1.5 divide-y divide-neutral-100 dark:divide-white/8 backdrop-blur-2xl min-w-[240px]">
+                    {filteredCities.length > 0 ? (
+                      filteredCities.map((c) => {
+                        const cOffset = getLiveUtcOffsetHours(c.timeZone, now, c.utcOffset);
+                        const displayName = getCityName(c, settings.language);
+                        const subName = isZh
+                          ? (c.nameEn !== displayName ? c.nameEn : getCityCountry(c, settings.language))
+                          : getCityCountry(c, settings.language) || c.timeZone;
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => {
+                              const q = searchQuery.trim();
+                              worldClockSearchHistory.recordQuery(q.length >= 2 ? q : displayName);
+                              userSelectedManualCityRef.current = true;
+                              setSelectedCity(c);
+                              setShowSearchDropdown(false);
+                              setSearchQuery('');
+                            }}
+                            className="w-full text-start flex items-center justify-between p-2 rounded-xl hover:bg-neutral-100 dark:hover:bg-white/10 cursor-pointer text-xs transition-colors"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="text-base shrink-0">{c.flag}</span>
+                              <div className="min-w-0">
+                                <div className="font-bold text-neutral-900 dark:text-neutral-100 truncate">
+                                  {displayName}
+                                </div>
+                                <div className="text-[10px] text-neutral-500 dark:text-neutral-400 truncate">
+                                  {subName}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="text-end font-mono tabular-nums shrink-0 ms-2">
+                              <div className="text-xs font-bold text-blue-600 dark:text-blue-400">
+                                {formatTimeInZone(c.timeZone, false)}
+                              </div>
+                              <div className="text-[10px] text-neutral-400 dark:text-neutral-500">
+                                {formatUtcLabel(cOffset)}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })
+                    ) : isSearchingRemote ? (
+                      <div className="p-3 text-center text-xs text-neutral-500 dark:text-neutral-400 flex items-center justify-center gap-2">
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin text-blue-500" />
+                        <span>{ui.wcCalibrating}</span>
+                      </div>
+                    ) : (
+                      <div className="p-3 text-center text-xs text-neutral-500 dark:text-neutral-400">
+                        {ui.wcNoCityFound}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
             {!searchQuery.trim() && (
               <button
                 type="button"
@@ -1115,6 +1101,21 @@ export const WorldClockModal: React.FC<WorldClockModalProps> = ({
               </button>
             )}
           </div>
+
+          {(!showSearchDropdown || !searchQuery.trim()) && worldClockSearchHistory.history.length > 0 && (
+            <SearchHistoryBar
+              history={worldClockSearchHistory.history}
+              language={settings.language}
+              onSelectQuery={(q) => {
+                setSearchQuery(q);
+                setShowSearchDropdown(true);
+                worldClockSearchHistory.recordQuery(q);
+              }}
+              onRemoveQuery={worldClockSearchHistory.removeQuery}
+              onClearHistory={worldClockSearchHistory.clearHistory}
+              compact
+            />
+          )}
 
           {displayedGridCities.length > 0 ? (
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">

@@ -1,12 +1,26 @@
 import express from 'express';
+import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT) || 3000;
+const getCliArg = (flag: string): string | undefined => {
+  const idx = process.argv.indexOf(flag);
+  if (idx !== -1 && idx + 1 < process.argv.length) {
+    return process.argv[idx + 1];
+  }
+  const eq = process.argv.find((arg) => arg.startsWith(`${flag}=`));
+  return eq ? eq.slice(flag.length + 1) : undefined;
+};
+
+const PORT = Number(process.env.PORT || getCliArg('--port')) || 3000;
+const HOST = process.env.HOST || getCliArg('--host') || '0.0.0.0';
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 // Strict server-side allowlisted upstream data endpoints (no user-supplied URLs)
@@ -754,6 +768,41 @@ async function buildTriSourceSnapshot(): Promise<TriSourceSnapshot> {
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
+  app.use(express.json({ limit: '256kb' }));
+
+  // Initialize local SQLite database for extracted "观点荟萃" articles
+  const dataDir = path.resolve(__dirname, '.data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const articlesDb = new DatabaseSync(path.join(dataDir, 'opinions_articles.db'));
+  articlesDb.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE IF NOT EXISTS articles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      url_hash TEXT UNIQUE NOT NULL,
+      source_url TEXT NOT NULL,
+      title TEXT NOT NULL,
+      author TEXT NOT NULL,
+      publish_date TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      clean_html TEXT NOT NULL,
+      markdown TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS opinions_live_snapshots (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      synced_at INTEGER NOT NULL,
+      payload_json TEXT NOT NULL
+    );
+  `);
+
+  const stmtGetOpinionsSnapshot = articlesDb.prepare(
+    'SELECT synced_at, payload_json FROM opinions_live_snapshots WHERE id = 1'
+  );
+  const stmtUpsertOpinionsSnapshot = articlesDb.prepare(
+    `INSERT INTO opinions_live_snapshots (id, synced_at, payload_json)
+     VALUES (1, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET synced_at = excluded.synced_at, payload_json = excluded.payload_json`
+  );
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, timestampUtc: Date.now() });
@@ -1458,6 +1507,15 @@ async function startServer() {
     }
   }
 
+  function escapeHtml(text: string): string {
+    return text
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   function decodeHtmlEntities(input: string): string {
     return input
       .replace(/&nbsp;/gi, ' ')
@@ -1469,7 +1527,15 @@ async function startServer() {
       .replace(/&ldquo;/gi, '“')
       .replace(/&rdquo;/gi, '”')
       .replace(/&mdash;/gi, '—')
-      .replace(/&middot;/gi, '·');
+      .replace(/&middot;/gi, '·')
+      .replace(/&#(\d+);/g, (_m, dec) => {
+        const code = Number(dec);
+        return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+      })
+      .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+        const code = parseInt(hex, 16);
+        return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+      });
   }
 
   function decodeBufferWithHtmlCharset(buf: ArrayBuffer, contentType?: string | null): string {
@@ -1493,32 +1559,121 @@ async function startServer() {
     }
   }
 
-  function extractArticleParagraphsFromHtml(html: string): { title: string; paragraphs: string[] } {
-    if (!html) return { title: '', paragraphs: [] };
-    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    const rawTitle = titleMatch ? decodeHtmlEntities(titleMatch[1].replace(/<[^>]+>/g, '').trim()) : '';
+  function extractMetaTag(html: string, keys: string[]): string {
+    for (const key of keys) {
+      const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re1 = new RegExp(
+        `<meta[^>]+(?:name|property)=["']${escaped}["'][^>]+content=["']([^"']{1,300})["'][^>]*>`,
+        'i'
+      );
+      const re2 = new RegExp(
+        `<meta[^>]+content=["']([^"']{1,300})["'][^>]+(?:name|property)=["']${escaped}["'][^>]*>`,
+        'i'
+      );
+      const m = html.match(re1) || html.match(re2);
+      if (m?.[1]) {
+        const val = decodeHtmlEntities(m[1]).replace(/\s+/g, ' ').trim();
+        if (val) return val;
+      }
+    }
+    return '';
+  }
 
+  function sanitizeInlineWhitelistedHtml(rawInline: string): string {
+    // Strip noise tags/images inside inline spans and preserve only <strong>, <em>, plain text
+    const withoutImgs = rawInline
+      .replace(/<(img|picture|figure|svg|video|audio|iframe|script|style|button)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+      .replace(/<(img|source|br|hr|input)[^>]*\/?>/gi, ' ');
+    const tokens: string[] = [];
+    const tagRe = /<\/?(strong|b|em|i)\b[^>]*>/gi;
+    let lastIdx = 0;
+    let match: RegExpExecArray | null;
+    while ((match = tagRe.exec(withoutImgs)) !== null) {
+      if (match.index > lastIdx) {
+        const plain = decodeHtmlEntities(withoutImgs.slice(lastIdx, match.index).replace(/<[^>]+>/g, ''))
+          .replace(/\s+/g, ' ');
+        if (plain) tokens.push(escapeHtml(plain));
+      }
+      const isClose = match[0].startsWith('</');
+      const rawTag = match[1].toLowerCase();
+      const normTag = rawTag === 'b' ? 'strong' : rawTag === 'i' ? 'em' : rawTag;
+      tokens.push(isClose ? `</${normTag}>` : `<${normTag}>`);
+      lastIdx = tagRe.lastIndex;
+    }
+    if (lastIdx < withoutImgs.length) {
+      const tail = decodeHtmlEntities(withoutImgs.slice(lastIdx).replace(/<[^>]+>/g, ''))
+        .replace(/\s+/g, ' ');
+      if (tail) tokens.push(escapeHtml(tail));
+    }
+    return tokens.join('').replace(/\s+/g, ' ').trim();
+  }
+
+  function extractCleanArticleStructure(
+    html: string,
+    sourceUrl = ''
+  ): {
+    title: string;
+    author: string;
+    publishDate: string;
+    summary: string;
+    cleanHtml: string;
+    markdown: string;
+    paragraphs: string[];
+  } {
+    if (!html) {
+      return {
+        title: '',
+        author: '',
+        publishDate: '',
+        summary: '',
+        cleanHtml: '',
+        markdown: '',
+        paragraphs: [],
+      };
+    }
+
+    const ogTitle = extractMetaTag(html, ['og:title', 'twitter:title']);
+    const h1Match = html.match(/<h1[^>]*>([\s\S]{2,220}?)<\/h1>/i);
+    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const titleCandidate =
+      (h1Match ? decodeHtmlEntities(h1Match[1].replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim() : '') ||
+      ogTitle ||
+      (titleMatch ? decodeHtmlEntities(titleMatch[1].replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim() : '');
+    const title = titleCandidate.split(/\s*[-|_—–]\s*(?:求是|财新|早报|南方周末|第一财经|三联|半月谈|新华)/)[0]?.trim() || titleCandidate;
+
+    const author =
+      extractMetaTag(html, ['author', 'article:author', 'byl']) ||
+      '权威媒体专栏';
+
+    const rawPub =
+      extractMetaTag(html, ['article:published_time', 'og:updated_time', 'pubdate', 'publishdate', 'date']) ||
+      sourceUrl;
+    const pubDateMatch = rawPub.match(/(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})/) ||
+      html.match(/(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
+    const publishDate = pubDateMatch
+      ? `${pubDateMatch[1]}-${pubDateMatch[2].padStart(2, '0')}-${pubDateMatch[3].padStart(2, '0')}`
+      : new Date().toISOString().slice(0, 10);
+
+    // Strip all boilerplate, navigation, scripts, styles, iframes, figures/images, ads, recommendations
     const cleanedHtml = html
       .replace(/<!--[\s\S]*?-->/g, ' ')
-      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-      .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
-      .replace(/<header[\s\S]*?<\/header>/gi, ' ')
-      .replace(/<footer[\s\S]*?<\/footer>/gi, ' ')
-      .replace(/<nav[\s\S]*?<\/nav>/gi, ' ')
-      .replace(/<aside[\s\S]*?<\/aside>/gi, ' ')
-      .replace(/<form[\s\S]*?<\/form>/gi, ' ');
+      .replace(/<(script|style|noscript|iframe|svg|canvas|header|footer|nav|aside|form|figure|picture|video|audio|button|select|textarea)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+      .replace(/<(img|input|source|embed|object|hr)[^>]*\/?>/gi, ' ')
+      .replace(
+        /<(div|section|ul|aside)[^>]+(?:id|class)=["'][^"']*(?:nav|menu|breadcrumb|header|footer|sidebar|advert|ad-box|ad_wrapper|banner|promo|related|recommend|comment|share|social|qrcode|paywall|copyright|toolbar|read-more|hot-news|rank-list)[^"']*["'][^>]*>[\s\S]*?<\/\1>/gi,
+        ' '
+      );
 
     // Prefer semantic article body container if clearly present
     let targetFragment = cleanedHtml;
     const articleMatches = [...cleanedHtml.matchAll(/<article[^>]*>([\s\S]*?)<\/article>/gi)]
       .map((m) => m[1])
       .sort((a, b) => b.length - a.length);
-    if (articleMatches[0] && articleMatches[0].length > 350) {
+    if (articleMatches[0] && articleMatches[0].length > 300) {
       targetFragment = articleMatches[0];
     } else {
       const containerRe =
-        /<(div|section)[^>]+(?:id|class)=["'][^"']*(?:article-content|article-body|articleContent|story-body|rich_media_content|TRS_Editor|detail-content|main-content|artibody|post-content|entry-content|detail_content)[^"']*["'][^>]*>([\s\S]{350,}?)<\/\1>/gi;
+        /<(div|section)[^>]+(?:id|class|itemprop)=["'][^"']*(?:article-content|article-body|articleContent|articleBody|story-body|rich_media_content|TRS_Editor|detail-content|main-content|artibody|post-content|entry-content|detail_content|content-text)[^"']*["'][^>]*>([\s\S]{300,}?)<\/\1>/gi;
       const containerMatches = [...cleanedHtml.matchAll(containerRe)]
         .map((m) => m[2])
         .sort((a, b) => b.length - a.length);
@@ -1527,52 +1682,200 @@ async function startServer() {
       }
     }
 
-    const paragraphs: string[] = [];
-    const seen = new Set<string>();
-    const blockRe = /<(h2|h3|h4|p|blockquote)[^>]*>([\s\S]*?)<\/\1>/gi;
-    let m: RegExpExecArray | null;
-    while ((m = blockRe.exec(targetFragment)) !== null && paragraphs.length < 120) {
-      const tag = m[1].toLowerCase();
-      const text = decodeHtmlEntities(m[2].replace(/<[^>]+>/g, ''))
-        .replace(/\s+/g, ' ')
-        .trim();
-      const minLen = tag === 'h2' || tag === 'h3' || tag === 'h4' ? 4 : 10;
-      if (
-        text.length >= minLen &&
-        !/^(版权声明|免责声明|Copyright|ICP|备案|扫一扫|分享到|责编|责任编辑|点击查看更多|登录|注册|下载客户端|延伸阅读|相关推荐|点击关注|未经授权|转载须知|打开APP|扫码关注)/i.test(
-          text
-        ) &&
-        !seen.has(text)
-      ) {
-        seen.add(text);
-        paragraphs.push(tag.startsWith('h') ? `## ${text}` : text);
-      }
-    }
+    const noiseLineRe =
+      /^(版权声明|免责声明|Copyright|ICP|备案|扫一扫|分享到|责编|责任编辑|点击查看更多|登录|注册|下载客户端|延伸阅读|相关推荐|点击关注|未经授权|转载须知|打开APP|扫码关注|广告|相关阅读|热门推荐|返回首页|上一篇|下一篇|来源[:：]?\s*$)/i;
 
-    // Fallback to full cleanedHtml if narrow container missed paragraphs
-    if (paragraphs.length < 3 && targetFragment !== cleanedHtml) {
-      let fm: RegExpExecArray | null;
-      const fallbackRe = /<(h2|h3|h4|p|blockquote)[^>]*>([\s\S]*?)<\/\1>/gi;
-      while ((fm = fallbackRe.exec(cleanedHtml)) !== null && paragraphs.length < 120) {
-        const tag = fm[1].toLowerCase();
-        const text = decodeHtmlEntities(fm[2].replace(/<[^>]+>/g, ''))
+    const paragraphs: string[] = [];
+    const htmlBlocks: string[] = [];
+    const mdBlocks: string[] = [];
+    const plainSnippets: string[] = [];
+    const seen = new Set<string>();
+
+    const collectBlocks = (fragment: string, minParagraphLen: number) => {
+      const blockRe = /<(h2|h3|h4|p|blockquote|ul|ol)[^>]*>([\s\S]*?)<\/\1>/gi;
+      let m: RegExpExecArray | null;
+      while ((m = blockRe.exec(fragment)) !== null && paragraphs.length < 140) {
+        const rawTag = m[1].toLowerCase();
+        const innerRaw = m[2];
+        if (rawTag === 'ul' || rawTag === 'ol') {
+          const listItems: string[] = [];
+          const liRe = /<li[^>]*>([\s\S]*?)<\/li>/gi;
+          let lm: RegExpExecArray | null;
+          while ((lm = liRe.exec(innerRaw)) !== null) {
+            const plainLi = decodeHtmlEntities(lm[1].replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+            if (plainLi.length >= 4 && !noiseLineRe.test(plainLi) && !seen.has(plainLi)) {
+              seen.add(plainLi);
+              listItems.push(plainLi);
+            }
+          }
+          if (listItems.length > 0) {
+            const tag = rawTag === 'ol' ? 'ol' : 'ul';
+            htmlBlocks.push(`<${tag}>${listItems.map((li) => `<li>${escapeHtml(li)}</li>`).join('')}</${tag}>`);
+            listItems.forEach((li, idx) => {
+              const prefix = tag === 'ol' ? `${idx + 1}. ` : '- ';
+              mdBlocks.push(`${prefix}${li}`);
+              paragraphs.push(`${prefix}${li}`);
+              plainSnippets.push(li);
+            });
+          }
+          continue;
+        }
+
+        const plain = decodeHtmlEntities(innerRaw.replace(/<[^>]+>/g, ''))
           .replace(/\s+/g, ' ')
           .trim();
-        const minLen = tag === 'h2' || tag === 'h3' || tag === 'h4' ? 4 : 12;
-        if (
-          text.length >= minLen &&
-          !/^(版权声明|免责声明|Copyright|ICP|备案|扫一扫|分享到|责编|责任编辑|点击查看更多|登录|注册|下载客户端|延伸阅读|相关推荐|点击关注|未经授权|转载须知|打开APP|扫码关注)/i.test(
-            text
-          ) &&
-          !seen.has(text)
-        ) {
-          seen.add(text);
-          paragraphs.push(tag.startsWith('h') ? `## ${text}` : text);
+        const minLen = rawTag === 'h2' || rawTag === 'h3' || rawTag === 'h4' ? 4 : minParagraphLen;
+        if (plain.length < minLen || noiseLineRe.test(plain) || seen.has(plain)) {
+          continue;
+        }
+        seen.add(plain);
+        const inlineHtml = sanitizeInlineWhitelistedHtml(innerRaw) || escapeHtml(plain);
+
+        if (rawTag === 'h2' || rawTag === 'h4') {
+          htmlBlocks.push(`<h2>${escapeHtml(plain)}</h2>`);
+          mdBlocks.push(`## ${plain}`);
+          paragraphs.push(`## ${plain}`);
+        } else if (rawTag === 'h3') {
+          htmlBlocks.push(`<h3>${escapeHtml(plain)}</h3>`);
+          mdBlocks.push(`### ${plain}`);
+          paragraphs.push(`## ${plain}`);
+        } else if (rawTag === 'blockquote') {
+          htmlBlocks.push(`<blockquote><p>${inlineHtml}</p></blockquote>`);
+          mdBlocks.push(`> ${plain}`);
+          paragraphs.push(`> ${plain}`);
+          plainSnippets.push(plain);
+        } else {
+          htmlBlocks.push(`<p>${inlineHtml}</p>`);
+          mdBlocks.push(plain);
+          paragraphs.push(plain);
+          plainSnippets.push(plain);
         }
       }
+    };
+
+    collectBlocks(targetFragment, 10);
+    if (paragraphs.length < 3 && targetFragment !== cleanedHtml) {
+      collectBlocks(cleanedHtml, 12);
     }
 
-    return { title: rawTitle, paragraphs };
+    const summary = plainSnippets.join(' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+    return {
+      title,
+      author,
+      publishDate,
+      summary,
+      cleanHtml: htmlBlocks.join('\n'),
+      markdown: mdBlocks.join('\n\n'),
+      paragraphs,
+    };
+  }
+
+  function extractArticleParagraphsFromHtml(html: string): { title: string; paragraphs: string[] } {
+    const res = extractCleanArticleStructure(html);
+    return { title: res.title, paragraphs: res.paragraphs };
+  }
+
+  function isPrivateOrDisallowedIp(ip: string): boolean {
+    if (!net.isIP(ip)) return true;
+    const normalized = ip.toLowerCase();
+    if (normalized === '::1' || normalized === '::') return true;
+    if (normalized.startsWith('::ffff:')) {
+      return isPrivateOrDisallowedIp(normalized.slice(7));
+    }
+    if (normalized.includes(':')) {
+      return normalized.startsWith('fe80:') || normalized.startsWith('fc') || normalized.startsWith('fd');
+    }
+    const parts = normalized.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+
+  async function validatePublicArticleUrl(rawUrl: string): Promise<string | null> {
+    if (typeof rawUrl !== 'string') return null;
+    const trimmed = rawUrl.trim();
+    if (!trimmed || trimmed.length > 1000) return null;
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return null;
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    const hostname = parsed.hostname.toLowerCase();
+    if (!hostname || hostname === 'localhost' || hostname.endsWith('.local') || hostname.endsWith('.internal')) {
+      return null;
+    }
+    if (net.isIP(hostname)) {
+      return isPrivateOrDisallowedIp(hostname) ? null : parsed.toString();
+    }
+    try {
+      const records = await dns.lookup(hostname, { all: true });
+      if (!records.length || records.some((r) => isPrivateOrDisallowedIp(r.address))) {
+        return null;
+      }
+      return parsed.toString();
+    } catch {
+      return null;
+    }
+  }
+
+  async function fetchPublicArticleHtmlSafe(
+    rawUrl: string,
+    timeoutMs = 15000
+  ): Promise<{ ok: boolean; finalUrl: string; html: string; status: number; error?: string }> {
+    let currentUrl = await validatePublicArticleUrl(rawUrl);
+    if (!currentUrl) {
+      return { ok: false, finalUrl: rawUrl, html: '', status: 400, error: 'Invalid or restricted target URL' };
+    }
+    for (let hop = 0; hop < 4; hop++) {
+      try {
+        const resp = await fetch(currentUrl, {
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+          },
+          redirect: 'manual',
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (resp.status >= 300 && resp.status < 400) {
+          const loc = resp.headers.get('location');
+          if (!loc) {
+            return { ok: false, finalUrl: currentUrl, html: '', status: 502, error: 'Invalid redirect without Location' };
+          }
+          const nextCandidate = new URL(loc, currentUrl).toString();
+          const validatedNext = await validatePublicArticleUrl(nextCandidate);
+          if (!validatedNext) {
+            return { ok: false, finalUrl: currentUrl, html: '', status: 400, error: 'Blocked redirect target' };
+          }
+          currentUrl = validatedNext;
+          continue;
+        }
+        if (!resp.ok) {
+          return { ok: false, finalUrl: currentUrl, html: '', status: resp.status, error: `Upstream HTTP ${resp.status}` };
+        }
+        const buf = await resp.arrayBuffer();
+        const html = decodeBufferWithHtmlCharset(buf, resp.headers.get('content-type'));
+        return { ok: html.length > 100, finalUrl: currentUrl, html, status: resp.status };
+      } catch (err) {
+        return {
+          ok: false,
+          finalUrl: currentUrl,
+          html: '',
+          status: 502,
+          error: err instanceof Error ? err.message : 'Fetch failed',
+        };
+      }
+    }
+    return { ok: false, finalUrl: currentUrl, html: '', status: 508, error: 'Too many redirects' };
   }
 
   async function fetchOpinionHtmlSafe(
@@ -1672,18 +1975,22 @@ async function startServer() {
       lifeweekRes,
       banyuetanRes,
     ] = await Promise.all([
-      fetchOpinionHtmlSafe('https://www.zaobao.com.sg/forum/editorial', 5500),
-      fetchOpinionHtmlSafe('https://zjnews.zjol.com.cn/zjxc/', 5500),
-      fetchJsonSafe('https://www.yicai.com/api/ajax/getlatest?page=1&pagesize=80', 5000),
-      fetchJsonSafe('https://www.yicai.com/api/ajax/getlatest?page=2&pagesize=80', 5000),
-      fetchOpinionHtmlSafe('https://lw.news.cn/', 5500),
-      fetchOpinionHtmlSafe('https://weekly.caixin.com/', 5500),
-      fetchOpinionHtmlSafe('https://opinion.caixin.com/editorial/', 5000),
-      fetchOpinionHtmlSafe('https://www.qstheory.cn/', 5500),
-      fetchOpinionHtmlSafe('https://www.infzm.com/', 5000),
-      fetchOpinionHtmlSafe('https://www.lifeweek.com.cn/', 5000),
-      fetchOpinionHtmlSafe('https://www.banyuetan.org/', 3500),
+      fetchOpinionHtmlSafe('https://www.zaobao.com.sg/forum/editorial', 4500),
+      fetchOpinionHtmlSafe('https://zjnews.zjol.com.cn/zjxc/', 4500),
+      fetchJsonSafe('https://www.yicai.com/api/ajax/getlatest?page=1&pagesize=80', 4500),
+      fetchJsonSafe('https://www.yicai.com/api/ajax/getlatest?page=2&pagesize=80', 4500),
+      fetchOpinionHtmlSafe('https://lw.news.cn/', 4500),
+      fetchOpinionHtmlSafe('https://weekly.caixin.com/', 4500),
+      fetchOpinionHtmlSafe('https://opinion.caixin.com/editorial/', 4500),
+      fetchOpinionHtmlSafe('https://www.qstheory.cn/', 4500),
+      fetchOpinionHtmlSafe('https://www.infzm.com/', 4500),
+      fetchOpinionHtmlSafe('https://www.lifeweek.com.cn/', 4500),
+      fetchOpinionHtmlSafe('https://www.banyuetan.org/byt/banyuepinglun/index.html', 4500).then((r) =>
+        r.ok ? r : fetchOpinionHtmlSafe('https://www.banyuetan.org/', 3500)
+      ),
     ]);
+
+    const previewHydrationTargets: LiveOpinionItemDto[] = [];
 
     // 1. 《联合早报》社论
     {
@@ -1716,21 +2023,7 @@ async function startServer() {
             });
           }
         }
-        // Hydrate full paragraphs for top 5 items immediately
-        const previews = await Promise.all(items.slice(0, 5).map((it) => fetchOpinionHtmlSafe(it.sourceUrl!, 5000)));
-        previews.forEach((pRes, idx) => {
-          if (pRes.ok) {
-            const parsed = extractArticleParagraphsFromHtml(pRes.html);
-            if (parsed.paragraphs.length > 0) {
-              items[idx].paragraphs = parsed.paragraphs;
-              items[idx].summary = parsed.paragraphs[0].replace(/^##\s*/, '').slice(0, 140);
-              items[idx].keyTakeaways = parsed.paragraphs
-                .filter((p) => !p.startsWith('## '))
-                .slice(0, 3)
-                .map((p) => p.slice(0, 88));
-            }
-          }
-        });
+        previewHydrationTargets.push(...items.slice(0, 4));
       }
       collected.push(...items);
       channelStatuses.push({
@@ -1773,20 +2066,7 @@ async function startServer() {
             });
           }
         }
-        const previews = await Promise.all(items.slice(0, 5).map((it) => fetchOpinionHtmlSafe(it.sourceUrl!, 5000)));
-        previews.forEach((pRes, idx) => {
-          if (pRes.ok) {
-            const parsed = extractArticleParagraphsFromHtml(pRes.html);
-            if (parsed.paragraphs.length > 0) {
-              items[idx].paragraphs = parsed.paragraphs;
-              items[idx].summary = parsed.paragraphs[0].replace(/^##\s*/, '').slice(0, 140);
-              items[idx].keyTakeaways = parsed.paragraphs
-                .filter((p) => !p.startsWith('## '))
-                .slice(0, 3)
-                .map((p) => p.slice(0, 88));
-            }
-          }
-        });
+        previewHydrationTargets.push(...items.slice(0, 4));
       }
       collected.push(...items);
       channelStatuses.push({
@@ -1837,20 +2117,7 @@ async function startServer() {
         });
         if (items.length >= 10) break;
       }
-      const previews = await Promise.all(items.slice(0, 5).map((it) => fetchOpinionHtmlSafe(it.sourceUrl!, 5000)));
-      previews.forEach((pRes, idx) => {
-        if (pRes.ok) {
-          const parsed = extractArticleParagraphsFromHtml(pRes.html);
-          if (parsed.paragraphs.length > 0) {
-            items[idx].paragraphs = parsed.paragraphs;
-            if (!items[idx].summary) items[idx].summary = parsed.paragraphs[0].replace(/^##\s*/, '').slice(0, 140);
-            items[idx].keyTakeaways = parsed.paragraphs
-              .filter((p) => !p.startsWith('## '))
-              .slice(0, 3)
-              .map((p) => p.slice(0, 88));
-          }
-        }
-      });
+      previewHydrationTargets.push(...items.slice(0, 4));
       collected.push(...items);
       channelStatuses.push({
         sourceId: 'yicai',
@@ -1956,20 +2223,7 @@ async function startServer() {
           }
         }
       }
-      const previews = await Promise.all(items.slice(0, 4).map((it) => fetchOpinionHtmlSafe(it.sourceUrl!, 5000)));
-      previews.forEach((pRes, idx) => {
-        if (pRes.ok) {
-          const parsed = extractArticleParagraphsFromHtml(pRes.html);
-          if (parsed.paragraphs.length > 0) {
-            items[idx].paragraphs = parsed.paragraphs;
-            items[idx].summary = parsed.paragraphs[0].replace(/^##\s*/, '').slice(0, 140);
-            items[idx].keyTakeaways = parsed.paragraphs
-              .filter((p) => !p.startsWith('## '))
-              .slice(0, 3)
-              .map((p) => p.slice(0, 88));
-          }
-        }
-      });
+      previewHydrationTargets.push(...items.slice(0, 3));
       collected.push(...items);
       channelStatuses.push({
         sourceId: 'caixin',
@@ -2104,6 +2358,26 @@ async function startServer() {
       });
     }
 
+    // Hydrate full paragraphs for all collected preview articles in ONE parallel batch
+    if (previewHydrationTargets.length > 0) {
+      const hydrated = await Promise.allSettled(
+        previewHydrationTargets.map((it) => fetchOpinionHtmlSafe(it.sourceUrl!, 3200))
+      );
+      hydrated.forEach((resItem, idx) => {
+        if (resItem.status !== 'fulfilled' || !resItem.value.ok) return;
+        const parsed = extractArticleParagraphsFromHtml(resItem.value.html);
+        if (parsed.paragraphs.length > 0) {
+          const target = previewHydrationTargets[idx];
+          target.paragraphs = parsed.paragraphs;
+          target.summary = parsed.paragraphs[0].replace(/^##\s*/, '').slice(0, 140);
+          target.keyTakeaways = parsed.paragraphs
+            .filter((p) => !p.startsWith('## '))
+            .slice(0, 3)
+            .map((p) => p.slice(0, 88));
+        }
+      });
+    }
+
     const payload = {
       ok: channelStatuses.some((c) => c.ok),
       syncedAt: now,
@@ -2111,9 +2385,31 @@ async function startServer() {
       channelStatuses,
     };
 
-    if (payload.ok) {
+    if (payload.ok && collected.length > 0) {
       cachedOpinionsLiveFeed = { ts: now, data: payload };
+      try {
+        stmtUpsertOpinionsSnapshot.run(now, JSON.stringify(payload));
+      } catch {}
+      res.json(payload);
+      return;
     }
+
+    if (cachedOpinionsLiveFeed?.data) {
+      res.json(cachedOpinionsLiveFeed.data);
+      return;
+    }
+
+    try {
+      const snapRow = stmtGetOpinionsSnapshot.get() as
+        | { synced_at: number; payload_json: string }
+        | undefined;
+      if (snapRow?.payload_json) {
+        const parsedSnap = JSON.parse(snapRow.payload_json) as Record<string, unknown>;
+        res.json({ ...parsedSnap, ok: true });
+        return;
+      }
+    } catch {}
+
     res.json(payload);
   });
 
@@ -2124,33 +2420,142 @@ async function startServer() {
       res.status(400).json({ ok: false, error: 'Unsupported or invalid commentary source URL' });
       return;
     }
-    const fetched = await fetchOpinionHtmlSafe(safeUrl, 6500);
+    const fetched = await fetchOpinionHtmlSafe(safeUrl, 9000);
     if (!fetched.ok) {
-      res.status(200).json({ ok: false, url: safeUrl, title: '', paragraphs: [], bytes: 0 });
+      res.status(200).json({ ok: false, url: safeUrl, title: '', paragraphs: [], cleanHtml: '', markdown: '', bytes: 0 });
       return;
     }
-    const parsed = extractArticleParagraphsFromHtml(fetched.html);
+    const parsed = extractCleanArticleStructure(fetched.html, safeUrl);
     const joined = parsed.paragraphs.join('\n');
     res.json({
       ok: parsed.paragraphs.length > 0,
       url: safeUrl,
       title: parsed.title,
+      author: parsed.author,
+      publishDate: parsed.publishDate,
+      summary: parsed.summary,
+      cleanHtml: parsed.cleanHtml,
+      markdown: parsed.markdown,
       paragraphs: parsed.paragraphs,
       bytes: Buffer.byteLength(joined, 'utf8'),
       fetchedAt: Date.now(),
     });
   });
 
+  // =============================================================
+  // 结构化文章抓取、正文深度净化与 SQLite 持久化接口 (/api/articles*)
+  // =============================================================
+  const stmtFindArticleByHash = articlesDb.prepare(
+    'SELECT id, url_hash, source_url, title, author, publish_date, summary, clean_html, markdown, created_at FROM articles WHERE url_hash = ?'
+  );
+  const stmtInsertArticle = articlesDb.prepare(
+    'INSERT INTO articles (url_hash, source_url, title, author, publish_date, summary, clean_html, markdown, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  );
+  const stmtListArticles = articlesDb.prepare(
+    'SELECT id, url_hash, source_url, title, author, publish_date, summary, created_at FROM articles ORDER BY id DESC LIMIT ? OFFSET ?'
+  );
+  const stmtGetArticleById = articlesDb.prepare(
+    'SELECT id, url_hash, source_url, title, author, publish_date, summary, clean_html, markdown, created_at FROM articles WHERE id = ?'
+  );
+
+  app.post('/api/articles/extract', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    const validatedUrl = await validatePublicArticleUrl(rawUrl);
+    if (!validatedUrl) {
+      res.status(422).json({ ok: false, error: '请提供有效的公网 HTTP/HTTPS 文章链接' });
+      return;
+    }
+
+    const urlHash = crypto.createHash('sha256').update(validatedUrl).digest('hex');
+    const existing = stmtFindArticleByHash.get(urlHash) as Record<string, unknown> | undefined;
+    if (existing) {
+      res.status(200).json(existing);
+      return;
+    }
+
+    const fetched = await fetchPublicArticleHtmlSafe(validatedUrl, 15000);
+    if (!fetched.ok) {
+      res.status(502).json({
+        ok: false,
+        error: fetched.error || '无法从目标网页获取正文，请检查链接或稍后重试',
+      });
+      return;
+    }
+
+    const extracted = extractCleanArticleStructure(fetched.html, fetched.finalUrl);
+    if (!extracted.cleanHtml || extracted.paragraphs.length === 0) {
+      res.status(422).json({
+        ok: false,
+        error: '未能从该网页识别出有效正文内容（可能受登录墙或动态渲染限制）',
+      });
+      return;
+    }
+
+    const createdAt = new Date().toISOString();
+    const info = stmtInsertArticle.run(
+      urlHash,
+      validatedUrl,
+      extracted.title || '未命名评论文章',
+      extracted.author || '未知作者',
+      extracted.publishDate,
+      extracted.summary || extracted.title.slice(0, 120),
+      extracted.cleanHtml,
+      extracted.markdown,
+      createdAt
+    );
+
+    const inserted = stmtGetArticleById.get(Number(info.lastInsertRowid)) as Record<string, unknown> | undefined;
+    res.status(201).json(inserted);
+  });
+
+  app.get('/api/articles', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const rawSkip = Number(req.query.skip ?? 0);
+    const rawLimit = Number(req.query.limit ?? 20);
+    const skip = Number.isFinite(rawSkip) && rawSkip >= 0 ? Math.floor(rawSkip) : 0;
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(100, Math.floor(rawLimit)) : 20;
+    const rows = stmtListArticles.all(limit, skip);
+    res.json(rows);
+  });
+
+  app.get('/api/articles/:articleId', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const articleId = Number(req.params.articleId);
+    if (!Number.isInteger(articleId) || articleId <= 0) {
+      res.status(404).json({ ok: false, error: '文章不存在' });
+      return;
+    }
+    const row = stmtGetArticleById.get(articleId) as Record<string, unknown> | undefined;
+    if (!row) {
+      res.status(404).json({ ok: false, error: '文章不存在' });
+      return;
+    }
+    res.json(row);
+  });
+
   if (!IS_PROD) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: false,
-      },
-      appType: 'custom',
-    });
-    app.use(vite.middlewares);
+    type ViteDevServer = import('vite').ViteDevServer;
+    let viteInstance: ViteDevServer | null = null;
+    const vitePromise: Promise<ViteDevServer> = import('vite')
+      .then(({ createServer: createViteServer }) =>
+        createViteServer({
+          server: {
+            middlewareMode: true,
+            hmr: false,
+            ws: false,
+          },
+          appType: 'custom',
+        })
+      )
+      .then((vite) => {
+        viteInstance = vite;
+        return vite;
+      })
+      .catch((err) => {
+        console.error('Failed to initialize Vite dev server:', err);
+        throw err;
+      });
 
     app.use(async (req, res, next) => {
       if (req.originalUrl.startsWith('/api/')) {
@@ -2158,6 +2563,26 @@ async function startServer() {
         return;
       }
       try {
+        const vite = viteInstance ?? (await vitePromise);
+        vite.middlewares(req, res, (err?: unknown) => {
+          if (err) {
+            next(err);
+            return;
+          }
+          next();
+        });
+      } catch (err) {
+        next(err);
+      }
+    });
+
+    app.use(async (req, res, next) => {
+      if (req.originalUrl.startsWith('/api/')) {
+        next();
+        return;
+      }
+      try {
+        const vite = viteInstance ?? (await vitePromise);
         const indexPath = path.resolve(__dirname, 'index.html');
         let template = fs.readFileSync(indexPath, 'utf-8');
         template = await vite.transformIndexHtml(req.originalUrl, template);
@@ -2178,8 +2603,12 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server listening on http://0.0.0.0:${PORT}`);
+  const httpServer = app.listen(PORT, HOST, () => {
+    console.log(`Server listening on http://${HOST}:${PORT}`);
+  });
+  httpServer.on('error', (err) => {
+    console.error(`Server failed to listen on ${HOST}:${PORT}:`, err);
+    process.exitCode = 1;
   });
 }
 

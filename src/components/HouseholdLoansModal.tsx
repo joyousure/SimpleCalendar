@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { X } from 'lucide-react';
+import { RefreshCw, X } from 'lucide-react';
 import { Language } from '../types/calendar';
 import {
   HOUSEHOLD_LOAN_SUB_INDICATORS,
@@ -480,6 +480,17 @@ export const HouseholdLoansModal: React.FC<HouseholdLoansModalProps> = ({
   const isZh = isChineseLocale(language);
   const copy = useMemo(() => getCopy(language), [language]);
   const [liveTick, setLiveTick] = useState(0);
+  const [isSyncing, setIsSyncing] = useState(false);
+
+  const handleSyncLive = async () => {
+    setIsSyncing(true);
+    try {
+      await fetchLiveMacroIndicators(true);
+      setLiveTick((n) => n + 1);
+    } finally {
+      setIsSyncing(false);
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -540,14 +551,26 @@ export const HouseholdLoansModal: React.FC<HouseholdLoansModalProps> = ({
               {totalUnpublishedCount > 0 ? ` · ${totalUnpublishedCount}${copy.unpublishedSuffix}` : ''}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-8 rounded-full flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
-            aria-label="Close"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleSyncLive()}
+              disabled={isSyncing}
+              title={isZh ? '实时同步数据' : 'Sync Live Data'}
+              aria-label={isZh ? '实时同步数据' : 'Sync Live Data'}
+              className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-8 rounded-full flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
+            >
+              <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-8 rounded-full flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
+              aria-label="Close"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* 4 Sub-Indicator Cards: responsive via Container Queries (1-col narrow, 2x2 default, 4x1 wide/landscape) */}

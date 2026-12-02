@@ -16,6 +16,7 @@ import {
   Maximize2,
   Minimize2,
   SlidersHorizontal,
+  Link2,
 } from 'lucide-react';
 import {
   OpinionArticle,
@@ -31,6 +32,7 @@ import {
   loadOpinionsFullTextsMapIdb,
   harvestLiveOpinionsIdb,
   fetchAndCacheOpinionFullTextIdb,
+  extractCleanArticleByUrlIdb,
   loadOpinionsUserStateIdb,
   saveOpinionsUserStateIdb,
   getOfflineStorageReport,
@@ -122,6 +124,9 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
   const [isFetchingArticle, setIsFetchingArticle] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [showChannelBoard, setShowChannelBoard] = useState(false);
+  const [showUrlExtractor, setShowUrlExtractor] = useState(false);
+  const [extractUrlInput, setExtractUrlInput] = useState('');
+  const [isExtractingCustomUrl, setIsExtractingCustomUrl] = useState(false);
 
   const hydratedRef = useRef(false);
   const readerScrollRef = useRef<HTMLDivElement | null>(null);
@@ -346,6 +351,35 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
     }
   };
 
+  const handleExtractCustomUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const target = extractUrlInput.trim();
+    if (!target) return;
+    setIsExtractingCustomUrl(true);
+    try {
+      const res = await extractCleanArticleByUrlIdb(target);
+      if (res.ok && res.article) {
+        const [updatedLive, updatedFt, report] = await Promise.all([
+          loadOpinionsLiveCacheIdb(),
+          loadOpinionsFullTextsMapIdb(),
+          getOfflineStorageReport(),
+        ]);
+        if (updatedLive) setLivePack(updatedLive);
+        setFullTextsMap(updatedFt);
+        if (report) setStorageReport(report);
+        setSelectedArticleId(res.article.id);
+        setMobilePane('reader');
+        setShowUrlExtractor(false);
+        setExtractUrlInput('');
+        onToast(`已净化并归档《${res.article.title}》`);
+      } else {
+        onToast(res.error || '正文提取失败，请检查网址');
+      }
+    } finally {
+      setIsExtractingCustomUrl(false);
+    }
+  };
+
   const handleCopyArticle = async (art: OpinionArticle) => {
     const cleanBody = art.paragraphs.map((p) => p.replace(/^##\s*/, '')).join('\n\n');
     const content = [
@@ -446,6 +480,19 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={() => setShowUrlExtractor((v) => !v)}
+              className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                showUrlExtractor
+                  ? 'border-stone-900 dark:border-stone-100 bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900'
+                  : 'border-stone-200 dark:border-white/12 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10'
+              }`}
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              <span>链接采编</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setShowChannelBoard((v) => !v)}
               className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-stone-200 dark:border-white/12 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
@@ -468,6 +515,29 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
             {closeButton}
           </div>
         </div>
+      )}
+
+      {showUrlExtractor && !isZenReading && (
+        <form
+          onSubmit={handleExtractCustomUrl}
+          className="shrink-0 flex flex-wrap items-center gap-2 rounded-xl border border-stone-200 dark:border-white/12 bg-stone-50/90 dark:bg-neutral-900/80 p-2.5 text-xs"
+        >
+          <input
+            type="url"
+            required
+            value={extractUrlInput}
+            onChange={(e) => setExtractUrlInput(e.target.value)}
+            placeholder="粘贴新闻或评论文章网址 (https://...)，自动剔除导航/广告/脚本噪音并存入本地库"
+            className="flex-1 min-w-[220px] px-3 py-1.5 rounded-lg bg-white dark:bg-neutral-800 border border-stone-200 dark:border-white/12 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-stone-500"
+          />
+          <button
+            type="submit"
+            disabled={isExtractingCustomUrl}
+            className="px-3.5 py-1.5 rounded-lg bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 font-semibold hover:bg-stone-800 dark:hover:bg-white transition-colors cursor-pointer disabled:opacity-60"
+          >
+            {isExtractingCustomUrl ? '净化提取中...' : '提取纯净正文'}
+          </button>
+        </form>
       )}
 
       {/* Expandable IndexedDB & 9-Source Telemetry Drawer */}
@@ -985,6 +1055,16 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
                             >
                               {para.replace(/^##\s*/, '')}
                             </h2>
+                          );
+                        }
+                        if (para.startsWith('> ')) {
+                          return (
+                            <blockquote
+                              key={idx}
+                              className="border-l-2 border-amber-700/60 dark:border-amber-400/60 pl-4 py-1 text-stone-700 dark:text-stone-300 italic bg-black/[0.02] dark:bg-white/[0.03] rounded-r-lg"
+                            >
+                              {para.replace(/^>\s*/, '')}
+                            </blockquote>
                           );
                         }
                         return (

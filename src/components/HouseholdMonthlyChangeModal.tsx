@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { X } from 'lucide-react';
+import { RefreshCw, X } from 'lucide-react';
 import { Language } from '../types/calendar';
 import {
   HOUSEHOLD_LOAN_MONTHLY_CHANGE_MAP,
   HouseholdMonthlyChangeSeries,
+  fetchLiveMacroIndicators,
   getFilteredHouseholdMonthlyChange,
 } from '../utils/financeService';
 import { isChineseLocale, isRtlLanguage } from '../utils/i18n';
@@ -84,6 +85,8 @@ export const HouseholdMonthlyChangeModal: React.FC<HouseholdMonthlyChangeModalPr
   const isTw = language === 'zh-TW';
   const isRtl = isRtlLanguage(language);
   const [hoveredYear, setHoveredYear] = useState<number | null>(null);
+  const [liveTick, setLiveTick] = useState(0);
+  const [isSyncing, setIsSyncing] = useState(false);
 
   useSystemBackLayer(
     open,
@@ -93,14 +96,26 @@ export const HouseholdMonthlyChangeModal: React.FC<HouseholdMonthlyChangeModalPr
   );
 
   const series: HouseholdMonthlyChangeSeries | null = useMemo(() => {
+    void liveTick;
     if (!isHouseholdSubId(indicatorId)) return null;
     return HOUSEHOLD_LOAN_MONTHLY_CHANGE_MAP[indicatorId];
-  }, [indicatorId]);
+  }, [indicatorId, liveTick]);
 
   const filtered = useMemo(() => {
+    void liveTick;
     if (!series) return null;
     return getFilteredHouseholdMonthlyChange(series, 2016);
-  }, [series]);
+  }, [series, liveTick]);
+
+  const handleSyncLive = async () => {
+    setIsSyncing(true);
+    try {
+      await fetchLiveMacroIndicators(true);
+      setLiveTick((n) => n + 1);
+    } finally {
+      setIsSyncing(false);
+    }
+  };
 
   if (!open || !series || !filtered) return null;
 
@@ -431,10 +446,20 @@ export const HouseholdMonthlyChangeModal: React.FC<HouseholdMonthlyChangeModalPr
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <span className="text-[11px] sm:text-xs font-medium text-neutral-500 dark:text-neutral-400 tabular-nums">
               {unitText}
             </span>
+            <button
+              type="button"
+              onClick={() => void handleSyncLive()}
+              disabled={isSyncing}
+              title={isZh ? '实时同步数据' : 'Sync Live Data'}
+              aria-label={isZh ? '实时同步数据' : 'Sync Live Data'}
+              className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-8 rounded-full flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
+            >
+              <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
+            </button>
             <button
               type="button"
               onClick={onClose}
