@@ -53,6 +53,7 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
   CalendarDays,
   Bell,
   Download,
@@ -152,6 +153,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [offlineReport, setOfflineReport] = useState<OfflineStorageReport | null>(null);
   const [vaultProgressText, setVaultProgressText] = useState<string | null>(null);
   const [isVaultBusy, setIsVaultBusy] = useState(false);
+  const [showJsonExportMenu, setShowJsonExportMenu] = useState(false);
+  const [showVaultExportMenu, setShowVaultExportMenu] = useState(false);
+  const jsonExportMenuRef = useRef<HTMLDivElement | null>(null);
+  const vaultExportMenuRef = useRef<HTMLDivElement | null>(null);
 
   const showNotice = useCallback((text: string, tone: NoticeTone = 'success', durationMs = 3200) => {
     if (noticeTimerRef.current !== null) {
@@ -176,6 +181,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       void refreshOfflineStorage();
     }
   }, [activeSection, refreshOfflineStorage]);
+
+  useEffect(() => {
+    if (!showJsonExportMenu && !showVaultExportMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (jsonExportMenuRef.current && !jsonExportMenuRef.current.contains(e.target as Node)) {
+        setShowJsonExportMenu(false);
+      }
+      if (vaultExportMenuRef.current && !vaultExportMenuRef.current.contains(e.target as Node)) {
+        setShowVaultExportMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [showJsonExportMenu, showVaultExportMenu]);
 
   useEffect(() => {
     return () => {
@@ -1141,30 +1160,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          {/* Group 3: Holiday Sync */}
+          {/* Group 3: Holiday Sync (Always single compact row across portrait & landscape) */}
           <div className="grid grid-cols-1 gap-3.5">
-            <div className={`${cardSurfaceClass} p-3.5 sm:p-4 flex flex-col justify-between gap-2.5`}>
-              <div>
-                <div className="text-xs font-extrabold text-neutral-900 dark:text-neutral-100">
+            <div className={`${cardSurfaceClass} px-3.5 py-2.5 sm:px-4 sm:py-3 flex flex-nowrap items-center justify-between gap-2.5`}>
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <span className="text-[13px] font-extrabold text-neutral-900 dark:text-neutral-100 truncate">
                   {t.holidayCnLabel}
-                </div>
-              </div>
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-neutral-100 dark:border-white/8">
-                <span className="text-[11px] font-mono tabular-nums text-neutral-500 truncate">
+                </span>
+                <span className="text-[11px] font-mono tabular-nums text-neutral-500 shrink-0">
                   {currentYear}
                 </span>
-                <button
-                  type="button"
-                  onClick={handleSyncHolidays}
-                  disabled={isSyncingHolidays || Boolean(settings.offlineMode)}
-                  title={settings.offlineMode ? ui.syncOfflineNotice : t.holidaySyncNow}
-                  aria-label={t.holidaySyncNow}
-                  className="min-w-[40px] min-h-[40px] px-3 rounded-xl bg-neutral-100 dark:bg-neutral-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-neutral-700 dark:text-neutral-200 hover:text-emerald-700 dark:hover:text-emerald-300 border border-neutral-200 dark:border-neutral-700 inline-flex items-center justify-center gap-1.5 text-xs font-bold transition-all active:scale-95 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed shrink-0"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingHolidays ? 'animate-spin' : ''}`} />
-                  <span className="hidden sm:inline whitespace-nowrap">{ui.refreshLabel}</span>
-                </button>
               </div>
+              <button
+                type="button"
+                onClick={handleSyncHolidays}
+                disabled={isSyncingHolidays || Boolean(settings.offlineMode)}
+                title={settings.offlineMode ? ui.syncOfflineNotice : t.holidaySyncNow}
+                aria-label={t.holidaySyncNow}
+                className="min-w-[36px] min-h-[36px] sm:min-h-[38px] px-2.5 sm:px-3 rounded-xl bg-neutral-100 dark:bg-neutral-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-neutral-700 dark:text-neutral-200 hover:text-emerald-700 dark:hover:text-emerald-300 border border-neutral-200 dark:border-neutral-700 inline-flex items-center justify-center gap-1.5 text-xs font-bold transition-all active:scale-95 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncingHolidays ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline whitespace-nowrap">{ui.refreshLabel}</span>
+              </button>
             </div>
           </div>
         </div>
@@ -1407,50 +1424,117 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-0.5">
-              <button
-                type="button"
-                onClick={handleExportData}
-                className="min-h-[42px] flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-xs active:scale-95 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{t.downloadJson}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleExportDataToFolder}
-                className="min-h-[42px] flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold transition-all shadow-xs active:scale-95 cursor-pointer"
-              >
-                <FolderDown className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{folderExportLabel}</span>
-              </button>
+            <div className="grid grid-cols-5 gap-1 sm:gap-2 pt-0.5">
+              {/* Merged: 下载备份 + 选择文件夹导出 */}
+              <div ref={jsonExportMenuRef} className="relative min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setShowJsonExportMenu((prev) => !prev)}
+                  title={`${t.downloadJson} / ${folderExportLabel}`}
+                  aria-label={`${t.downloadJson} / ${folderExportLabel}`}
+                  aria-expanded={showJsonExportMenu}
+                  className="w-full min-h-[44px] sm:min-h-[40px] flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 px-1 sm:px-2 py-1.5 sm:py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] sm:text-xs font-bold leading-tight text-center transition-all shadow-xs active:scale-95 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate max-w-full">
+                    {settings.language === 'zh-TW'
+                      ? '下載備份'
+                      : showChineseWorkdaysOption
+                      ? '下载备份'
+                      : 'Backup'}
+                  </span>
+                </button>
+                {showJsonExportMenu && (
+                  <div className="absolute start-0 top-full mt-1.5 z-30 min-w-[176px] rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-white/15 shadow-xl p-1 space-y-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowJsonExportMenu(false);
+                        void handleExportData();
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-start text-xs font-bold text-neutral-800 dark:text-neutral-100 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span className="truncate">{t.downloadJson}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowJsonExportMenu(false);
+                        void handleExportDataToFolder();
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-teal-50 dark:hover:bg-teal-950/40 text-start text-xs font-bold text-neutral-800 dark:text-neutral-100 cursor-pointer"
+                    >
+                      <FolderDown className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+                      <span className="truncate">{folderExportLabel}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
 
               <button
                 type="button"
                 onClick={handlePickAndImportJson}
-                className="min-h-[42px] flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 text-xs font-bold cursor-pointer transition-all border border-neutral-200 dark:border-neutral-700"
+                title={t.restoreJson}
+                aria-label={t.restoreJson}
+                className="min-h-[44px] sm:min-h-[40px] flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 px-1 sm:px-2 py-1.5 sm:py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 text-[10px] sm:text-xs font-bold leading-tight text-center cursor-pointer transition-all border border-neutral-200 dark:border-neutral-700 min-w-0"
               >
                 <Upload className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{t.restoreJson}</span>
+                <span className="truncate max-w-full">
+                  {settings.language === 'zh-TW'
+                    ? '還原備份'
+                    : showChineseWorkdaysOption
+                    ? '恢复备份'
+                    : 'Restore'}
+                </span>
               </button>
 
               <button
                 type="button"
                 onClick={handleExportIcs}
-                className="min-h-[42px] flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-all shadow-xs active:scale-95 cursor-pointer"
+                title={t.exportIcs}
+                aria-label={t.exportIcs}
+                className="min-h-[44px] sm:min-h-[40px] flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 px-1 sm:px-2 py-1.5 sm:py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[10px] sm:text-xs font-bold leading-tight text-center transition-all shadow-xs active:scale-95 cursor-pointer min-w-0"
               >
                 <Download className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{t.exportIcs}</span>
+                <span className="xl:hidden truncate max-w-full">
+                  {settings.language === 'zh-TW'
+                    ? '匯出ICS'
+                    : showChineseWorkdaysOption
+                    ? '导出ICS'
+                    : 'Exp ICS'}
+                </span>
+                <span className="hidden xl:inline truncate">
+                  {settings.language === 'zh-TW'
+                    ? '匯出iCalendar'
+                    : showChineseWorkdaysOption
+                    ? '导出iCalendar'
+                    : 'Export ICS'}
+                </span>
               </button>
 
               <button
                 type="button"
                 onClick={handlePickAndImportIcs}
-                className="min-h-[42px] flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 text-xs font-bold cursor-pointer transition-all border border-neutral-200 dark:border-neutral-700"
+                title={t.importIcs}
+                aria-label={t.importIcs}
+                className="min-h-[44px] sm:min-h-[40px] flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 px-1 sm:px-2 py-1.5 sm:py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 text-[10px] sm:text-xs font-bold leading-tight text-center cursor-pointer transition-all border border-neutral-200 dark:border-neutral-700 min-w-0"
               >
                 <Upload className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{t.importIcs}</span>
+                <span className="xl:hidden truncate max-w-full">
+                  {settings.language === 'zh-TW'
+                    ? '匯入ICS'
+                    : showChineseWorkdaysOption
+                    ? '导入ICS'
+                    : 'Imp ICS'}
+                </span>
+                <span className="hidden xl:inline truncate">
+                  {settings.language === 'zh-TW'
+                    ? '匯入iCalendar'
+                    : showChineseWorkdaysOption
+                    ? '导入iCalendar'
+                    : 'Import ICS'}
+                </span>
               </button>
 
               <button
@@ -1459,10 +1543,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   onResetSampleEvents();
                   showNotice(t.clearAll, 'success', 2500);
                 }}
-                className="min-h-[42px] flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/20 text-xs font-bold transition-all cursor-pointer"
+                title={t.clearAll}
+                aria-label={t.clearAll}
+                className="min-h-[44px] sm:min-h-[40px] flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 px-1 sm:px-2 py-1.5 sm:py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/20 text-[10px] sm:text-xs font-bold leading-tight text-center transition-all cursor-pointer min-w-0"
               >
                 <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{t.clearAll}</span>
+                <span className="xl:hidden truncate max-w-full">
+                  {showChineseWorkdaysOption ? '清空日程' : 'Clear'}
+                </span>
+                <span className="hidden xl:inline truncate">{t.clearAll}</span>
               </button>
             </div>
           </div>
@@ -1550,32 +1639,59 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-0.5">
-              <button
-                type="button"
-                disabled={isVaultBusy}
-                onClick={() => void handleExportFullVault(false)}
-                className="min-h-[42px] flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-bold transition-all shadow-xs active:scale-95 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">全量离线库导出 (.json)</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={isVaultBusy}
-                onClick={() => void handleExportFullVault(true)}
-                className="min-h-[42px] flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-bold transition-all shadow-xs active:scale-95 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">全量压缩备份 (.json.gz)</span>
-              </button>
+            <div className="grid grid-cols-2 gap-1.5 sm:gap-2 pt-0.5">
+              {/* Merged: 全量离线库导出 (.json) + 全量压缩备份 (.json.gz) */}
+              <div ref={vaultExportMenuRef} className="relative min-w-0">
+                <button
+                  type="button"
+                  disabled={isVaultBusy}
+                  onClick={() => setShowVaultExportMenu((prev) => !prev)}
+                  aria-expanded={showVaultExportMenu}
+                  className="w-full min-h-[42px] flex items-center justify-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-[11px] sm:text-xs font-bold transition-all shadow-xs active:scale-95 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">全量离线库导出</span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 shrink-0 transition-transform ${
+                      showVaultExportMenu ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+                {showVaultExportMenu && (
+                  <div className="absolute start-0 top-full mt-1.5 z-30 w-full min-w-[196px] rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-white/15 shadow-xl p-1 space-y-0.5">
+                    <button
+                      type="button"
+                      disabled={isVaultBusy}
+                      onClick={() => {
+                        setShowVaultExportMenu(false);
+                        void handleExportFullVault(false);
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-950/40 text-start text-xs font-bold text-neutral-800 dark:text-neutral-100 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                      <span className="truncate">全量离线库导出 (.json)</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isVaultBusy}
+                      onClick={() => {
+                        setShowVaultExportMenu(false);
+                        void handleExportFullVault(true);
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-start text-xs font-bold text-neutral-800 dark:text-neutral-100 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                      <span className="truncate">全量压缩备份 (.json.gz)</span>
+                    </button>
+                  </div>
+                )}
+              </div>
 
               <button
                 type="button"
                 disabled={isVaultBusy}
                 onClick={() => void handleImportFullVault()}
-                className="min-h-[42px] flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 disabled:opacity-60 text-neutral-800 dark:text-neutral-200 text-xs font-bold cursor-pointer transition-all border border-neutral-200 dark:border-neutral-700"
+                className="min-h-[42px] flex items-center justify-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 disabled:opacity-60 text-neutral-800 dark:text-neutral-200 text-[11px] sm:text-xs font-bold cursor-pointer transition-all border border-neutral-200 dark:border-neutral-700 min-w-0"
               >
                 <Upload className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">无上限恢复全量备份</span>

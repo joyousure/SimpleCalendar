@@ -1694,14 +1694,18 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
       const snap = await fetchLiveTravelSync(true);
       setTravelSync(snap);
       showToast(
-        isChineseLocale(settings.language)
+        travelMode === 'transit'
+          ? isChineseLocale(settings.language)
+            ? `联程接驳时刻状态已同步 (${snap.syncedAt})`
+            : `Hub transfer status synced (${snap.syncedAt})`
+          : isChineseLocale(settings.language)
           ? `12306 与民航时刻状态已同步 (${snap.syncedAt})`
           : `12306 & Aviation status synced (${snap.syncedAt})`
       );
     } finally {
       setIsTravelSyncing(false);
     }
-  }, [settings.language, showToast]);
+  }, [settings.language, showToast, travelMode]);
 
   const toggleTravelFavorite = (id: string) => {
     setTravelFavIds((prev) => {
@@ -2416,12 +2420,12 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
         <div key={activeTab} className="flex-1 min-h-0 flex flex-col animate-tool-expand pb-[74px] sm:pb-[86px] [@media(max-height:560px)]:pb-[62px]">
           <div
             style={sharedTransitionStyle(`hero-tool-${activeTab}`)}
-            className={`flex-1 min-h-0 overflow-hidden flex flex-col justify-between rounded-3xl bg-white/85 dark:bg-white/[0.06] backdrop-blur-2xl border border-white/85 dark:border-white/12 shadow-xs ${
+            className={`flex-1 min-h-0 overflow-hidden flex flex-col justify-between bg-white/85 dark:bg-white/[0.06] backdrop-blur-2xl border border-white/85 dark:border-white/12 shadow-xs ${
               isOpinionsDetail
-                ? 'p-2.5 sm:p-4 lg:p-5'
+                ? 'rounded-3xl p-2.5 sm:p-4 lg:p-5'
                 : activeTab === 'macro'
-                ? 'p-2 sm:p-3 lg:p-3.5 [@media(max-height:560px)]:p-1.5'
-                : 'p-2.5 sm:p-4 lg:p-5 [@media(max-height:560px)]:p-2'
+                ? 'rounded-2xl sm:rounded-3xl p-1.5 sm:p-3 lg:p-3.5 [@media(max-height:560px)]:p-1.5'
+                : 'rounded-3xl p-2.5 sm:p-4 lg:p-5 [@media(max-height:560px)]:p-2'
             }`}
           >
         {/* ================= TAB 1: 📈 股市能源 (3大独立分类卡片 + 点击展开Google财经交互图表) ================= */}

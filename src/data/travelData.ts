@@ -2079,7 +2079,7 @@ const ALL_HUB_TRANSIT_CATALOG: RawTransitRecord[] = [
     hubPairZh: '香港国际机场 HKG ➔ 西九龙高铁站 / 九龙 / 中环', hubPairTw: '香港國際機場 HKG ➔ 西九龍高鐵站 / 九龍 / 中環', hubPairEn: 'HKG Airport ➔ HK West Kowloon HSR / Central',
     modeIcon: 'rail', modeZh: '港铁机场快线 (Airport Express)', modeTw: '港鐵機場快綫 (Airport Express)', modeEn: 'MTR Airport Express',
     durationMin: '24', fare: 'HK$110', freqZh: '每 10 分钟', freqEn: 'Every 10m', hours: '05:54 – 00:48',
-    notesZh: '九龙站天桥步行直连12306香港西九龙高铁口岸，“一地两检”直通内地。', notesTw: '九龍站天橋步行直連西九龍高鐵口岸，支援預辦登機。', notesEn: 'Walkway from Kowloon Station directly links West Kowloon 12306 HSR.',
+    notesZh: '九龙站天桥步行直连香港西九龙高铁口岸，“一地两检”直通内地。', notesTw: '九龍站天橋步行直連西九龍高鐵口岸，支援預辦登機。', notesEn: 'Walkway from Kowloon Station directly links West Kowloon HSR.',
   },
   {
     id: 'mo-mfm-lrt', regionTag: 'hk_mo_tw', airportCode: 'MFM', railHub: '横琴口岸/拱北/珠海站',
@@ -2087,7 +2087,7 @@ const ALL_HUB_TRANSIT_CATALOG: RawTransitRecord[] = [
     hubPairZh: '澳门国际机场 MFM ➔ 氹仔/横琴口岸/拱北(珠海站)', hubPairTw: '澳門國際機場 MFM ➔ 氹仔/橫琴口岸/拱北(珠海站)', hubPairEn: 'Macau Airport (MFM) ➔ Hengqin / Gongbei / Zhuhai Rail',
     modeIcon: 'rail', modeZh: '澳门轻轨氹仔线 + 横琴/关闸口岸快线', modeTw: '澳門輕軌氹仔線 + 橫琴/關閘口岸快線', modeEn: 'Macau LRT Taipa Line + Cross-Border Bus',
     durationMin: '15–30', fare: 'MOP$6–12', freqZh: '每 7–10 分钟', freqEn: 'Every 7–10m', hours: '06:30 – 23:15',
-    notesZh: '轻轨直连横琴线及氹仔码头；经横琴/拱北口岸无缝接驳广珠城际珠海站。', notesTw: '輕軌直連橫琴線與碼頭，過關後無縫銜接珠海站高鐵。', notesEn: 'Macau LRT connects Hengqin/Taipa Ferry & Gongbei Gate to Zhuhai 12306 rail.',
+    notesZh: '轻轨直连横琴线及氹仔码头；经横琴/拱北口岸无缝接驳广珠城际珠海站。', notesTw: '輕軌直連橫琴線與碼頭，過關後無縫銜接珠海站高鐵。', notesEn: 'Macau LRT connects Hengqin/Taipa Ferry & Gongbei Gate to Zhuhai rail.',
   },
   {
     id: 'tw-tpe-mrt', regionTag: 'hk_mo_tw', airportCode: 'TPE', railHub: '台北车站/高铁路网',
@@ -2145,7 +2145,7 @@ const ALL_HUB_TRANSIT_CATALOG: RawTransitRecord[] = [
     hubPairZh: '天府国际机场 TFU ➔ 火车南站 / 成都东站', hubPairTw: '天府國際機場 TFU ➔ 火車南站 / 成都東站', hubPairEn: 'TFU Tianfu Airport ➔ Chengdu South / East HSR',
     modeIcon: 'rail', modeZh: '地铁 18 号线大站快车 + 成自宜高铁', modeTw: '地鐵 18 號線大站快車 + 高鐵站', modeEn: 'Metro Line 18 Express + Tianfu HSR',
     durationMin: '25–33', fare: '¥10', freqZh: '每 10 分钟', freqEn: 'Every 10m', hours: '06:00 – 23:30',
-    notesZh: '航站楼地下层即设12306“天府机场”高铁站及18号线快车。', notesTw: '航廈地下直通高鐵天府機場站與18號線快車。', notesEn: 'Built-in 12306 HSR station + Line 18 express directly beneath TFU.',
+    notesZh: '航站楼地下层即设“天府机场”高铁站及18号线快车。', notesTw: '航廈地下直通高鐵天府機場站與18號線快車。', notesEn: 'Built-in HSR station + Line 18 express directly beneath TFU.',
   },
   {
     id: 'hz-hgh-line19', regionTag: 'municipality_capital', airportCode: 'HGH', railHub: '杭州东/杭州西',
@@ -2193,7 +2193,7 @@ const ALL_HUB_TRANSIT_CATALOG: RawTransitRecord[] = [
     hubPairZh: '新郑机场 CGO ➔ 郑州东站 / 郑州航空港站', hubPairTw: '新鄭機場 CGO ➔ 鄭州東站 / 鄭州航空港站', hubPairEn: 'CGO Xinzheng Airport ➔ Zhengzhou East HSR',
     modeIcon: 'rail', modeZh: '郑机城际铁路（高铁动车）+ 城郊线', modeTw: '鄭機城際鐵路 + 城郊線', modeEn: 'Zhengji Intercity Rail + Metro',
     durationMin: '19', fare: '¥12', freqZh: '每 15 分钟', freqEn: 'Every 15m', hours: '06:15 – 22:45',
-    notesZh: 'GTC地下直乘12306郑机城际19分钟直抵米字形枢纽郑州东站。', notesTw: 'GTC地下直乘鄭機城際19分鐘抵達鄭州東站。', notesEn: '19m high-speed intercity shuttle straight into Zhengzhou East HSR.',
+    notesZh: 'GTC地下直乘郑机城际19分钟直抵米字形枢纽郑州东站。', notesTw: 'GTC地下直乘鄭機城際19分鐘抵達鄭州東站。', notesEn: '19m high-speed intercity shuttle straight into Zhengzhou East HSR.',
   },
   {
     id: 'km-kmg-line6', regionTag: 'municipality_capital', airportCode: 'KMG', railHub: '昆明南/昆明站',
@@ -2209,7 +2209,7 @@ const ALL_HUB_TRANSIT_CATALOG: RawTransitRecord[] = [
     hubPairZh: '正定机场 SJW ➔ 高铁正定机场站 / 石家庄站', hubPairTw: '正定機場 SJW ➔ 高鐵正定機場站 / 石家莊站', hubPairEn: 'SJW Zhengding Airport ➔ Zhengding Airport HSR / Shijiazhuang',
     modeIcon: 'rail', modeZh: '免费接驳巴士 + 京广高铁', modeTw: '免費接駁巴士 + 京廣高鐵', modeEn: 'Free Rail Shuttle + Beijing-Guangzhou HSR',
     durationMin: '14', fare: '¥14 (高铁)', freqZh: '配合航班', freqEn: 'Flight-synced', hours: '07:00 – 22:00',
-    notesZh: 'T2候机楼乘免费摆渡5分钟到高铁站，14分钟直抵石家庄站或60分钟赴京。', notesTw: '擺渡車直連正定機場高鐵站，空鐵聯運極速便捷。', notesEn: 'Free 5-min shuttle links terminal to 12306 Zhengding Airport HSR.',
+    notesZh: 'T2候机楼乘免费摆渡5分钟到高铁站，14分钟直抵石家庄站或60分钟赴京。', notesTw: '擺渡車直連正定機場高鐵站，空鐵聯運極速便捷。', notesEn: 'Free 5-min shuttle links terminal to Zhengding Airport HSR.',
   },
   {
     id: 'ty-tyn-metro', regionTag: 'municipality_capital', airportCode: 'TYN', railHub: '太原南',
@@ -2241,7 +2241,7 @@ const ALL_HUB_TRANSIT_CATALOG: RawTransitRecord[] = [
     hubPairZh: '龙嘉国际机场 CGQ ➔ 龙嘉高铁站 / 长春站', hubPairTw: '龍嘉國際機場 CGQ ➔ 龍嘉高鐵站 / 長春站', hubPairEn: 'CGQ Longjia Airport ➔ Longjia HSR / Changchun Rail',
     modeIcon: 'rail', modeZh: '长珲城际高铁（地下换乘通道）', modeTw: '長琿城際高鐵（地下直達通道）', modeEn: 'Changchun–Hunchun Intercity HSR',
     durationMin: '14', fare: '¥8.5', freqZh: '每 20–30 分钟', freqEn: 'Every 20–30m', hours: '06:30 – 22:00',
-    notesZh: '机场下负一层步行穿过地下连廊即可在12306龙嘉站乘高铁赴长春/吉林。', notesTw: '航廈負一層步行直通龍嘉高鐵站。', notesEn: 'Underground walkway leads straight from CGQ arrivals to Longjia 12306 HSR.',
+    notesZh: '机场下负一层步行穿过地下连廊即可在龙嘉站乘高铁赴长春/吉林。', notesTw: '航廈負一層步行直通龍嘉高鐵站。', notesEn: 'Underground walkway leads straight from CGQ arrivals to Longjia HSR.',
   },
   {
     id: 'hrb-hrb-bus', regionTag: 'municipality_capital', airportCode: 'HRB', railHub: '哈尔滨西/哈尔滨站',
@@ -2289,7 +2289,7 @@ const ALL_HUB_TRANSIT_CATALOG: RawTransitRecord[] = [
     hubPairZh: '吴圩国际机场 NNG ➔ 吴圩机场高铁站 / 南宁东', hubPairTw: '吳圩國際機場 NNG ➔ 吳圩機場高鐵站 / 南寧東', hubPairEn: 'NNG Wuxu Airport ➔ Wuxu Airport HSR / Nanning East',
     modeIcon: 'rail', modeZh: '南崇城际高铁（空铁联运地下直连）', modeTw: '南崇城際高鐵（空鐵聯運地下直連）', modeEn: 'Nanning-Chongzuo HSR (In-Terminal)',
     durationMin: '15–28', fare: '¥12–22', freqZh: '每 30 分钟', freqEn: 'Every 30m', hours: '07:00 – 22:30',
-    notesZh: '航站楼地下GTC直接进12306吴圩机场站，15分钟直达南宁站。', notesTw: 'GTC地下直連高鐵吳圩機場站，15分鐘至南寧站。', notesEn: 'Built-in 12306 HSR terminal under NNG airport linking Nanning Station.',
+    notesZh: '航站楼地下GTC直接进吴圩机场高铁站，15分钟直达南宁站。', notesTw: 'GTC地下直連高鐵吳圩機場站，15分鐘至南寧站。', notesEn: 'Built-in HSR terminal under NNG airport linking Nanning Station.',
   },
   {
     id: 'hk-hak-meilan', regionTag: 'municipality_capital', airportCode: 'HAK', railHub: '美兰高铁站/海口东',
@@ -2297,7 +2297,7 @@ const ALL_HUB_TRANSIT_CATALOG: RawTransitRecord[] = [
     hubPairZh: '美兰国际机场 HAK ➔ 美兰高铁站 / 海口东站', hubPairTw: '美蘭國際機場 HAK ➔ 美蘭高鐵站 / 海口東站', hubPairEn: 'HAK Meilan Airport ➔ Meilan HSR / Haikou East',
     modeIcon: 'rail', modeZh: '海南环岛高铁（航站楼地下站）', modeTw: '海南環島高鐵（航廈地下站）', modeEn: 'Hainan Ring HSR (Meilan Station)',
     durationMin: '9', fare: '¥4–10', freqZh: '每 12 分钟', freqEn: 'Every 12m', hours: '06:40 – 23:00',
-    notesZh: '全国最便捷空铁换乘之一，美兰机场航站楼下楼直上环岛高铁去海口东/三亚。', notesTw: '美蘭機場下樓即達12306環島高鐵，直達海口東與三亞。', notesEn: 'Seamless vertical transfer from HAK terminal to Hainan Ring 12306 HSR.',
+    notesZh: '全国最便捷空铁换乘之一，美兰机场航站楼下楼直上环岛高铁去海口东/三亚。', notesTw: '美蘭機場下樓即達環島高鐵，直達海口東與三亞。', notesEn: 'Seamless vertical transfer from HAK terminal to Hainan Ring HSR.',
   },
   {
     id: 'gy-kwe-line2', regionTag: 'municipality_capital', airportCode: 'KWE', railHub: '龙洞堡站/贵阳北',
@@ -2305,7 +2305,7 @@ const ALL_HUB_TRANSIT_CATALOG: RawTransitRecord[] = [
     hubPairZh: '龙洞堡国际机场 KWE ➔ 龙洞堡高铁站 / 贵阳北站', hubPairTw: '龍洞堡國際機場 KWE ➔ 龍洞堡高鐵站 / 貴陽北站', hubPairEn: 'KWE Airport ➔ Longdongbao HSR / Guiyang North',
     modeIcon: 'rail', modeZh: '地铁 2 号线 + 贵广高铁（地下站）', modeTw: '地鐵 2 號線 + 貴廣高鐵地下站', modeEn: 'Metro Line 2 + Guiguang HSR',
     durationMin: '15–35', fare: '¥5–9', freqZh: '每 6 分钟', freqEn: 'Every 6m', hours: '06:20 – 23:00',
-    notesZh: '航站楼负二层直通12306龙洞堡高铁站与地铁2号线。', notesTw: '航廈負二層直達12306高鐵站與地鐵2號線。', notesEn: 'T2/T3 basement connects directly to Longdongbao HSR and Metro.',
+    notesZh: '航站楼负二层直通龙洞堡高铁站与地铁2号线。', notesTw: '航廈負二層直達龍洞堡高鐵站與地鐵2號線。', notesEn: 'T2/T3 basement connects directly to Longdongbao HSR and Metro.',
   },
   {
     id: 'ls-lxa-rail', regionTag: 'municipality_capital', airportCode: 'LXA', railHub: '拉萨站',
@@ -2321,7 +2321,7 @@ const ALL_HUB_TRANSIT_CATALOG: RawTransitRecord[] = [
     hubPairZh: '中川国际机场 LHW ➔ 兰州西站 / 兰州站', hubPairTw: '中川國際機場 LHW ➔ 蘭州西站 / 蘭州站', hubPairEn: 'LHW Zhongchuan Airport ➔ Lanzhou West / Lanzhou',
     modeIcon: 'rail', modeZh: '兰中城际动车（中川机场地下站）', modeTw: '蘭中城際動車（機場地下站）', modeEn: 'Lanzhou–Zhongchuan Intercity CRH',
     durationMin: '42', fare: '¥18.5', freqZh: '每 25 分钟', freqEn: 'Every 25m', hours: '06:40 – 23:20',
-    notesZh: '机场T2地下交通中心直接乘12306 C字头城际赴兰州西、兰州站。', notesTw: '航廈地下乘C字頭城際直達蘭州西高鐵站。', notesEn: '12306 intercity trains beneath T2 run straight to Lanzhou West.',
+    notesZh: '机场T2地下交通中心直接乘C字头城际赴兰州西、兰州站。', notesTw: '航廈地下乘C字頭城際直達蘭州西高鐵站。', notesEn: 'Intercity trains beneath T2 run straight to Lanzhou West.',
   },
   {
     id: 'xn-xnn-bus', regionTag: 'municipality_capital', airportCode: 'XNN', railHub: '西宁站',
@@ -2337,7 +2337,7 @@ const ALL_HUB_TRANSIT_CATALOG: RawTransitRecord[] = [
     hubPairZh: '河东国际机场 INC ➔ 河东机场高铁站 / 银川站', hubPairTw: '河東國際機場 INC ➔ 河東機場高鐵站 / 銀川站', hubPairEn: 'INC Hedong Airport ➔ Hedong Airport HSR / Yinchuan',
     modeIcon: 'rail', modeZh: '银西高铁（航站楼负一层高铁站）', modeTw: '銀西高鐵（航廈地下高鐵站）', modeEn: 'Yinchuan–Xi’an HSR (Airport Station)',
     durationMin: '14', fare: '¥10', freqZh: '每 30 分钟', freqEn: 'Every 30m', hours: '07:00 – 22:00',
-    notesZh: '12306直接购票至“河东机场”站，与航站楼地下无缝相连直通银川/西安。', notesTw: '航廈地下直連12306河東機場高鐵站，14分鐘到銀川站。', notesEn: 'Direct 12306 HSR terminal beneath INC connects Yinchuan & Xi’an.',
+    notesZh: '可直接购票至“河东机场”站，与航站楼地下无缝相连直通银川/西安。', notesTw: '航廈地下直連河東機場高鐵站，14分鐘到銀川站。', notesEn: 'Direct HSR terminal beneath INC connects Yinchuan & Xi’an.',
   },
   {
     id: 'wlmq-urc-line1', regionTag: 'municipality_capital', airportCode: 'URC', railHub: '乌鲁木齐站',
@@ -2379,7 +2379,7 @@ const ALL_HUB_TRANSIT_CATALOG: RawTransitRecord[] = [
     hubPairZh: '万象瓦岱国际机场 VTE ➔ 中老铁路万象站', hubPairTw: '萬象瓦岱國際機場 VTE ➔ 中寮鐵路萬象站', hubPairEn: 'Vientiane Airport (VTE) ➔ LCR Vientiane Rail Station',
     modeIcon: 'bus', modeZh: '万象机场–火车站接驳专车 (中老铁路)', modeTw: '萬象機場–火車站接駁專車', modeEn: 'LCR Airport–Railway Express',
     durationMin: '35', fare: '₭40,000', freqZh: '配合国际班次', freqEn: 'Train-synced', hours: '06:30 – 20:30',
-    notesZh: '对接12306每日D887/D888次昆明南⇄万象国际旅客列车。', notesTw: '對接每日昆明南⇄萬象12306國際旅客列車。', notesEn: 'Synced with daily D887/D888 Kunming South ⇄ Vientiane international trains.',
+    notesZh: '对接每日D887/D888次昆明南⇄万象国际旅客列车。', notesTw: '對接每日昆明南⇄萬象國際旅客列車。', notesEn: 'Synced with daily D887/D888 Kunming South ⇄ Vientiane international trains.',
   },
 ];
 
