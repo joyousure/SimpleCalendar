@@ -3592,6 +3592,12 @@ interface TriSourceEnvelope {
     yoy: number;
     history: Array<{ period: string; value: number }>;
   };
+  indVa?: {
+    period: string;
+    yoy: number;
+    accYoy?: number;
+    history: Array<{ period: string; value: number }>;
+  };
   tsf?: {
     period: string;
     releaseDate?: string;
@@ -3631,7 +3637,7 @@ export async function fetchTriSourceMacroEnvelope(forceRefresh: boolean = false)
     const res = await fetchWithTimeout(
       `/api/macro/tri-source${forceRefresh ? '?force=1' : ''}`,
       { cache: 'no-store' },
-      7500
+      11000
     );
     if (!res.ok) return null;
     const json = (await res.json()) as TriSourceEnvelope;
@@ -6098,7 +6104,24 @@ function buildMatrixEvaluation(dataset: MajorMacroMatrixDataset): {
   headlineNote: string;
   regimeSummary: string;
 } {
-  const latestColName = dataset.columns[dataset.highlightColIndex] || '10月';
+  const lastNonNullIndices: number[] = [];
+  dataset.groups.forEach((grp) => {
+    grp.rows.forEach((row) => {
+      for (let i = row.values.length - 1; i >= 0; i--) {
+        if (typeof row.values[i] === 'number' && Number.isFinite(row.values[i])) {
+          lastNonNullIndices.push(i);
+          break;
+        }
+      }
+    });
+  });
+  let broadLatestIdx = dataset.highlightColIndex;
+  if (lastNonNullIndices.length > 0) {
+    const counts = new Map<number, number>();
+    lastNonNullIndices.forEach((idx) => counts.set(idx, (counts.get(idx) || 0) + 1));
+    broadLatestIdx = Array.from(counts.entries()).sort((a, b) => b[1] - a[1])[0][0];
+  }
+  const latestColName = dataset.columns[broadLatestIdx] || dataset.columns[dataset.highlightColIndex] || '10月';
   const highs: Array<{ name: string; val: string }> = [];
   const lows: Array<{ name: string; val: string }> = [];
   let indLatest = 4.8;
@@ -6143,7 +6166,7 @@ function buildMatrixEvaluation(dataset: MajorMacroMatrixDataset): {
       ? `${lows.length >= 4 ? `投资与核心CPI/地产等${lows.length}项` : lows.map((l) => l.name).join('、')}创近一年新低`
       : '各分项整体延续分化修复';
 
-  const headlineNote = `单位：%，PMI为指数；${latestColName}${highDesc}，${lowDesc}`;
+  const headlineNote = `单位：%，PMI为指数；截至${latestColName}，${highDesc}，${lowDesc}`;
 
   const demandProfile =
     exportsLatest > 15 && importsLatest > 15
@@ -6629,6 +6652,8 @@ export async function fetchLiveMajorMacroMatrix(
   const ppiMap = new Map<string, number>();
   const pmiMap = new Map<string, number>();
   const retailMap = new Map<string, number>();
+  const indVaMap = new Map<string, number>();
+  const cn10yMap = new Map<string, number>();
 
   const [triEnvelope] = await Promise.all([
     fetchTriSourceMacroEnvelope(forceRefresh),
@@ -6713,11 +6738,51 @@ export async function fetchLiveMajorMacroMatrix(
           });
         } catch {}
       })(),
+      (async () => {
+        try {
+          const res = await fetchWithTimeout(
+            `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_ECONOMY_INDUS_GROW&columns=REPORT_DATE,BASE_SAME&pageSize=18&sortColumns=REPORT_DATE&sortTypes=-1${cbQuery}`,
+            { cache: 'no-store' },
+            6500
+          );
+          if (!res.ok) return;
+          const json = await res.json();
+          const rows = Array.isArray(json?.result?.data) ? json.result.data : [];
+          rows.forEach((r: Record<string, unknown>) => {
+            const pk = String(r.REPORT_DATE || '').slice(0, 7);
+            const v = parsePublishedMacroNumber(r.BASE_SAME);
+            if (pk && v !== null) {
+              indVaMap.set(pk, Number(v.toFixed(1)));
+              if (pk.endsWith('-02')) indVaMap.set(`${pk.slice(0, 4)}-01~02`, Number(v.toFixed(1)));
+            }
+          });
+        } catch {}
+      })(),
+      (async () => {
+        try {
+          const res = await fetchWithTimeout(
+            `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPTA_WEB_TREASURYYIELD&columns=SOLAR_DATE,EMM00166466&pageSize=300&sortColumns=SOLAR_DATE&sortTypes=-1${cbQuery}`,
+            { cache: 'no-store' },
+            6500
+          );
+          if (!res.ok) return;
+          const json = await res.json();
+          const rows = Array.isArray(json?.result?.data) ? json.result.data : [];
+          [...rows].reverse().forEach((r: Record<string, unknown>) => {
+            const pk = String(r.SOLAR_DATE || '').slice(0, 7);
+            const v = parsePublishedMacroNumber(r.EMM00166466);
+            if (pk >= '2016-01' && v !== null && v > 0.5 && v < 6.0) {
+              const rounded = Number(v.toFixed(2));
+              cn10yMap.set(pk, rounded);
+              if (pk.endsWith('-02')) cn10yMap.set(`${pk.slice(0, 4)}-01~02`, rounded);
+            }
+          });
+        } catch {}
+      })(),
     ]),
   ]);
 
   const tsfMap = new Map<string, number>();
-  const cn10yMap = new Map<string, number>();
 
   if (triEnvelope) {
     if (cpiMap.size === 0 && triEnvelope.cpi?.history) {
@@ -6744,6 +6809,12 @@ export async function fetchLiveMajorMacroMatrix(
         if (pt.period.endsWith('-02')) retailMap.set(`${pt.period.slice(0, 4)}-01~02`, pt.value);
       });
     }
+    if (indVaMap.size === 0 && triEnvelope.indVa?.history) {
+      triEnvelope.indVa.history.forEach((pt) => {
+        indVaMap.set(pt.period, pt.value);
+        if (pt.period.endsWith('-02')) indVaMap.set(`${pt.period.slice(0, 4)}-01~02`, pt.value);
+      });
+    }
     if (triEnvelope.tsf?.history) {
       triEnvelope.tsf.history.forEach((pt) => {
         tsfMap.set(pt.period, Number(pt.value.toFixed(1)));
@@ -6753,7 +6824,7 @@ export async function fetchLiveMajorMacroMatrix(
     if (triEnvelope.tsf?.period && typeof triEnvelope.tsf.yoy === 'number') {
       tsfMap.set(triEnvelope.tsf.period, Number(triEnvelope.tsf.yoy.toFixed(1)));
     }
-    if (triEnvelope.cn10y?.history) {
+    if (cn10yMap.size === 0 && triEnvelope.cn10y?.history) {
       triEnvelope.cn10y.history.forEach((pt) => {
         cn10yMap.set(pt.period, Number(pt.value.toFixed(2)));
         if (pt.period.endsWith('-02')) cn10yMap.set(`${pt.period.slice(0, 4)}-01~02`, Number(pt.value.toFixed(2)));
@@ -6762,9 +6833,9 @@ export async function fetchLiveMajorMacroMatrix(
     base.sourceLine = `数据来源：${buildReconciledSourceLabel('国家统计局 · 央行 · 海关总署 · 中债', triEnvelope.channels || [])}`;
   }
 
-  // Check if official CPI/PPI/PMI has published a newer month beyond base ('2026-10')
+  // Check if official NBS/Customs indicators have published a newer month beyond base ('2026-10')
   const latestPublished = Array.from(
-    new Set([...cpiMap.keys(), ...ppiMap.keys(), ...pmiMap.keys()])
+    new Set([...cpiMap.keys(), ...ppiMap.keys(), ...pmiMap.keys(), ...indVaMap.keys(), ...retailMap.keys()])
   )
     .filter((k) => /^\d{4}-\d{2}$/.test(k))
     .sort()
@@ -6808,6 +6879,7 @@ export async function fetchLiveMajorMacroMatrix(
     }
   };
 
+  applySeriesMap('ind_va', indVaMap);
   applySeriesMap('cpi_row', cpiMap);
   applySeriesMap('ppi_row', ppiMap);
   applySeriesMap('mfg_pmi', pmiMap);

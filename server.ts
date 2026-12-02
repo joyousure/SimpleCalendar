@@ -29,7 +29,8 @@ const OFFICIAL_ENDPOINTS = {
   ppi: 'https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_ECONOMY_PPI&columns=REPORT_DATE,TIME,BASE,BASE_SAME&pageSize=140&sortColumns=REPORT_DATE&sortTypes=-1',
   pmi: 'https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_ECONOMY_PMI&columns=REPORT_DATE,TIME,MAKE_INDEX,NMAKE_INDEX&pageSize=140&sortColumns=REPORT_DATE&sortTypes=-1',
   rscg: 'https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_ECONOMY_TOTAL_RETAIL&columns=REPORT_DATE,TIME,RETAIL_TOTAL,RETAIL_TOTAL_SAME,RETAIL_TOTAL_ACCUMULATE&pageSize=140&sortColumns=REPORT_DATE&sortTypes=-1',
-  treasury: 'https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPTA_WEB_TREASURYYIELD&columns=SOLAR_DATE,EMM00166462,EMM00166466,EMM00166469,EMG00001306,EMG00001310,EMG00001312&pageSize=120&sortColumns=SOLAR_DATE&sortTypes=-1',
+  indVa: 'https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_ECONOMY_INDUS_GROW&columns=REPORT_DATE,TIME,BASE_SAME,BASE_ACCUMULATE&pageSize=140&sortColumns=REPORT_DATE&sortTypes=-1',
+  treasury: 'https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPTA_WEB_TREASURYYIELD&columns=SOLAR_DATE,EMM00166462,EMM00166466,EMM00166469,EMG00001306,EMG00001310,EMG00001312&pageSize=300&sortColumns=SOLAR_DATE&sortTypes=-1',
   rmbLoan: 'https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_ECONOMY_RMB_LOAN&columns=REPORT_DATE,LOAN_TOTAL,LOAN_SAME&pageSize=48&sortColumns=REPORT_DATE&sortTypes=-1',
   moneySupply: 'https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_ECONOMY_CURRENCY_SUPPLY&columns=REPORT_DATE,BASIC_CURRENCY_SAME,CURRENCY_SAME&pageSize=48&sortColumns=REPORT_DATE&sortTypes=-1',
   pbcReportsIndex: 'https://www.pbc.gov.cn/diaochatongjisi/116219/116225/index.html',
@@ -91,6 +92,12 @@ export interface TriSourceSnapshot {
     totalTrillion?: number;
     accTrillion?: number;
     yoy: number;
+    history: TriSourceSeriesPoint[];
+  };
+  indVa?: {
+    period: string;
+    yoy: number;
+    accYoy?: number;
     history: TriSourceSeriesPoint[];
   };
   tsf?: {
@@ -368,6 +375,7 @@ async function buildTriSourceSnapshot(): Promise<TriSourceSnapshot> {
     ppiRes,
     pmiRes,
     rscgRes,
+    indVaRes,
     treasuryRes,
     usTreasuryCsvRes,
     pbcShrzIndexRes,
@@ -381,14 +389,15 @@ async function buildTriSourceSnapshot(): Promise<TriSourceSnapshot> {
     fetchJsonSafe(OFFICIAL_ENDPOINTS.ppi),
     fetchJsonSafe(OFFICIAL_ENDPOINTS.pmi),
     fetchJsonSafe(OFFICIAL_ENDPOINTS.rscg),
+    fetchJsonSafe(OFFICIAL_ENDPOINTS.indVa),
     fetchJsonSafe(OFFICIAL_ENDPOINTS.treasury),
     fetchTextSafe(OFFICIAL_ENDPOINTS.usTreasuryCsv),
-    fetchTextBufferAware(OFFICIAL_ENDPOINTS.pbcShrzIndex2026),
-    fetchTextBufferAware(OFFICIAL_ENDPOINTS.pbcReportsIndex),
-    fetchJsonSafe(MEDIA_ENDPOINTS.yicaiLatest),
-    fetchJsonSafe(MEDIA_ENDPOINTS.yicaiMacroSearch),
-    fetchTextSafe(MEDIA_ENDPOINTS.wsjChinaRss),
-    fetchTextSafe(MEDIA_ENDPOINTS.wsjEconomyRss),
+    fetchTextBufferAware(OFFICIAL_ENDPOINTS.pbcShrzIndex2026, 4000),
+    fetchTextBufferAware(OFFICIAL_ENDPOINTS.pbcReportsIndex, 4000),
+    fetchJsonSafe(MEDIA_ENDPOINTS.yicaiLatest, 4000),
+    fetchJsonSafe(MEDIA_ENDPOINTS.yicaiMacroSearch, 4000),
+    fetchTextSafe(MEDIA_ENDPOINTS.wsjChinaRss, 4000),
+    fetchTextSafe(MEDIA_ENDPOINTS.wsjEconomyRss, 4000),
   ]);
 
   const officialOk =
@@ -396,6 +405,7 @@ async function buildTriSourceSnapshot(): Promise<TriSourceSnapshot> {
     ppiRes.ok ||
     pmiRes.ok ||
     rscgRes.ok ||
+    indVaRes.ok ||
     treasuryRes.ok ||
     usTreasuryCsvRes.ok ||
     pbcShrzIndexRes.ok ||
@@ -554,6 +564,24 @@ async function buildTriSourceSnapshot(): Promise<TriSourceSnapshot> {
     };
   }
 
+  // Official Industrial Value Added (YoY)
+  const indVaRows = ((indVaRes.data as { result?: { data?: Record<string, unknown>[] } })?.result?.data || [])
+    .filter((r) => String(r.REPORT_DATE || '').slice(0, 7) >= '2016-01' && inRange(toNum(r.BASE_SAME), -30, 45));
+  if (indVaRows.length > 0) {
+    const latest = indVaRows[0];
+    const yoy = toNum(latest.BASE_SAME)!;
+    const accYoy = toNum(latest.BASE_ACCUMULATE);
+    snapshot.indVa = {
+      period: String(latest.REPORT_DATE || '').slice(0, 7),
+      yoy: Number(yoy.toFixed(1)),
+      accYoy: accYoy !== null ? Number(accYoy.toFixed(1)) : undefined,
+      history: [...indVaRows].reverse().map((r) => ({
+        period: String(r.REPORT_DATE || '').slice(0, 7),
+        value: Number(toNum(r.BASE_SAME)!.toFixed(1)),
+      })),
+    };
+  }
+
   // Official PBOC TSF Stock & YoY extraction (with Yicai + WSJ Chinese media corroboration)
   let officialPbcTsf: ParsedPbcTsfResult | null = null;
   let officialPbcReleaseDate: string | undefined;
@@ -592,7 +620,7 @@ async function buildTriSourceSnapshot(): Promise<TriSourceSnapshot> {
     ].filter((p) => !p.includes('..'));
     if (htmPaths.length > 0) {
       const htmPages = await Promise.all(
-        htmPaths.slice(0, 4).map((p) => fetchTextBufferAware(`https://www.pbc.gov.cn${p}`, 6500))
+        htmPaths.slice(0, 4).map((p) => fetchTextBufferAware(`https://www.pbc.gov.cn${p}`, 4000))
       );
       for (const page of htmPages) {
         if (!page.ok) continue;
@@ -611,7 +639,7 @@ async function buildTriSourceSnapshot(): Promise<TriSourceSnapshot> {
     latestReportPeriod &&
     (!officialPbcTsf || latestReportPeriod > officialPbcTsf.period)
   ) {
-    const repArticle = await fetchTextBufferAware(`https://www.pbc.gov.cn${latestReportHref}`, 6000);
+    const repArticle = await fetchTextBufferAware(`https://www.pbc.gov.cn${latestReportHref}`, 4000);
     if (repArticle.ok && repArticle.text) {
       const cleanTxt = repArticle.text.replace(/<[^>]+>/g, '').replace(/\s+/g, '');
       const mRepStock = cleanTxt.match(

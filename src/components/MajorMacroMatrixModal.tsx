@@ -158,6 +158,22 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
     }
     setDataset(loadCachedMajorMacroMatrix());
     syncMatrix(true);
+
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void syncMatrix(true);
+      }
+    }, 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void syncMatrix(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [open, syncMatrix]);
 
   useEffect(() => {
@@ -243,7 +259,7 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
       aria-label={titleText}
       className={
         embedded
-          ? 'econ-modal-cq w-full h-full min-h-0 flex flex-col justify-between overflow-hidden gap-1 sm:gap-1.5 [@media(max-height:560px)]:gap-1'
+          ? 'econ-modal-cq w-full flex-1 h-full min-h-0 flex flex-col justify-between overflow-hidden gap-1 sm:gap-1.5 [@media(max-height:560px)]:gap-1'
           : 'econ-modal-cq w-full max-w-6xl h-[min(860px,calc(100dvh-0.7rem-env(safe-area-inset-top)-env(safe-area-inset-bottom)))] sm:h-[min(820px,calc(100dvh-1.5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom)))] flex flex-col justify-between overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/85 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2 sm:p-3.5 [@media(max-height:560px)]:p-2 gap-1 sm:gap-1.5 [@media(max-height:560px)]:gap-1 animate-modal-sheet'
       }
     >
