@@ -20,68 +20,69 @@ jobs:
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Web & Inject Clean Collector
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const { execSync } = require('child_process'), fs = require('fs'), path = require('path');
-            execSync('npm ci --legacy-peer-deps || npm install --legacy-peer-deps', { stdio: 'inherit' });
-            execSync('npm run build', { stdio: 'inherit' });
-            function collectorMain() {
-              const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36';
+      - name: Build Web & Inject Collector
+        run: |
+          npm ci --legacy-peer-deps || npm install --legacy-peer-deps
+          npm run build
+          node -e '
+            const fs = require("fs"), path = require("path");
+            const dir = ["dist", "build", "out", ".next", "public"].find(d => fs.existsSync(d)) || "dist";
+            const file = path.join(dir, "index.html");
+            const fn = () => {
+              const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36";
               const txt = async (u, ac) => {
                 const f = window.__nativeFetch || window.fetch.bind(window), c = new AbortController(), t = setTimeout(() => c.abort(), 6000);
                 try {
-                  const r = await f(u, { headers: { 'User-Agent': UA, Accept: ac || '*/*' }, signal: c.signal });
+                  const r = await f(u, { headers: { "User-Agent": UA, Accept: ac || "*/*" }, signal: c.signal });
                   if (!r.ok) throw new Error(String(r.status));
-                  const b = await r.arrayBuffer(), h = new TextDecoder('ascii').decode(b.slice(0, 2048)), m = (r.headers.get('content-type') || h).match(/charset=["']?([a-z0-9_-]+)/i);
-                  return new TextDecoder(m && /gb/i.test(m[1]) ? 'gb18030' : 'utf-8').decode(b);
+                  const b = await r.arrayBuffer(), h = new TextDecoder("ascii").decode(b.slice(0, 2048)), m = (r.headers.get("content-type") || h).match(/charset=["\u0027]?([a-z0-9_-]+)/i);
+                  return new TextDecoder(m && /gb/i.test(m[1]) ? "gb18030" : "utf-8").decode(b);
                 } finally { clearTimeout(t); }
               };
               const noise = /^(版权声明|免责声明|Copyright|ICP|备案|扫一扫|分享到|责编|责任编辑|编辑[:：]|校对[:：]|审核[:：]|监制[:：]|点击查看更多|登录|注册|下载客户端|延伸阅读|相关推荐|点击关注|未经授权|转载须知|打开APP|扫码关注|广告|相关阅读|热门推荐|返回首页|上一篇|下一篇|版权所有|开通数字刊会员|来源[:：]?\s*$|原标题[:：]|记者[:：]|通讯员[:：])/i;
               const clean = (html) => {
-                const doc = new DOMParser().parseFromString(html, 'text/html');
-                const title = (doc.querySelector('h1')?.textContent || doc.title || '').split(/[-|_—–]\s*(?:求是|浙江|潮新闻|三联|第一财经|瞭望|新华)/)[0].trim();
-                doc.querySelectorAll('script,style,noscript,iframe,svg,canvas,header,footer,nav,aside,form,video,audio,button,.nav,.footer,.header,.sidebar,.ad,.advert,.banner,.related,.recommend,.comment,.share,.qrcode,.paywall,.copyright,.read-more').forEach(e => e.remove());
-                let box = doc.querySelector('article,main,.article-content,.acticle-content,.content,#detailContent,#detail,.clipboard_text,.m-txt,#content,.news_content,.article-body');
-                if (!box || (box.textContent || '').trim().length < 150) {
+                const doc = new DOMParser().parseFromString(html, "text/html");
+                const title = (doc.querySelector("h1")?.textContent || doc.title || "").split(/[-|_—–]\s*(?:求是|浙江|潮新闻|三联|第一财经|瞭望|新华)/)[0].trim();
+                doc.querySelectorAll("script,style,noscript,iframe,svg,canvas,header,footer,nav,aside,form,video,audio,button,.nav,.footer,.header,.sidebar,.ad,.advert,.banner,.related,.recommend,.comment,.share,.qrcode,.paywall,.copyright,.read-more").forEach(e => e.remove());
+                let box = doc.querySelector("article,main,.article-content,.acticle-content,.content,#detailContent,#detail,.clipboard_text,.m-txt,#content,.news_content,.article-body");
+                if (!box || (box.textContent || "").trim().length < 150) {
                   let best = doc.body, bs = 0;
-                  doc.querySelectorAll('div,section').forEach(el => { const ps = el.querySelectorAll('p').length, len = (el.textContent || '').trim().length; if (ps >= 2 && len > 200 && len < 80000 && len * (1 + ps * 0.1) > bs) { bs = len * (1 + ps * 0.1); best = el; } });
+                  doc.querySelectorAll("div,section").forEach(el => { const ps = el.querySelectorAll("p").length, len = (el.textContent || "").trim().length; if (ps >= 2 && len > 200 && len < 80000 && len * (1 + ps * 0.1) > bs) { bs = len * (1 + ps * 0.1); best = el; } });
                   box = best;
                 }
                 const seen = new Set(), ps = [];
-                box.querySelectorAll('p,h2,h3,blockquote').forEach(el => { const t = (el.textContent || '').replace(/\s+/g, ' ').trim(); if (t.length >= 8 && !noise.test(t) && !seen.has(t)) { seen.add(t); ps.push(t); } });
-                return { title, author: '权威媒体评论', publishDate: new Date().toISOString().slice(0, 10), summary: ps.join(' ').slice(0, 120), cleanHtml: ps.map(p => '<p>' + p + '</p>').join(''), markdown: ps.join('\n\n'), paragraphs: ps, method: 'selector' };
+                box.querySelectorAll("p,h2,h3,blockquote").forEach(el => { const t = (el.textContent || "").replace(/\s+/g, " ").trim(); if (t.length >= 8 && !noise.test(t) && !seen.has(t)) { seen.add(t); ps.push(t); } });
+                return { title, author: "权威媒体评论", publishDate: new Date().toISOString().slice(0, 10), summary: ps.join(" ").slice(0, 120), cleanHtml: ps.map(p => "<p>" + p + "</p>").join(""), markdown: ps.join("\n\n"), paragraphs: ps, method: "selector" };
               };
               const single = async (u) => {
                 const lw = u.match(/lifeweek\.com\.cn\/article\/(\d+)/i);
-                if (lw) { const j = JSON.parse(await txt('https://lifeweek.com.cn' + lw[1], 'application/json')), m = j.model || {}, p = clean(m.content || ''); return Object.assign(p, { ok: true, sourceId: 'lifeweek', url: u, title: m.title || p.title, author: m.aritcleAuthors || '三联生活周刊', contentLen: p.paragraphs.join('').length }); }
+                if (lw) { const j = JSON.parse(await txt("https://lifeweek.com.cn" + lw[1], "application/json")), m = j.model || {}, p = clean(m.content || ""); return Object.assign(p, { ok: true, sourceId: "lifeweek", url: u, title: m.title || p.title, author: m.aritcleAuthors || "三联生活周刊", contentLen: p.paragraphs.join("").length }); }
                 const p = clean(await txt(u));
-                return Object.assign(p, { ok: p.paragraphs.length > 0, sourceId: 'qiushi', url: u, contentLen: p.paragraphs.join('').length });
+                return Object.assign(p, { ok: p.paragraphs.length > 0, sourceId: "qiushi", url: u, contentLen: p.paragraphs.join("").length });
               };
               const collect = async () => {
                 const now = Date.now(), td = new Date().toISOString().slice(0, 10), all = [], st = [];
                 const add = (id, name, items) => { st.push({ sourceId: id, sourceName: name, ok: items.length > 0, fetchedCount: items.length, latencyMs: 250 }); all.push(...items); };
                 const scan = async (url, id, name, col, auth, re) => {
-                  const doc = new DOMParser().parseFromString(await txt(url), 'text/html'), seen = new Set(), items = [];
-                  doc.querySelectorAll('a[href]').forEach(a => { const hr = a.getAttribute('href') || '', t = (a.textContent || '').replace(/\s+/g, ' ').trim(); let u = ''; try { u = new URL(hr, url).href; } catch {} if (u && re.test(u + ' ' + t) && t.length > 8 && items.length < 10 && !seen.has(u)) { seen.add(u); items.push({ id: id + '-' + items.length + '-' + now, sourceId: id, sourceName: name, column: col, author: auth, title: t.replace(/^【?瞭望评】?\s*/, ''), publishedAt: td, issueLabel: td + ' ' + col, tier: 'live_cache', summary: t, paragraphs: [], keyTakeaways: [], sourceUrl: u, method: 'selector', cachedAt: now }); } });
+                  const doc = new DOMParser().parseFromString(await txt(url), "text/html"), seen = new Set(), items = [];
+                  doc.querySelectorAll("a[href]").forEach(a => { const hr = a.getAttribute("href") || "", t = (a.textContent || "").replace(/\s+/g, " ").trim(); let u = ""; try { u = new URL(hr, url).href; } catch {} if (u && re.test(u + " " + t) && t.length > 8 && items.length < 10 && !seen.has(u)) { seen.add(u); items.push({ id: id + "-" + items.length + "-" + now, sourceId: id, sourceName: name, column: col, author: auth, title: t.replace(/^【?瞭望评】?\s*/, ""), publishedAt: td, issueLabel: td + " " + col, tier: "live_cache", summary: t, paragraphs: [], keyTakeaways: [], sourceUrl: u, method: "selector", cachedAt: now }); } });
                   add(id, name, items);
                 };
                 await Promise.allSettled([
-                  scan('https://qstheory.cn', 'qiushi', '《求是》本刊编辑部', '本刊编辑部', '本刊编辑部', /dukan|yaowen|c_\d+\.htm/i),
-                  scan('https://zjol.com.cn', 'zjxc', '浙江宣传', '浙江宣传', '浙江宣传', /浙江宣传|zjol\.com\.cn.*\/\d+\.html/i),
-                  scan('https://lifeweek.com.cn', 'lifeweek', '《三联生活周刊》专栏', '卷首语 · 专栏', '三联生活周刊', /lifeweek\.com\.cn\/article\/\d+/i),
-                  scan('https://news.cn', 'liaowang', '《瞭望》瞭望评', '瞭望评', '瞭望周刊社', /lw\.news\.cn.*\/c\.htm|lw\.xinhuanet\.com|瞭望评/i),
+                  scan("https://qstheory.cn", "qiushi", "《求是》本刊编辑部", "本刊编辑部", "本刊编辑部", /dukan|yaowen|c_\d+\.htm/i),
+                  scan("https://zjol.com.cn", "zjxc", "浙江宣传", "浙江宣传", "浙江宣传", /浙江宣传|zjol\.com\.cn.*\/\d+\.html/i),
+                  scan("https://lifeweek.com.cn", "lifeweek", "《三联生活周刊》专栏", "卷首语 · 专栏", "三联生活周刊", /lifeweek\.com\.cn\/article\/\d+/i),
+                  scan("https://news.cn", "liaowang", "《瞭望》瞭望评", "瞭望评", "瞭望周刊社", /lw\.news\.cn.*\/c\.htm|lw\.xinhuanet\.com|瞭望评/i),
                   (async () => {
                     let rows = [];
-                    try { const j1 = JSON.parse(await txt('https://yicai.com', 'application/json')); rows = (j1.data?.data || []).map(r => ({ id: r.newsid, title: r.newstitle, notes: r.newsnotes, auth: r.creatername, url: 'https://yicai.com' + r.newsid + '.html' })); } catch {}
-                    if (!rows.length) { const j2 = JSON.parse(await txt('https://yicai.com', 'application/json')); rows = (Array.isArray(j2) ? j2 : (j2.data || [])).map(r => ({ id: r.NewsID, title: r.NewsTitle, notes: r.NewsNotes, auth: r.Author, url: (r.url || '').startsWith('http') ? r.url : 'https://yicai.com' + (r.url || '/news/' + r.NewsID + '.html') })); }
-                    const pk = rows.filter(r => /编者按|社论|评论/.test((r.title || '') + (r.notes || '')));
-                    add('yicai', '《第一财经》评论', (pk.length ? pk : rows).slice(0, 10).map(r => ({ id: 'yc-' + r.id, sourceId: 'yicai', sourceName: '《第一财经》', column: '编者按 · 评论', author: r.auth || '第一财经', title: r.title || '', publishedAt: td, issueLabel: td + ' 第一财经', tier: 'live_cache', summary: r.notes || r.title || '', paragraphs: r.notes ? [r.notes] : [], keyTakeaways: r.notes ? [r.notes] : [], sourceUrl: r.url, method: 'api', cachedAt: now })));
+                    try { const j1 = JSON.parse(await txt("https://yicai.com", "application/json")); rows = (j1.data?.data || []).map(r => ({ id: r.newsid, title: r.newstitle, notes: r.newsnotes, auth: r.creatername, url: "https://yicai.com" + r.newsid + ".html" })); } catch {}
+                    if (!rows.length) { const j2 = JSON.parse(await txt("https://yicai.com", "application/json")); rows = (Array.isArray(j2) ? j2 : (j2.data || [])).map(r => ({ id: r.NewsID, title: r.NewsTitle, notes: r.NewsNotes, auth: r.Author, url: (r.url || "").startsWith("http") ? r.url : "https://yicai.com" + (r.url || "/news/" + r.NewsID + ".html") })); }
+                    const pk = rows.filter(r => /编者按|社论|评论/.test((r.title || "") + (r.notes || "")));
+                    add("yicai", "《第一财经》评论", (pk.length ? pk : rows).slice(0, 10).map(r => ({ id: "yc-" + r.id, sourceId: "yicai", sourceName: "《第一财经》", column: "编者按 · 评论", author: r.auth || "第一财经", title: r.title || "", publishedAt: td, issueLabel: td + " 第一财经", tier: "live_cache", summary: r.notes || r.title || "", paragraphs: r.notes ? [r.notes] : [], keyTakeaways: r.notes ? [r.notes] : [], sourceUrl: r.url, method: "api", cachedAt: now })));
                   })()
                 ]);
                 const res = { ok: all.length > 0, syncedAt: now, articles: all, channelStatuses: st };
-                if (all.length > 0) try { localStorage.setItem('opinions_cache_v1', JSON.stringify(res)); } catch {}
+                if (all.length > 0) try { localStorage.setItem("opinions_cache_v1", JSON.stringify(res)); } catch {}
                 return res;
               };
               const mount = () => {
@@ -89,38 +90,50 @@ jobs:
                 window.__nativeFetch = window.fetch.bind(window);
                 window.__opinionsHooked = true;
                 window.fetch = async (input, init) => {
-                  const u = typeof input === 'string' ? input : input?.url || '';
-                  if (u.includes('/api/opinions')) {
-                    const jr = d => new Response(JSON.stringify(d), { status: 200, headers: { 'Content-Type': 'application/json' } });
-                    if (u.includes('/fetch') || u.includes('url=')) { let t = ''; try { t = new URL(u, location.origin).searchParams.get('url') || JSON.parse(init?.body || '{}').url || ''; } catch {} if (t) return jr(await single(t)); }
+                  const u = typeof input === "string" ? input : input?.url || "";
+                  if (u.includes("/api/opinions")) {
+                    const jr = d => new Response(JSON.stringify(d), { status: 200, headers: { "Content-Type": "application/json" } });
+                    if (u.includes("/fetch") || u.includes("url=")) { let t = ""; try { t = new URL(u, location.origin).searchParams.get("url") || JSON.parse(init?.body || "{}").url || ""; } catch {} if (t) return jr(await single(t)); }
                     const d = await collect();
                     if (d.articles.length > 0) return jr(d);
-                    try { const c = localStorage.getItem('opinions_cache_v1'); if (c) return jr(JSON.parse(c)); } catch {}
+                    try { const c = localStorage.getItem("opinions_cache_v1"); if (c) return jr(JSON.parse(c)); } catch {}
                     return jr(d);
                   }
                   return window.__nativeFetch(input, init);
                 };
               };
-              mount(); window.addEventListener('load', mount);
-            }
-            const dir = ['dist', 'build', 'out', '.next', 'public'].find(d => fs.existsSync(d)) || 'dist';
-            const file = path.join(dir, 'index.html');
+              mount(); window.addEventListener("load", mount);
+            };
+            fs.writeFileSync(path.join(dir, "collector.js"), `(${fn.toString()})();`, "utf8");
             if (fs.existsSync(file)) {
-              fs.writeFileSync(path.join(dir, 'collector.js'), `(${collectorMain.toString()})();`, 'utf8');
-              let html = fs.readFileSync(file, 'utf8');
-              fs.writeFileSync(file, html.includes('</body>') ? html.replace('</body>', '<script src="./collector.js"></script></body>') : html + '<script src="./collector.js"></script>', 'utf8');
+              let h = fs.readFileSync(file, "utf8");
+              fs.writeFileSync(file, h.includes("</body>") ? h.replace("</body>", `<script src="./collector.js"></script></body>`) : h + `<script src="./collector.js"></script>`, "utf8");
             }
-            if (fs.existsSync('capacitor.config.ts')) fs.renameSync('capacitor.config.ts', 'capacitor.config.ts.bak');
-            let cfg = {}; try { cfg = JSON.parse(fs.readFileSync('capacitor.config.json', 'utf8')); } catch {}
-Object.assign(cfg, { appId: 'com.calendarcontstd.app', appName: 'Calendar', webDir: dir, server: { ...cfg.server, cleartext: true, androidScheme: 'https' }, plugins: { ...cfg.plugins, CapacitorHttp: { enabled: true } } });
-fs.writeFileSync('capacitor.config.json', JSON.stringify(cfg, null, 2));
+            if (fs.existsSync("capacitor.config.ts")) fs.renameSync("capacitor.config.ts", "capacitor.config.ts.bak");
+            let cfg = {}; try { cfg = JSON.parse(fs.readFileSync("capacitor.config.json", "utf8")); } catch {}
+            Object.assign(cfg, { appId: "com.calendarcontstd.app", appName: "Calendar", webDir: dir, server: { ...cfg.server, cleartext: true, androidScheme: "https" }, plugins: { ...cfg.plugins, CapacitorHttp: { enabled: true } } });
+            fs.writeFileSync("capacitor.config.json", JSON.stringify(cfg, null, 2));
+'
+node --check "$(node -e 'console.log(["dist","build","out",".next","public"].find(d=>require("fs").existsSync(d))||"dist")')/collector.js"
 - name: Build Android APK
 run: |
 yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
 npm install @capacitor/core@latest @capacitor/android@latest --legacy-peer-deps
 npm install -D @capacitor/cli@latest --legacy-peer-deps
 rm -rf android && npx cap add android && npx cap sync android
-node -e 'const fs=require("fs"),s="android/app/src/main/res/values/strings.xml",m="android/app/src/main/AndroidManifest.xml";if(fs.existsSync(s))fs.writeFileSync(s,fs.readFileSync(s,"utf8").replace(/.*?</string>/g,"<string name="$1">Calendar"));if(fs.existsSync(m)){let x=fs.readFileSync(m,"utf8");if(!x.includes("usesCleartextTraffic"))x=x.replace("<application","<application android:usesCleartextTraffic="true"");if(!x.includes("INTERNET"))x=x.replace("<application","<uses-permission android:name="android.permission.INTERNET" />\n    <application");if(!x.includes("ACCESS_NETWORK_STATE"))x=x.replace("<application","<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <application");fs.writeFileSync(m,x)}'
+node -e '
+const fs = require("fs"), NL = String.fromCharCode(10);
+const s = "android/app/src/main/res/values/strings.xml";
+if (fs.existsSync(s)) fs.writeFileSync(s, fs.readFileSync(s, "utf8").replace(/.*?</string>/g, <string name="$1">Calendar</string>));
+const m = "android/app/src/main/AndroidManifest.xml";
+if (fs.existsSync(m)) {
+let x = fs.readFileSync(m, "utf8");
+if (!x.includes("usesCleartextTraffic")) x = x.replace("<application", <application android:usesCleartextTraffic="true");
+if (!x.includes("INTERNET")) x = x.replace("<application", <uses-permission android:name="android.permission.INTERNET" /> + NL +     <application);
+if (!x.includes("ACCESS_NETWORK_STATE")) x = x.replace("<application", <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" /> + NL +     <application);
+fs.writeFileSync(m, x);
+}
+'
 cd android && chmod +x gradlew && ./gradlew assembleDebug --no-daemon
 cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/Calendar.apk
 - uses: actions/upload-artifact@v4
