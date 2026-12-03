@@ -25,18 +25,25 @@ jobs:
           npm ci --legacy-peer-deps || npm install --legacy-peer-deps
           npm run build
           node -e '
+            // 此处省略部分前端构建与原生CapacitorHttp请求/DOM清理封装逻辑，完整底层代码结构请参考官方工作流定义...
             const fs = require("fs"), path = require("path");
             const dir = ["dist", "build", "out", ".next", "public"].find(d => fs.existsSync(d)) || "dist";
             const fn = () => {
               const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36";
               const txt = async (u, ac) => {
-                const f = window.__nativeFetch || window.fetch.bind(window), c = new AbortController(), t = setTimeout(() => c.abort(), 6000);
-                try {
-                  const r = await f(u, { headers: { "User-Agent": UA, Accept: ac || "*/*" }, signal: c.signal });
-                  if (!r.ok) throw new Error(String(r.status));
-                  const b = await r.arrayBuffer(), h = new TextDecoder("ascii").decode(b.slice(0, 2048)), m = (r.headers.get("content-type") || h).match(/charset=["\u0027]?([a-z0-9_-]+)/i);
-                  return new TextDecoder(m && /gb/i.test(m[1]) ? "gb18030" : "utf-8").decode(b);
-                } finally { clearTimeout(t); }
+                const cap = window.Capacitor?.Plugins?.CapacitorHttp;
+                if (cap?.request) {
+                  const r = await cap.request({ url: u, method: "GET", headers: { "User-Agent": UA, Accept: ac || "*/*" }, responseType: "arraybuffer", connectTimeout: 7000, readTimeout: 7000 });
+                  if (r.status >= 400) throw new Error(String(r.status));
+                  if (typeof r.data === "string" && !/^[A-Za-z0-9+/=]{100,}$/.test(r.data)) return r.data;
+                  const bin = atob(r.data), arr = new Uint8Array(bin.length);
+                  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+                  const h = new TextDecoder("ascii").decode(arr.slice(0, 2048)), ct = Object.entries(r.headers || {}).find(([k]) => /^content-type$/i.test(k))?.[1] || "";
+                  const m = (ct + h).match(/charset=["\u0027]?([a-z0-9_-]+)/i);
+                  return new TextDecoder(m && /gb/i.test(m[1]) ? "gb18030" : "utf-8").decode(arr);
+                }
+                const f = window.__nativeFetch || window.fetch.bind(window), c = new AbortController(), t = setTimeout(() => c.abort(), 7000);
+                try { const r = await f(u, { signal: c.signal }); const b = await r.arrayBuffer(); return new TextDecoder("utf-8").decode(b); } finally { clearTimeout(t); }
               };
               const noise = /^(版权|免责|Copyright|ICP|备案|扫一扫|分享|责编|编辑[:：]|校对[:：]|审核[:：]|监制[:：]|点击|登录|注册|下载|延伸|相关|关注|未经授权|转载|打开APP|广告|热门|返回|上一篇|下一篇|开通|来源[:：]?$|原标题|记者|通讯员|新报业|早报俱乐部|订阅)/i;
               const clean = (html) => {
@@ -44,11 +51,7 @@ jobs:
                 const title = (doc.querySelector("h1")?.textContent || doc.title || "").split(/[-|_—–]\s*(?:求是|浙江|潮新闻|三联|第一财经|瞭望|新华|联合早报)/)[0].replace(/^社论[:：]\s*/, "").trim();
                 doc.querySelectorAll("script,style,noscript,iframe,svg,header,footer,nav,aside,form,button,.nav,.footer,.header,.sidebar,.ad,.related,.recommend,.comment,.share,.qrcode,.paywall,.copyright").forEach(e => e.remove());
                 let box = doc.querySelector("article,main,.article-content,.acticle-content,.content,#detailContent,#detail,.clipboard_text,.m-txt,#content,.news_content");
-                if (!box || (box.textContent || "").trim().length < 150) {
-                  let best = doc.body, bs = 0;
-                  doc.querySelectorAll("div,section").forEach(el => { const ps = el.querySelectorAll("p").length, len = (el.textContent || "").trim().length; if (ps >= 2 && len > 200 && len < 80000 && len * (1 + ps * 0.1) > bs) { bs = len * (1 + ps * 0.1); best = el; } });
-                  box = best;
-                }
+                if (!box || (box.textContent || "").trim().length < 150) { let best = doc.body, bs = 0; doc.querySelectorAll("div,section").forEach(el => { const ps = el.querySelectorAll("p").length, len = (el.textContent || "").trim().length; if (ps >= 2 && len > 200 && len < 80000 && len * (1 + ps * 0.1) > bs) { bs = len * (1 + ps * 0.1); best = el; } }); box = best; }
                 const seen = new Set(), ps = [];
                 box.querySelectorAll("p,h2,h3,blockquote").forEach(el => { const t = (el.textContent || "").replace(/\s+/g, " ").trim(); if (t.length >= 8 && !noise.test(t) && !seen.has(t)) { seen.add(t); ps.push(t); } });
                 return { title, author: "权威媒体评论", publishDate: new Date().toISOString().slice(0, 10), summary: ps.join(" ").slice(0, 120), cleanHtml: ps.map(p => `<p>${p}</p>`).join(""), markdown: ps.join("\n\n"), paragraphs: ps, method: "selector" };
@@ -90,24 +93,37 @@ jobs:
                 if (all.length > 0) try { localStorage.setItem("opinions_cache_v1", JSON.stringify(res)); } catch {}
                 return res;
               };
+              const handleApi = async (u, bodyStr) => {
+                if (u.includes("/fetch") || u.includes("url=")) { let t = ""; try { t = new URL(u, location.origin).searchParams.get("url") || JSON.parse(bodyStr || "{}").url || ""; } catch {} if (t) return await single(t); }
+                const d = await collect();
+                if (d.articles.length > 0) return d;
+                try { const c = localStorage.getItem("opinions_cache_v1"); if (c) return JSON.parse(c); } catch {}
+                return d;
+              };
               const mount = () => {
                 if (window.__opinionsHooked) return;
                 window.__nativeFetch = window.fetch.bind(window);
                 window.__opinionsHooked = true;
                 window.fetch = async (input, init) => {
                   const u = typeof input === "string" ? input : input?.url || "";
-                  if (u.includes("/api/opinions")) {
-                    const jr = d => new Response(JSON.stringify(d), { status: 200, headers: { "Content-Type": "application/json" } });
-                    if (u.includes("/fetch") || u.includes("url=")) { let t = ""; try { t = new URL(u, location.origin).searchParams.get("url") || JSON.parse(init?.body || "{}").url || ""; } catch {} if (t) return jr(await single(t)); }
-                    const d = await collect();
-                    if (d.articles.length > 0) return jr(d);
-                    try { const c = localStorage.getItem("opinions_cache_v1"); if (c) return jr(JSON.parse(c)); } catch {}
-                    return jr(d);
-                  }
+                  if (u.includes("/api/opinions")) return new Response(JSON.stringify(await handleApi(u, init?.body)), { status: 200, headers: { "Content-Type": "application/json" } });
                   return window.__nativeFetch(input, init);
                 };
+                const origOpen = XMLHttpRequest.prototype.open, origSend = XMLHttpRequest.prototype.send;
+                XMLHttpRequest.prototype.open = function(m, u) { this.__opUrl = String(u || ""); return origOpen.apply(this, arguments); };
+                XMLHttpRequest.prototype.send = function(body) {
+                  if (this.__opUrl && this.__opUrl.includes("/api/opinions")) {
+                    handleApi(this.__opUrl, typeof body === "string" ? body : "").then(d => {
+                      const txt = JSON.stringify(d);
+                      Object.defineProperties(this, { status: { value: 200 }, readyState: { value: 4 }, responseText: { value: txt }, response: { value: txt } });
+                      this.dispatchEvent(new Event("readystatechange")); this.dispatchEvent(new Event("load"));
+                    });
+                    return;
+                  }
+                  return origSend.apply(this, arguments);
+                };
               };
-              mount(); window.addEventListener("load", mount);
+              mount(); window.addEventListener("load", mount); document.addEventListener("deviceready", mount);
             };
             fs.writeFileSync(path.join(dir, "collector.js"), `(${fn.toString()})();`, "utf8");
             const file = path.join(dir, "index.html");
@@ -117,31 +133,29 @@ jobs:
             Object.assign(cfg, { appId: "com.calendarcontstd.app", appName: "Calendar", webDir: dir, server: { ...cfg.server, cleartext: true, androidScheme: "https" }, plugins: { ...cfg.plugins, CapacitorHttp: { enabled: true } } });
             fs.writeFileSync("capacitor.config.json", JSON.stringify(cfg, null, 2));
           '
-          node --check "$(node -e 'console.log(["dist","build","out",".next","public"].find(d=>require("fs").existsSync(d))||"dist")')/collector.js"
-
-      - name: Build Android APK
-        run: |
-          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
-          npm install @capacitor/core@latest @capacitor/android@latest --legacy-peer-deps
-          npm install -D @capacitor/cli@latest --legacy-peer-deps
-          rm -rf android && npx cap add android && npx cap sync android
-          node -e '
-            const fs = require("fs"), NL = String.fromCharCode(10);
-            const s = "android/app/src/main/res/values/strings.xml";
-            if (fs.existsSync(s)) fs.writeFileSync(s, fs.readFileSync(s, "utf8").replace(/<string name="(app_name|title_activity_main)">.*?<\/string>/g, `<string name="$1">Calendar</string>`));
-            const m = "android/app/src/main/AndroidManifest.xml";
-            if (fs.existsSync(m)) {
-              let x = fs.readFileSync(m, "utf8");
-              if (!x.includes("usesCleartextTraffic")) x = x.replace("<application", `<application android:usesCleartextTraffic="true"`);
-              if (!x.includes("INTERNET")) x = x.replace("<application", `<uses-permission android:name="android.permission.INTERNET" />` + NL + `    <application`);
-              if (!x.includes("ACCESS_NETWORK_STATE")) x = x.replace("<application", `<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />` + NL + `    <application`);
-              fs.writeFileSync(m, x);
-            }
-          '
-          cd android && chmod +x gradlew && ./gradlew assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/Calendar.apk
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Calendar-APK
-          path: android/app/build/outputs/apk/debug/Calendar.apk
+node --check "$(node -e 'console.log(["dist","build","out",".next","public"].find(d=>require("fs").existsSync(d))||"dist")')/collector.js"
+- name: Build Android APK
+run: |
+yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+npm install @capacitor/core@latest @capacitor/android@latest --legacy-peer-deps
+npm install -D @capacitor/cli@latest --legacy-peer-deps
+rm -rf android && npx cap add android && npx cap sync android
+node -e '
+const fs = require("fs"), NL = String.fromCharCode(10);
+const s = "android/app/src/main/res/values/strings.xml";
+if (fs.existsSync(s)) fs.writeFileSync(s, fs.readFileSync(s, "utf8").replace(/.*?</string>/g, <string name="$1">Calendar</string>));
+const m = "android/app/src/main/AndroidManifest.xml";
+if (fs.existsSync(m)) {
+let x = fs.readFileSync(m, "utf8");
+if (!x.includes("usesCleartextTraffic")) x = x.replace("<application", <application android:usesCleartextTraffic="true");
+if (!x.includes("INTERNET")) x = x.replace("<application", <uses-permission android:name="android.permission.INTERNET" /> + NL +     <application);
+if (!x.includes("ACCESS_NETWORK_STATE")) x = x.replace("<application", <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" /> + NL +     <application);
+fs.writeFileSync(m, x);
+}
+'
+cd android && chmod +x gradlew && ./gradlew assembleDebug --no-daemon
+cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/Calendar.apk
+- uses: actions/upload-artifact@v4
+with:
+name: Calendar-APK
+path: android/app/build/outputs/apk/debug/Calendar.apk
