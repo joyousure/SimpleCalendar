@@ -24,10 +24,47 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Web Assets
+      - name: Build Web Assets & Inject Cloud Reader
         run: |
           npm ci --legacy-peer-deps || npm install --legacy-peer-deps
           npm run build
+
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const webDir = ["dist", "build", "out", ".next", "public"].find(d => fs.existsSync(d)) || "dist";
+            const indexPath = path.join(webDir, "index.html");
+
+            if (fs.existsSync(indexPath)) {
+              let html = fs.readFileSync(indexPath, "utf8");
+              const proxyScript = `<script>
+                (function() {
+                  const origFetch = window.fetch;
+                  window.fetch = async function(input, init) {
+                    let url = typeof input === "string" ? input : (input && input.url ? input.url : "");
+                    // 仅拦截外部 HTTP/HTTPS 网页采集请求，排除本地、Jina自身及常见后端API域名
+                    if (/^https?:\\/\\//i.test(url) && !url.includes("localhost") && !url.includes("127.0.0.1") && !url.includes("r.jina.ai") && !url.includes("googleapis.com")) {
+                      const jinaUrl = "https://jina.ai" + url;
+                      const newInit = Object.assign({}, init, {
+                        headers: Object.assign({
+                          "X-Return-Format": "html",
+                          "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+                        }, (init && init.headers) || {})
+                      });
+                      try {
+                        const res = await origFetch.call(this, jinaUrl, newInit);
+                        if (res.ok) return res;
+                      } catch (e) {}
+                    }
+                    return origFetch.apply(this, arguments);
+                  };
+                })();
+              </script>`;
+              html = html.replace("<head>", "<head>\n" + proxyScript);
+              fs.writeFileSync(indexPath, html, "utf8");
+              console.log("已成功注入云端无头浏览器提取拦截器到:", indexPath);
+            }
+          '
 
       - name: Configure Capacitor
         env:
