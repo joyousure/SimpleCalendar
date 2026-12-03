@@ -24,7 +24,7 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Web Assets & Inject Cloud Reader
+      - name: Build Web Assets & Inject Desktop Headers + Queue
         run: |
           npm ci --legacy-peer-deps || npm install --legacy-peer-deps
           npm run build
@@ -37,32 +37,70 @@ jobs:
 
             if (fs.existsSync(indexPath)) {
               let html = fs.readFileSync(indexPath, "utf8");
-              const proxyScript = `<script>
+              const injectScript = `<script>
                 (function() {
+                  const DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+                  const DELAY_MS = 1000; // 每次外部请求间隔1秒，防止并发被封
+                  let queue = Promise.resolve();
+
+                  function isExternalTarget(url) {
+                    return /^https?:\\/\\//i.test(url) &&
+                      !url.includes("localhost") &&
+                      !url.includes("127.0.0.1") &&
+                      !url.includes("googleapis.com");
+                  }
+
+                  function enqueue(task) {
+                    const next = queue.then(() => new Promise(r => setTimeout(r, DELAY_MS))).then(task, task);
+                    queue = next.catch(() => {});
+                    return next;
+                  }
+
+                  // 1. 劫持 fetch：注入桌面端请求头 + 串行排队降频
                   const origFetch = window.fetch;
-                  window.fetch = async function(input, init) {
-                    let url = typeof input === "string" ? input : (input && input.url ? input.url : "");
-                    // 仅拦截外部 HTTP/HTTPS 网页采集请求，排除本地、Jina自身及常见后端API域名
-                    if (/^https?:\\/\\//i.test(url) && !url.includes("localhost") && !url.includes("127.0.0.1") && !url.includes("r.jina.ai") && !url.includes("googleapis.com")) {
-                      const jinaUrl = "https://jina.ai" + url;
-                      const newInit = Object.assign({}, init, {
-                        headers: Object.assign({
-                          "X-Return-Format": "html",
-                          "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-                        }, (init && init.headers) || {})
-                      });
-                      try {
-                        const res = await origFetch.call(this, jinaUrl, newInit);
-                        if (res.ok) return res;
-                      } catch (e) {}
+                  window.fetch = function(input, init) {
+                    const url = typeof input === "string" ? input : (input && input.url ? input.url : "");
+                    if (!isExternalTarget(url)) {
+                      return origFetch.apply(this, arguments);
                     }
-                    return origFetch.apply(this, arguments);
+                    return enqueue(() => {
+                      const headers = new Headers((init && init.headers) || (input instanceof Request ? input.headers : {}));
+                      if (!headers.has("User-Agent")) headers.set("User-Agent", DESKTOP_UA);
+                      if (!headers.has("Accept")) headers.set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8");
+                      if (!headers.has("Accept-Language")) headers.set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
+                      const newInit = Object.assign({}, init, { headers });
+                      return origFetch.call(this, url, newInit);
+                    });
+                  };
+
+                  // 2. 劫持 XMLHttpRequest (兼容 Axios 等请求库)
+                  const origOpen = XMLHttpRequest.prototype.open;
+                  const origSend = XMLHttpRequest.prototype.send;
+                  XMLHttpRequest.prototype.open = function(method, url) {
+                    this._targetUrl = url;
+                    return origOpen.apply(this, arguments);
+                  };
+                  XMLHttpRequest.prototype.send = function(body) {
+                    const xhr = this;
+                    const url = xhr._targetUrl || "";
+                    if (!isExternalTarget(url)) {
+                      return origSend.apply(this, arguments);
+                    }
+                    try {
+                      xhr.setRequestHeader("User-Agent", DESKTOP_UA);
+                      xhr.setRequestHeader("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+                      xhr.setRequestHeader("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
+                    } catch (e) {}
+                    enqueue(() => new Promise((resolve) => {
+                      xhr.addEventListener("loadend", resolve, { once: true });
+                      origSend.call(xhr, body);
+                    }));
                   };
                 })();
               </script>`;
-              html = html.replace("<head>", "<head>\n" + proxyScript);
+              html = html.replace("<head>", "<head>\n" + injectScript);
               fs.writeFileSync(indexPath, html, "utf8");
-              console.log("已成功注入云端无头浏览器提取拦截器到:", indexPath);
+              console.log("已注入双通道请求头伪装与串行排队控制:", indexPath);
             }
           '
 
