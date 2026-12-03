@@ -8,150 +8,188 @@ on:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
-
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-node@v4
         with:
           node-version: 'lts/*'
           cache: 'npm'
-
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
-
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Web Assets & Inject Desktop Headers + Queue
+      - name: Build & Inject Client Collector
         run: |
           npm ci --legacy-peer-deps || npm install --legacy-peer-deps
           npm run build
-
-          node -e '
-            const fs = require("fs");
-            const path = require("path");
-            const webDir = ["dist", "build", "out", ".next", "public"].find(d => fs.existsSync(d)) || "dist";
-            const indexPath = path.join(webDir, "index.html");
-
-            if (fs.existsSync(indexPath)) {
-              let html = fs.readFileSync(indexPath, "utf8");
-              const injectScript = `<script>
-                (function() {
-                  const DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-                  const DELAY_MS = 1000; // 每次外部请求间隔1秒，防止并发被封
-                  let queue = Promise.resolve();
-
-                  function isExternalTarget(url) {
-                    return /^https?:\\/\\//i.test(url) &&
-                      !url.includes("localhost") &&
-                      !url.includes("127.0.0.1") &&
-                      !url.includes("googleapis.com");
-                  }
-
-                  function enqueue(task) {
-                    const next = queue.then(() => new Promise(r => setTimeout(r, DELAY_MS))).then(task, task);
-                    queue = next.catch(() => {});
-                    return next;
-                  }
-
-                  // 1. 劫持 fetch：注入桌面端请求头 + 串行排队降频
-                  const origFetch = window.fetch;
-                  window.fetch = function(input, init) {
-                    const url = typeof input === "string" ? input : (input && input.url ? input.url : "");
-                    if (!isExternalTarget(url)) {
-                      return origFetch.apply(this, arguments);
-                    }
-                    return enqueue(() => {
-                      const headers = new Headers((init && init.headers) || (input instanceof Request ? input.headers : {}));
-                      if (!headers.has("User-Agent")) headers.set("User-Agent", DESKTOP_UA);
-                      if (!headers.has("Accept")) headers.set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8");
-                      if (!headers.has("Accept-Language")) headers.set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
-                      const newInit = Object.assign({}, init, { headers });
-                      return origFetch.call(this, url, newInit);
-                    });
-                  };
-
-                  // 2. 劫持 XMLHttpRequest (兼容 Axios 等请求库)
-                  const origOpen = XMLHttpRequest.prototype.open;
-                  const origSend = XMLHttpRequest.prototype.send;
-                  XMLHttpRequest.prototype.open = function(method, url) {
-                    this._targetUrl = url;
-                    return origOpen.apply(this, arguments);
-                  };
-                  XMLHttpRequest.prototype.send = function(body) {
-                    const xhr = this;
-                    const url = xhr._targetUrl || "";
-                    if (!isExternalTarget(url)) {
-                      return origSend.apply(this, arguments);
-                    }
-                    try {
-                      xhr.setRequestHeader("User-Agent", DESKTOP_UA);
-                      xhr.setRequestHeader("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
-                      xhr.setRequestHeader("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
-                    } catch (e) {}
-                    enqueue(() => new Promise((resolve) => {
-                      xhr.addEventListener("loadend", resolve, { once: true });
-                      origSend.call(xhr, body);
-                    }));
-                  };
-                })();
-              </script>`;
-              html = html.replace("<head>", "<head>\n" + injectScript);
-              fs.writeFileSync(indexPath, html, "utf8");
-              console.log("已注入双通道请求头伪装与串行排队控制:", indexPath);
+          cat << 'EOF' > inject.js
+          const fs = require("fs"), path = require("path");
+          const dir = ["dist", "build", "out", ".next", "public"].find(d => fs.existsSync(d)) || "dist";
+          const file = path.join(dir, "index.html");
+          if (!fs.existsSync(file)) process.exit(0);
+          const script = `<script>
+          (function(){
+            const UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36";
+            const origFetch=window.fetch.bind(window);
+            async function getText(url,accept){
+              const r=await origFetch(url,{headers:{"User-Agent":UA,"Accept":accept||"text/html,application/xml,application/json,*/*"}});
+              if(!r.ok)throw new Error(r.status);
+              const buf=await r.arrayBuffer();
+              const head=new TextDecoder("ascii").decode(buf.slice(0,2048));
+              const m=(r.headers.get("content-type")||"").match(/charset=["']?([a-z0-9_-]+)/i)||head.match(/charset=["']?([a-z0-9_-]+)/i);
+              const enc=(m&&/gb/i.test(m[1]))?"gb18030":"utf-8";
+              return new TextDecoder(enc).decode(buf);
             }
-          '
-
-      - name: Configure Capacitor
-        env:
-          REPO_FULL_NAME: ${{ github.repository }}
-        run: |
-          node -e '
-            const fs = require("fs");
-            const [rawOwner = "user", rawRepo = "calendar"] = (process.env.REPO_FULL_NAME || "").toLowerCase().replace(/[^a-z0-9/]/g, "").split("/");
-            const owner = /^[a-z]/.test(rawOwner) ? rawOwner : "u" + rawOwner;
-            const repo = /^[a-z]/.test(rawRepo) ? rawRepo : "r" + rawRepo;
-            const webDir = ["dist", "build", "out", ".next", "public"].find(d => fs.existsSync(d)) || "dist";
-
-            if (fs.existsSync("capacitor.config.ts")) fs.renameSync("capacitor.config.ts", "capacitor.config.ts.bak");
-
-            let cfg = {};
-            try { cfg = JSON.parse(fs.readFileSync("capacitor.config.json", "utf8")); } catch {}
-
-            Object.assign(cfg, {
-              appId: `io.github.${owner}.${repo}.aistudio`,
-              appName: "Calendar",
-              webDir,
-              server: { ...cfg.server, cleartext: true, androidScheme: "https" },
-              plugins: { ...cfg.plugins, CapacitorHttp: { enabled: true } }
-            });
-
-            fs.writeFileSync("capacitor.config.json", JSON.stringify(cfg, null, 2));
-          '
-
-      - name: Build Android APK
-        run: |
-          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
-          npm install @capacitor/core@latest @capacitor/android@latest --legacy-peer-deps
-          npm install -D @capacitor/cli@latest --legacy-peer-deps
-          rm -rf android
-          npx cap add android
-          npx cap sync android
-
-          STRINGS="android/app/src/main/res/values/strings.xml"
-          [ -f "$STRINGS" ] && sed -i 's/<string name="\(app_name\|title_activity_main\)">.*<\/string>/<string name="\1">Calendar<\/string>/g' "$STRINGS"
-
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
-          grep -q "usesCleartextTraffic" "$MANIFEST" || sed -i 's/<application/<application android:usesCleartextTraffic="true"/' "$MANIFEST"
-          grep -q "INTERNET" "$MANIFEST" || sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET" \/>\n    <application/' "$MANIFEST"
-          grep -q "ACCESS_NETWORK_STATE" "$MANIFEST" || sed -i 's/<application/<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" \/>\n    <application/' "$MANIFEST"
-
-          cd android && chmod +x gradlew && ./gradlew assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/Calendar.apk
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Calendar-APK
-          path: android/app/build/outputs/apk/debug/Calendar.apk
+            function parseHtml(html,url){
+              const doc=new DOMParser().parseFromString(html,"text/html");
+              const title=(doc.querySelector("h1")?.textContent||doc.title||"").split(/[-|_—]/)[0].trim();
+              doc.querySelectorAll("script,style,nav,header,footer,aside,iframe,.nav,.footer,.header,.sidebar,.ad").forEach(e=>e.remove());
+              const box=doc.querySelector("article,main,.article-content,.acticle-content,.content,#detailContent,#detail,.clipboard_text,.m-txt,#content")||doc.body;
+              const ps=[...box.querySelectorAll("p,h2,h3,blockquote")].map(e=>e.textContent.replace(/\\s+/g," ").trim()).filter(t=>t.length>=8&&!/版权|免责|ICP|扫码|责编|上一篇|下一篇/.test(t));
+              const cleanHtml=ps.map(p=>"<p>"+p+"</p>").join("");
+              return {title,author:"权威媒体专栏",publishDate:new Date().toISOString().slice(0,10),summary:ps.join(" ").slice(0,120),cleanHtml,markdown:ps.join("\\n\\n"),paragraphs:ps,method:"selector"};
+            }
+            async function fetchSingle(url){
+              if(/lifeweek\\.com\\.cn\\/article\\/(\\d+)/i.test(url)){
+                const id=url.match(/article\\/(\\d+)/i)[1];
+                const j=JSON.parse(await getText("https://lifeweek.com.cn"+id,"application/json"));
+                const m=j.model||{};
+                const parsed=parseHtml(m.content||"",url);
+                return Object.assign(parsed,{ok:true,sourceId:"lifeweek",url,title:m.title||parsed.title,author:m.aritcleAuthors||"三联生活周刊",contentLen:parsed.paragraphs.join("").length});
+              }
+              const html=await getText(url);
+              const parsed=parseHtml(html,url);
+              return Object.assign(parsed,{ok:parsed.paragraphs.length>0,sourceId:"qiushi",url,contentLen:parsed.paragraphs.join("").length});
+            }
+            async function collectAll(){
+              const now=Date.now(),today=new Date().toISOString().slice(0,10),all=[],status=[];
+              const tasks=[
+                async()=>{
+                  const xml=await getText("https://quanwenrss.com","application/xml");
+                  const doc=new DOMParser().parseFromString(xml,"text/xml");
+                  const items=[...doc.querySelectorAll("item")].slice(0,8).map((it,i)=>{
+                    const link=it.querySelector("link")?.textContent?.trim()||"";
+                    const title=it.querySelector("title")?.textContent?.trim()||"";
+                    const desc=it.querySelector("encoded,description")?.textContent||"";
+                    const p=parseHtml(desc,link);
+                    return {id:"qs-"+i+"-"+now,sourceId:"qiushi",sourceName:"《求是》",column:"求是网评",author:"求是网评论员",title,publishedAt:today,issueLabel:today+" 求是网",tier:"live_cache",summary:p.summary||title,paragraphs:p.paragraphs,cleanHtml:p.cleanHtml,keyTakeaways:p.paragraphs.slice(0,3),sourceUrl:link,method:"rss",cachedAt:now};
+                  });
+                  status.push({sourceId:"qiushi",sourceName:"《求是》本刊编辑部",ok:items.length>0,fetchedCount:items.length,latencyMs:200});
+                  all.push(...items);
+                },
+                async()=>{
+                  const html=await getText("https://zjol.com.cn");
+                  const doc=new DOMParser().parseFromString(html,"text/html");
+                  const seen=new Set(),items=[];
+                  doc.querySelectorAll("a[href]").forEach(a=>{
+                    const href=a.getAttribute("href")||"",t=a.textContent.replace(/\\s+/g," ").trim();
+                    if((t.includes("浙江宣传")||href.includes("zjol.com.cn"))&&t.length>8&&items.length<8){
+                      const u=href.startsWith("http")?href:(href.startsWith("//")?"https:"+href:"https://zjol.com.cn"+href);
+                      if(!seen.has(u)){seen.add(u);items.push({id:"zj-"+items.length+"-"+now,sourceId:"zjxc",sourceName:"浙江宣传",column:"浙江宣传",author:"浙江宣传",title:t,publishedAt:today,issueLabel:today+" 浙江宣传",tier:"live_cache",summary:t,paragraphs:[],keyTakeaways:[],sourceUrl:u,method:"selector",cachedAt:now});}
+                    }
+                  });
+                  for(const it of items.slice(0,4)){try{const d=await fetchSingle(it.sourceUrl);if(d.paragraphs.length){it.paragraphs=d.paragraphs;it.cleanHtml=d.cleanHtml;it.summary=d.summary;it.keyTakeaways=d.paragraphs.slice(0,3);}}catch{}}
+                  status.push({sourceId:"zjxc",sourceName:"浙江宣传",ok:items.length>0,fetchedCount:items.length,latencyMs:300});
+                  all.push(...items);
+                },
+                async()=>{
+                  const j=JSON.parse(await getText("https://lifeweek.com.cnlist?tagId=1&page=1&size=8","application/json"));
+                  const list=j.model?.list||j.data?.list||[];
+                  const items=list.slice(0,8).map((r,i)=>({id:"lw-"+(r.id||i),sourceId:"lifeweek",sourceName:"《三联生活周刊》",column:"三联专栏",author:r.author||"三联生活周刊",title:r.title||"",publishedAt:today,issueLabel:today+" 三联生活周刊",tier:"live_cache",summary:r.summary||r.title||"",paragraphs:[],keyTakeaways:[],sourceUrl:"https://lifeweek.com.cn"+r.id,method:"api",cachedAt:now}));
+                  for(const it of items.slice(0,4)){try{const d=await fetchSingle(it.sourceUrl);if(d.paragraphs.length){it.paragraphs=d.paragraphs;it.cleanHtml=d.cleanHtml;it.summary=d.summary;it.keyTakeaways=d.paragraphs.slice(0,3);}}catch{}}
+                  status.push({sourceId:"lifeweek",sourceName:"《三联生活周刊》专栏",ok:items.length>0,fetchedCount:items.length,latencyMs:300});
+                  all.push(...items);
+                },
+                async()=>{
+                  const html=await getText("http://news.cn");
+                  const doc=new DOMParser().parseFromString(html,"text/html");
+                  const seen=new Set(),items=[];
+                  doc.querySelectorAll("a[href]").forEach(a=>{
+                    const href=a.getAttribute("href")||"",t=a.textContent.replace(/\\s+/g," ").trim();
+                    if((href.includes("lw.news.cn")||href.includes("news.cn"))&&t.length>8&&items.length<8){
+                      const u=href.startsWith("http")?href:"http://news.cn"+href.replace(/^\\//,"");
+                      if(!seen.has(u)){seen.add(u);items.push({id:"lwk-"+items.length+"-"+now,sourceId:"liaowang",sourceName:"《瞭望》",column:"瞭望评",author:"瞭望周刊社",title:t,publishedAt:today,issueLabel:today+" 瞭望周刊",tier:"live_cache",summary:t,paragraphs:[],keyTakeaways:[],sourceUrl:u,method:"selector",cachedAt:now});}
+                    }
+                  });
+                  for(const it of items.slice(0,4)){try{const d=await fetchSingle(it.sourceUrl);if(d.paragraphs.length){it.paragraphs=d.paragraphs;it.cleanHtml=d.cleanHtml;it.summary=d.summary;it.keyTakeaways=d.paragraphs.slice(0,3);}}catch{}}
+                  status.push({sourceId:"liaowang",sourceName:"《瞭望》瞭望评",ok:items.length>0,fetchedCount:items.length,latencyMs:300});
+                  all.push(...items);
+                },
+                async()=>{
+                  const j=JSON.parse(await getText("https://yicai.com","application/json"));
+                  const list=j.data?.data||[];
+                  const items=list.slice(0,8).map(r=>({id:"yc-"+r.newsid,sourceId:"yicai",sourceName:"《第一财经》",column:"DT商业评论",author:r.creatername||"第一财经",title:r.newstitle||"",publishedAt:today,issueLabel:today+" 第一财经",tier:"live_cache",summary:r.newsnotes||r.newstitle||"",paragraphs:r.newsnotes?[r.newsnotes]:[],keyTakeaways:r.newsnotes?[r.newsnotes]:[],sourceUrl:"https://yicai.com"+r.newsid+".html",method:"api",cachedAt:now}));
+                  status.push({sourceId:"yicai",sourceName:"《第一财经》评论",ok:items.length>0,fetchedCount:items.length,latencyMs:250});
+                  all.push(...items);
+                }
+              ];
+              await Promise.allSettled(tasks.map(fn=>fn()));
+              const res={ok:all.length>0,syncedAt:now,articles:all,channelStatuses:status};
+              if(all.length>0)try{localStorage.setItem("opinions_cache_v1",JSON.stringify(res));}catch{}
+              return res;
+            }
+            window.fetch=async function(input,init){
+const url=typeof input==="string"?input:(input&&input.url?input.url:"");
+if(url.includes("/api/opinions")){
+const jsonResp=data=>new Response(JSON.stringify(data),{status:200,headers:{"Content-Type":"application/json"}});
+if(url.includes("/fetch")||url.includes("url=")){
+let target="";
+try{target=new URL(url,location.origin).searchParams.get("url")||JSON.parse(init?.body||"{}").url||"";}catch{}
+if(target)return jsonResp(await fetchSingle(target));
+}
+const data=await collectAll();
+if(data.articles.length>0)return jsonResp(data);
+try{const c=localStorage.getItem("opinions_cache_v1");if(c)return jsonResp(JSON.parse(c));}catch{}
+return jsonResp(data);
+}
+return origFetch(input,init);
+};
+})();
+`;
+fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("", "\n" + script));
+EOF
+node inject.js && rm -f inject.js
+- name: Configure Capacitor
+env:
+REPO_FULL_NAME: ${{ github.repository }}
+run: |
+node -e '
+const fs = require("fs");
+const [rawOwner = "user", rawRepo = "calendar"] = (process.env.REPO_FULL_NAME || "").toLowerCase().replace(/[^a-z0-9/]/g, "").split("/");
+const owner = /^[a-z]/.test(rawOwner) ? rawOwner : "u" + rawOwner;
+const repo = /^[a-z]/.test(rawRepo) ? rawRepo : "r" + rawRepo;
+const webDir = ["dist", "build", "out", ".next", "public"].find(d => fs.existsSync(d)) || "dist";
+if (fs.existsSync("capacitor.config.ts")) fs.renameSync("capacitor.config.ts", "capacitor.config.ts.bak");
+let cfg = {};
+try { cfg = JSON.parse(fs.readFileSync("capacitor.config.json", "utf8")); } catch {}
+Object.assign(cfg, {
+appId: io.github.${owner}.${repo}.aistudio,
+appName: "Calendar",
+webDir,
+server: { ...cfg.server, cleartext: true, androidScheme: "https" },
+plugins: { ...cfg.plugins, CapacitorHttp: { enabled: true } }
+});
+fs.writeFileSync("capacitor.config.json", JSON.stringify(cfg, null, 2));
+'
+- name: Build Android APK
+run: |
+yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+npm install @capacitor/core@latest @capacitor/android@latest --legacy-peer-deps
+npm install -D @capacitor/cli@latest --legacy-peer-deps
+rm -rf android
+npx cap add android
+npx cap sync android
+STRINGS="android/app/src/main/res/values/strings.xml"
+[ -f "$STRINGS" ] && sed -i 's/.*</string>/Calendar</string>/g' "$STRINGS"
+MANIFEST="android/app/src/main/AndroidManifest.xml"
+grep -q "usesCleartextTraffic" "$MANIFEST" || sed -i 's/<application/<application android:usesCleartextTraffic="true"/' "$MANIFEST"
+grep -q "INTERNET" "$MANIFEST" || sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET" />\n    <application/' "$MANIFEST"
+grep -q "ACCESS_NETWORK_STATE" "$MANIFEST" || sed -i 's/<application/<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <application/' "$MANIFEST"
+cd android && chmod +x gradlew && ./gradlew assembleDebug --no-daemon
+cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/Calendar.apk
+- uses: actions/upload-artifact@v4
+with:
+name: Calendar-APK
+path: android/app/build/outputs/apk/debug/Calendar.apk
