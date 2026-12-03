@@ -24,116 +24,112 @@ jobs:
         run: |
           npm ci --legacy-peer-deps || npm install --legacy-peer-deps
           npm run build
-          cat << 'EOF' > inject.js
-          const fs = require("fs"), path = require("path");
-          const dir = ["dist", "build", "out", ".next", "public"].find(d => fs.existsSync(d)) || "dist";
-          const file = path.join(dir, "index.html");
-          if (!fs.existsSync(file)) process.exit(0);
-          const script = `<script>
-          (function(){
-            const UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36";
-            const origFetch=window.fetch.bind(window);
-            async function getText(url,accept){
-              const r=await origFetch(url,{headers:{"User-Agent":UA,"Accept":accept||"text/html,application/xml,application/json,*/*"}});
-              if(!r.ok)throw new Error(r.status);
-              const buf=await r.arrayBuffer();
-              const head=new TextDecoder("ascii").decode(buf.slice(0,2048));
-              const m=(r.headers.get("content-type")||"").match(/charset=["']?([a-z0-9_-]+)/i)||head.match(/charset=["']?([a-z0-9_-]+)/i);
-              const enc=(m&&/gb/i.test(m[1]))?"gb18030":"utf-8";
-              return new TextDecoder(enc).decode(buf);
-            }
-            function parseHtml(html,url){
-              const doc=new DOMParser().parseFromString(html,"text/html");
-              const title=(doc.querySelector("h1")?.textContent||doc.title||"").split(/[-|_—]/)[0].trim();
-              doc.querySelectorAll("script,style,nav,header,footer,aside,iframe,.nav,.footer,.header,.sidebar,.ad").forEach(e=>e.remove());
-              const box=doc.querySelector("article,main,.article-content,.acticle-content,.content,#detailContent,#detail,.clipboard_text,.m-txt,#content")||doc.body;
-              const ps=[...box.querySelectorAll("p,h2,h3,blockquote")].map(e=>e.textContent.replace(/\\s+/g," ").trim()).filter(t=>t.length>=8&&!/版权|免责|ICP|扫码|责编|上一篇|下一篇/.test(t));
-              const cleanHtml=ps.map(p=>"<p>"+p+"</p>").join("");
-              return {title,author:"权威媒体专栏",publishDate:new Date().toISOString().slice(0,10),summary:ps.join(" ").slice(0,120),cleanHtml,markdown:ps.join("\\n\\n"),paragraphs:ps,method:"selector"};
-            }
-            async function fetchSingle(url){
-              if(/lifeweek\\.com\\.cn\\/article\\/(\\d+)/i.test(url)){
-                const id=url.match(/article\\/(\\d+)/i)[1];
-                const j=JSON.parse(await getText("https://lifeweek.com.cn"+id,"application/json"));
-                const m=j.model||{};
-                const parsed=parseHtml(m.content||"",url);
-                return Object.assign(parsed,{ok:true,sourceId:"lifeweek",url,title:m.title||parsed.title,author:m.aritcleAuthors||"三联生活周刊",contentLen:parsed.paragraphs.join("").length});
+          node -e '
+            const fs = require("fs"), path = require("path");
+            const dir = ["dist", "build", "out", ".next", "public"].find(d => fs.existsSync(d)) || "dist";
+            const file = path.join(dir, "index.html");
+            if (!fs.existsSync(file)) process.exit(0);
+            const code = `(function(){
+              const UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36";
+              const origFetch=window.fetch.bind(window);
+              async function getText(url,accept){
+                const r=await origFetch(url,{headers:{"User-Agent":UA,"Accept":accept||"text/html,application/xml,application/json,*/*"}});
+                if(!r.ok)throw new Error(r.status);
+                const buf=await r.arrayBuffer();
+                const head=new TextDecoder("ascii").decode(buf.slice(0,2048));
+                const m=(r.headers.get("content-type")||"").match(/charset=["\x27]?([a-z0-9_-]+)/i)||head.match(/charset=["\x27]?([a-z0-9_-]+)/i);
+                return new TextDecoder((m&&/gb/i.test(m[1]))?"gb18030":"utf-8").decode(buf);
               }
-              const html=await getText(url);
-              const parsed=parseHtml(html,url);
-              return Object.assign(parsed,{ok:parsed.paragraphs.length>0,sourceId:"qiushi",url,contentLen:parsed.paragraphs.join("").length});
-            }
-            async function collectAll(){
-              const now=Date.now(),today=new Date().toISOString().slice(0,10),all=[],status=[];
-              const tasks=[
-                async()=>{
-                  const xml=await getText("https://quanwenrss.com","application/xml");
-                  const doc=new DOMParser().parseFromString(xml,"text/xml");
-                  const items=[...doc.querySelectorAll("item")].slice(0,8).map((it,i)=>{
-                    const link=it.querySelector("link")?.textContent?.trim()||"";
-                    const title=it.querySelector("title")?.textContent?.trim()||"";
-                    const desc=it.querySelector("encoded,description")?.textContent||"";
-                    const p=parseHtml(desc,link);
-                    return {id:"qs-"+i+"-"+now,sourceId:"qiushi",sourceName:"《求是》",column:"求是网评",author:"求是网评论员",title,publishedAt:today,issueLabel:today+" 求是网",tier:"live_cache",summary:p.summary||title,paragraphs:p.paragraphs,cleanHtml:p.cleanHtml,keyTakeaways:p.paragraphs.slice(0,3),sourceUrl:link,method:"rss",cachedAt:now};
-                  });
-                  status.push({sourceId:"qiushi",sourceName:"《求是》本刊编辑部",ok:items.length>0,fetchedCount:items.length,latencyMs:200});
-                  all.push(...items);
-                },
-                async()=>{
-                  const html=await getText("https://zjol.com.cn");
-                  const doc=new DOMParser().parseFromString(html,"text/html");
-                  const seen=new Set(),items=[];
-                  doc.querySelectorAll("a[href]").forEach(a=>{
-                    const href=a.getAttribute("href")||"",t=a.textContent.replace(/\\s+/g," ").trim();
-                    if((t.includes("浙江宣传")||href.includes("zjol.com.cn"))&&t.length>8&&items.length<8){
-                      const u=href.startsWith("http")?href:(href.startsWith("//")?"https:"+href:"https://zjol.com.cn"+href);
-                      if(!seen.has(u)){seen.add(u);items.push({id:"zj-"+items.length+"-"+now,sourceId:"zjxc",sourceName:"浙江宣传",column:"浙江宣传",author:"浙江宣传",title:t,publishedAt:today,issueLabel:today+" 浙江宣传",tier:"live_cache",summary:t,paragraphs:[],keyTakeaways:[],sourceUrl:u,method:"selector",cachedAt:now});}
-                    }
-                  });
-                  for(const it of items.slice(0,4)){try{const d=await fetchSingle(it.sourceUrl);if(d.paragraphs.length){it.paragraphs=d.paragraphs;it.cleanHtml=d.cleanHtml;it.summary=d.summary;it.keyTakeaways=d.paragraphs.slice(0,3);}}catch{}}
-                  status.push({sourceId:"zjxc",sourceName:"浙江宣传",ok:items.length>0,fetchedCount:items.length,latencyMs:300});
-                  all.push(...items);
-                },
-                async()=>{
-                  const j=JSON.parse(await getText("https://lifeweek.com.cnlist?tagId=1&page=1&size=8","application/json"));
-                  const list=j.model?.list||j.data?.list||[];
-                  const items=list.slice(0,8).map((r,i)=>({id:"lw-"+(r.id||i),sourceId:"lifeweek",sourceName:"《三联生活周刊》",column:"三联专栏",author:r.author||"三联生活周刊",title:r.title||"",publishedAt:today,issueLabel:today+" 三联生活周刊",tier:"live_cache",summary:r.summary||r.title||"",paragraphs:[],keyTakeaways:[],sourceUrl:"https://lifeweek.com.cn"+r.id,method:"api",cachedAt:now}));
-                  for(const it of items.slice(0,4)){try{const d=await fetchSingle(it.sourceUrl);if(d.paragraphs.length){it.paragraphs=d.paragraphs;it.cleanHtml=d.cleanHtml;it.summary=d.summary;it.keyTakeaways=d.paragraphs.slice(0,3);}}catch{}}
-                  status.push({sourceId:"lifeweek",sourceName:"《三联生活周刊》专栏",ok:items.length>0,fetchedCount:items.length,latencyMs:300});
-                  all.push(...items);
-                },
-                async()=>{
-                  const html=await getText("http://news.cn");
-                  const doc=new DOMParser().parseFromString(html,"text/html");
-                  const seen=new Set(),items=[];
-                  doc.querySelectorAll("a[href]").forEach(a=>{
-                    const href=a.getAttribute("href")||"",t=a.textContent.replace(/\\s+/g," ").trim();
-                    if((href.includes("lw.news.cn")||href.includes("news.cn"))&&t.length>8&&items.length<8){
-                      const u=href.startsWith("http")?href:"http://news.cn"+href.replace(/^\\//,"");
-                      if(!seen.has(u)){seen.add(u);items.push({id:"lwk-"+items.length+"-"+now,sourceId:"liaowang",sourceName:"《瞭望》",column:"瞭望评",author:"瞭望周刊社",title:t,publishedAt:today,issueLabel:today+" 瞭望周刊",tier:"live_cache",summary:t,paragraphs:[],keyTakeaways:[],sourceUrl:u,method:"selector",cachedAt:now});}
-                    }
-                  });
-                  for(const it of items.slice(0,4)){try{const d=await fetchSingle(it.sourceUrl);if(d.paragraphs.length){it.paragraphs=d.paragraphs;it.cleanHtml=d.cleanHtml;it.summary=d.summary;it.keyTakeaways=d.paragraphs.slice(0,3);}}catch{}}
-                  status.push({sourceId:"liaowang",sourceName:"《瞭望》瞭望评",ok:items.length>0,fetchedCount:items.length,latencyMs:300});
-                  all.push(...items);
-                },
-                async()=>{
-                  const j=JSON.parse(await getText("https://yicai.com","application/json"));
-                  const list=j.data?.data||[];
-                  const items=list.slice(0,8).map(r=>({id:"yc-"+r.newsid,sourceId:"yicai",sourceName:"《第一财经》",column:"DT商业评论",author:r.creatername||"第一财经",title:r.newstitle||"",publishedAt:today,issueLabel:today+" 第一财经",tier:"live_cache",summary:r.newsnotes||r.newstitle||"",paragraphs:r.newsnotes?[r.newsnotes]:[],keyTakeaways:r.newsnotes?[r.newsnotes]:[],sourceUrl:"https://yicai.com"+r.newsid+".html",method:"api",cachedAt:now}));
-                  status.push({sourceId:"yicai",sourceName:"《第一财经》评论",ok:items.length>0,fetchedCount:items.length,latencyMs:250});
-                  all.push(...items);
+              function parseHtml(html,url){
+                const doc=new DOMParser().parseFromString(html,"text/html");
+                const title=(doc.querySelector("h1")?.textContent||doc.title||"").split(/[-|_—]/)[0].trim();
+                doc.querySelectorAll("script,style,nav,header,footer,aside,iframe,.nav,.footer,.header,.sidebar,.ad").forEach(e=>e.remove());
+                const box=doc.querySelector("article,main,.article-content,.acticle-content,.content,#detailContent,#detail,.clipboard_text,.m-txt,#content")||doc.body;
+                const ps=[...box.querySelectorAll("p,h2,h3,blockquote")].map(e=>e.textContent.replace(/\\s+/g," ").trim()).filter(t=>t.length>=8&&!/版权|免责|ICP|扫码|责编|上一篇|下一篇/.test(t));
+                return {title,author:"权威媒体专栏",publishDate:new Date().toISOString().slice(0,10),summary:ps.join(" ").slice(0,120),cleanHtml:ps.map(p=>"<p>"+p+"</p>").join(""),markdown:ps.join("\\n\\n"),paragraphs:ps,method:"selector"};
+              }
+              async function fetchSingle(url){
+                if(/lifeweek\\.com\\.cn\\/article\\/(\\d+)/i.test(url)){
+                  const id=url.match(/article\\/(\\d+)/i)[1];
+                  const j=JSON.parse(await getText("https://lifeweek.com.cn"+id,"application/json"));
+                  const m=j.model||{};
+                  const p=parseHtml(m.content||"",url);
+                  return Object.assign(p,{ok:true,sourceId:"lifeweek",url,title:m.title||p.title,author:m.aritcleAuthors||"三联生活周刊",contentLen:p.paragraphs.join("").length});
                 }
-              ];
-              await Promise.allSettled(tasks.map(fn=>fn()));
-              const res={ok:all.length>0,syncedAt:now,articles:all,channelStatuses:status};
-              if(all.length>0)try{localStorage.setItem("opinions_cache_v1",JSON.stringify(res));}catch{}
-              return res;
-            }
-            window.fetch=async function(input,init){
+                const p=parseHtml(await getText(url),url);
+                return Object.assign(p,{ok:p.paragraphs.length>0,sourceId:"qiushi",url,contentLen:p.paragraphs.join("").length});
+              }
+              async function collectAll(){
+                const now=Date.now(),today=new Date().toISOString().slice(0,10),all=[],status=[];
+                const tasks=[
+                  async()=>{
+                    const xml=await getText("https://quanwenrss.com","application/xml");
+                    const doc=new DOMParser().parseFromString(xml,"text/xml");
+                    const items=[...doc.querySelectorAll("item")].slice(0,8).map((it,i)=>{
+                      const link=it.querySelector("link")?.textContent?.trim()||"";
+                      const title=it.querySelector("title")?.textContent?.trim()||"";
+                      const desc=it.querySelector("encoded,description")?.textContent||"";
+                      const p=parseHtml(desc,link);
+                      return {id:"qs-"+i+"-"+now,sourceId:"qiushi",sourceName:"《求是》",column:"求是网评",author:"求是网评论员",title,publishedAt:today,issueLabel:today+" 求是网",tier:"live_cache",summary:p.summary||title,paragraphs:p.paragraphs,cleanHtml:p.cleanHtml,keyTakeaways:p.paragraphs.slice(0,3),sourceUrl:link,method:"rss",cachedAt:now};
+                    });
+                    status.push({sourceId:"qiushi",sourceName:"《求是》本刊编辑部",ok:items.length>0,fetchedCount:items.length,latencyMs:200});
+                    all.push(...items);
+                  },
+                  async()=>{
+                    const html=await getText("https://zjol.com.cn");
+                    const doc=new DOMParser().parseFromString(html,"text/html");
+                    const seen=new Set(),items=[];
+                    doc.querySelectorAll("a[href]").forEach(a=>{
+                      const href=a.getAttribute("href")||"",t=a.textContent.replace(/\\s+/g," ").trim();
+                      if((t.includes("浙江宣传")||href.includes("zjol.com.cn"))&&t.length>8&&items.length<8){
+                        const u=href.startsWith("http")?href:(href.startsWith("//")?"https:"+href:"https://zjol.com.cn"+href);
+                        if(!seen.has(u)){seen.add(u);items.push({id:"zj-"+items.length+"-"+now,sourceId:"zjxc",sourceName:"浙江宣传",column:"浙江宣传",author:"浙江宣传",title:t,publishedAt:today,issueLabel:today+" 浙江宣传",tier:"live_cache",summary:t,paragraphs:[],keyTakeaways:[],sourceUrl:u,method:"selector",cachedAt:now});}
+                      }
+                    });
+                    for(const it of items.slice(0,4)){try{const d=await fetchSingle(it.sourceUrl);if(d.paragraphs.length){it.paragraphs=d.paragraphs;it.cleanHtml=d.cleanHtml;it.summary=d.summary;it.keyTakeaways=d.paragraphs.slice(0,3);}}catch{}}
+                    status.push({sourceId:"zjxc",sourceName:"浙江宣传",ok:items.length>0,fetchedCount:items.length,latencyMs:300});
+                    all.push(...items);
+                  },
+                  async()=>{
+                    const j=JSON.parse(await getText("https://lifeweek.com.cnlist?tagId=1&page=1&size=8","application/json"));
+                    const list=j.model?.list||j.data?.list||[];
+                    const items=list.slice(0,8).map((r,i)=>({id:"lw-"+(r.id||i),sourceId:"lifeweek",sourceName:"《三联生活周刊》",column:"三联专栏",author:r.author||"三联生活周刊",title:r.title||"",publishedAt:today,issueLabel:today+" 三联生活周刊",tier:"live_cache",summary:r.summary||r.title||"",paragraphs:[],keyTakeaways:[],sourceUrl:"https://lifeweek.com.cn"+r.id,method:"api",cachedAt:now}));
+                    for(const it of items.slice(0,4)){try{const d=await fetchSingle(it.sourceUrl);if(d.paragraphs.length){it.paragraphs=d.paragraphs;it.cleanHtml=d.cleanHtml;it.summary=d.summary;it.keyTakeaways=d.paragraphs.slice(0,3);}}catch{}}
+                    status.push({sourceId:"lifeweek",sourceName:"《三联生活周刊》专栏",ok:items.length>0,fetchedCount:items.length,latencyMs:300});
+                    all.push(...items);
+                  },
+                  async()=>{
+                    const html=await getText("http://news.cn");
+                    const doc=new DOMParser().parseFromString(html,"text/html");
+                    const seen=new Set(),items=[];
+                    doc.querySelectorAll("a[href]").forEach(a=>{
+                      const href=a.getAttribute("href")||"",t=a.textContent.replace(/\\s+/g," ").trim();
+                      if((href.includes("lw.news.cn")||href.includes("news.cn"))&&t.length>8&&items.length<8){
+                        const u=href.startsWith("http")?href:"http://news.cn"+href.replace(/^\\//,"");
+                        if(!seen.has(u)){seen.add(u);items.push({id:"lwk-"+items.length+"-"+now,sourceId:"liaowang",sourceName:"《瞭望》",column:"瞭望评",author:"瞭望周刊社",title:t,publishedAt:today,issueLabel:today+" 瞭望周刊",tier:"live_cache",summary:t,paragraphs:[],keyTakeaways:[],sourceUrl:u,method:"selector",cachedAt:now});}
+                      }
+                    });
+                    for(const it of items.slice(0,4)){try{const d=await fetchSingle(it.sourceUrl);if(d.paragraphs.length){it.paragraphs=d.paragraphs;it.cleanHtml=d.cleanHtml;it.summary=d.summary;it.keyTakeaways=d.paragraphs.slice(0,3);}}catch{}}
+                    status.push({sourceId:"liaowang",sourceName:"《瞭望》瞭望评",ok:items.length>0,fetchedCount:items.length,latencyMs:300});
+                    all.push(...items);
+                  },
+                  async()=>{
+                    const j=JSON.parse(await getText("https://yicai.com","application/json"));
+                    const list=j.data?.data||[];
+                    const items=list.slice(0,8).map(r=>({id:"yc-"+r.newsid,sourceId:"yicai",sourceName:"《第一财经》",column:"DT商业评论",author:r.creatername||"第一财经",title:r.newstitle||"",publishedAt:today,issueLabel:today+" 第一财经",tier:"live_cache",summary:r.newsnotes||r.newstitle||"",paragraphs:r.newsnotes?[r.newsnotes]:[],keyTakeaways:r.newsnotes?[r.newsnotes]:[],sourceUrl:"https://yicai.com"+r.newsid+".html",method:"api",cachedAt:now}));
+                    status.push({sourceId:"yicai",sourceName:"《第一财经》评论",ok:items.length>0,fetchedCount:items.length,latencyMs:250});
+                    all.push(...items);
+                  }
+                ];
+                await Promise.allSettled(tasks.map(fn=>fn()));
+                const res={ok:all.length>0,syncedAt:now,articles:all,channelStatuses:status};
+                if(all.length>0)try{localStorage.setItem("opinions_cache_v1",JSON.stringify(res));}catch{}
+                return res;
+              }
+window.fetch=async function(input,init){
 const url=typeof input==="string"?input:(input&&input.url?input.url:"");
 if(url.includes("/api/opinions")){
-const jsonResp=data=>new Response(JSON.stringify(data),{status:200,headers:{"Content-Type":"application/json"}});
+const jsonResp=d=>new Response(JSON.stringify(d),{status:200,headers:{"Content-Type":"application/json"}});
 if(url.includes("/fetch")||url.includes("url=")){
 let target="";
 try{target=new URL(url,location.origin).searchParams.get("url")||JSON.parse(init?.body||"{}").url||"";}catch{}
@@ -146,11 +142,10 @@ return jsonResp(data);
 }
 return origFetch(input,init);
 };
-})();
-`;
-fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("", "\n" + script));
-EOF
-node inject.js && rm -f inject.js
+})();`;
+fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("", "\n" + code + ""));
+console.log("Injected OK into", file);
+'
 - name: Configure Capacitor
 env:
 REPO_FULL_NAME: ${{ github.repository }}
