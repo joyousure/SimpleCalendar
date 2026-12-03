@@ -22,7 +22,6 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - uses: android-actions/setup-android@v3
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Build Web Assets
@@ -59,6 +58,7 @@ jobs:
 
       - name: Build Android APK
         run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           npm install @capacitor/core@latest @capacitor/android@latest --legacy-peer-deps
           npm install -D @capacitor/cli@latest --legacy-peer-deps
           rm -rf android
