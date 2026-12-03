@@ -7,7 +7,11 @@ import {
   importDatabaseBackup,
   getCategoryDisplayName,
 } from '../utils/storage';
-import { fetchChineseHolidaysOnline } from '../utils/holidayCn';
+import {
+  autoLoadChineseHolidays,
+  fetchChineseHolidaysOnline,
+  getLatestAvailableHolidayYear,
+} from '../utils/holidayCn';
 import { triggerHaptic } from '../utils/haptics';
 import {
   saveFileToDevice,
@@ -72,11 +76,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [showExportMenu, setShowExportMenu] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const isZh = isChineseLocale(settings.language);
+  const resolvedBaseYear = currentYear || new Date().getFullYear();
+  const [latestHolidayYear, setLatestHolidayYear] = useState<number>(() =>
+    getLatestAvailableHolidayYear(resolvedBaseYear)
+  );
 
   useEffect(() => {
     if (!isOpen) return;
     getSystemNotificationPermission().then(setSysPerm).catch(() => {});
-  }, [isOpen]);
+    setLatestHolidayYear(getLatestAvailableHolidayYear(resolvedBaseYear));
+    if (!settings.offlineMode) {
+      autoLoadChineseHolidays(resolvedBaseYear);
+    }
+    const handleHolidayUpdated = () => {
+      setLatestHolidayYear(getLatestAvailableHolidayYear(resolvedBaseYear));
+    };
+    window.addEventListener('holiday-cn-updated', handleHolidayUpdated);
+    return () => window.removeEventListener('holiday-cn-updated', handleHolidayUpdated);
+  }, [isOpen, resolvedBaseYear, settings.offlineMode]);
 
   useEffect(() => {
     if (!showExportMenu) return;
@@ -180,8 +197,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleSyncHolidays = async () => {
     setIsSyncingHolidays(true);
     try {
-      const y = currentYear || new Date().getFullYear();
-      await fetchChineseHolidaysOnline(y);
+      const y = resolvedBaseYear;
+      const nextY = Math.max(y + 1, 2027);
+      await Promise.allSettled([fetchChineseHolidaysOnline(y), fetchChineseHolidaysOnline(nextY)]);
+      setLatestHolidayYear(getLatestAvailableHolidayYear(y));
       setImportMessage(t.holidaySyncSuccess);
     } catch {
       setImportMessage('Sync Failed');
@@ -282,22 +301,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {/* Section 1: Preferences */}
           {activeSection === 'preferences' && (
-            <div className="space-y-4">
+            <div className="space-y-2.5">
               {/* Start Week On */}
-              <div className="flex items-center justify-between p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200/80 dark:border-neutral-800">
-                <div>
-                  <div className="text-xs font-bold text-neutral-900 dark:text-neutral-100">
-                    {t.firstDayLabel}
-                  </div>
-                  <div className="text-[11px] text-neutral-500 mt-0.5">
-                    {t.firstDayDesc}
-                  </div>
-                </div>
-                <div className="flex p-1 rounded-full bg-neutral-100/95 dark:bg-white/[0.08] border border-neutral-200/75 dark:border-white/10 text-xs">
+              <div className="flex flex-nowrap items-center justify-between gap-2.5 px-3.5 py-2.5 min-h-[46px] rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200/80 dark:border-neutral-800">
+                <span className="text-xs font-bold text-neutral-900 dark:text-neutral-100 truncate min-w-0 flex-1">
+                  {t.firstDayLabel}
+                </span>
+                <div className="flex p-0.5 rounded-full bg-neutral-100/95 dark:bg-white/[0.08] border border-neutral-200/75 dark:border-white/10 text-xs shrink-0">
                   <button
                     type="button"
                     onClick={() => onUpdateSettings({ ...settings, firstDayOfWeek: 0 })}
-                    className={`px-3 py-1 rounded-full transition-all cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-full transition-all cursor-pointer whitespace-nowrap ${
                       settings.firstDayOfWeek === 0 ? 'bg-white dark:bg-neutral-800 text-neutral-950 dark:text-white font-bold shadow-sm' : 'text-neutral-600 dark:text-neutral-400 font-semibold'
                     }`}
                   >
@@ -306,7 +320,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={() => onUpdateSettings({ ...settings, firstDayOfWeek: 1 })}
-                    className={`px-3 py-1 rounded-full transition-all cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-full transition-all cursor-pointer whitespace-nowrap ${
                       settings.firstDayOfWeek === 1 ? 'bg-white dark:bg-neutral-800 text-neutral-950 dark:text-white font-bold shadow-sm' : 'text-neutral-600 dark:text-neutral-400 font-semibold'
                     }`}
                   >
@@ -316,20 +330,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               {/* Time Format */}
-              <div className="flex items-center justify-between p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200/80 dark:border-neutral-800">
-                <div>
-                  <div className="text-xs font-bold text-neutral-900 dark:text-neutral-100">
-                    {t.timeFormatLabel}
-                  </div>
-                  <div className="text-[11px] text-neutral-500 mt-0.5">
-                    {t.timeFormatDesc}
-                  </div>
-                </div>
-                <div className="flex p-1 rounded-full bg-neutral-100/95 dark:bg-white/[0.08] border border-neutral-200/75 dark:border-white/10 text-xs">
+              <div className="flex flex-nowrap items-center justify-between gap-2.5 px-3.5 py-2.5 min-h-[46px] rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200/80 dark:border-neutral-800">
+                <span className="text-xs font-bold text-neutral-900 dark:text-neutral-100 truncate min-w-0 flex-1">
+                  {t.timeFormatLabel}
+                </span>
+                <div className="flex p-0.5 rounded-full bg-neutral-100/95 dark:bg-white/[0.08] border border-neutral-200/75 dark:border-white/10 text-xs shrink-0">
                   <button
                     type="button"
                     onClick={() => onUpdateSettings({ ...settings, use24HourFormat: false })}
-                    className={`px-3 py-1 rounded-full transition-all cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-full transition-all cursor-pointer ${
                       !settings.use24HourFormat ? 'bg-white dark:bg-neutral-800 text-neutral-950 dark:text-white font-bold shadow-sm' : 'text-neutral-600 dark:text-neutral-400 font-semibold'
                     }`}
                   >
@@ -338,7 +347,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={() => onUpdateSettings({ ...settings, use24HourFormat: true })}
-                    className={`px-3 py-1 rounded-full transition-all cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-full transition-all cursor-pointer ${
                       settings.use24HourFormat ? 'bg-white dark:bg-neutral-800 text-neutral-950 dark:text-white font-bold shadow-sm' : 'text-neutral-600 dark:text-neutral-400 font-semibold'
                     }`}
                   >
@@ -347,16 +356,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
-              {/* ISO 8601 Week Numbers Toggle */}
-              <div className="flex items-center justify-between gap-4 p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200/80 dark:border-neutral-800">
-                <div>
-                  <div className="text-xs font-bold text-neutral-900 dark:text-neutral-100">
-                    {ui.weekNumbersTitle}
-                  </div>
-                  <div className="text-[11px] text-neutral-500 mt-0.5">
-                    {ui.weekNumbersDesc}
-                  </div>
-                </div>
+              {/* Week Numbers Toggle */}
+              <div className="flex flex-nowrap items-center justify-between gap-2.5 px-3.5 py-2.5 min-h-[46px] rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200/80 dark:border-neutral-800">
+                <span className="text-xs font-bold text-neutral-900 dark:text-neutral-100 truncate min-w-0 flex-1">
+                  {ui.weekNumbersTitle}
+                </span>
                 <button
                   type="button"
                   role="switch"
@@ -377,20 +381,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               </div>
 
-              {/* System Native Notifications */}
-              <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200/80 dark:border-neutral-800 space-y-2.5">
-                <div className="flex items-center justify-between gap-4">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Bell className="w-4 h-4 text-blue-500 shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-neutral-900 dark:text-neutral-100 truncate">
-                        {sysUi.toggleTitle}
-                      </div>
-                      <div className="text-[11px] text-neutral-500 mt-0.5">
-                        {sysUi.toggleDesc}
-                      </div>
-                    </div>
-                  </div>
+              {/* System Native Notifications (Single compact row) */}
+              <div className="flex flex-nowrap items-center justify-between gap-2 px-3.5 py-2.5 min-h-[46px] rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200/80 dark:border-neutral-800">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <Bell className="w-4 h-4 text-blue-500 shrink-0" />
+                  <span className="text-xs font-bold text-neutral-900 dark:text-neutral-100 truncate">
+                    {sysUi.toggleTitle}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {sysPerm !== 'granted' && sysPerm !== 'unsupported' && (
+                    <button
+                      type="button"
+                      onClick={handleRequestSysPerm}
+                      className="px-2 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      {sysUi.requestBtn}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleTestSysNotif}
+                    className="px-2 py-1 rounded-lg bg-white dark:bg-neutral-700 border border-neutral-200 dark:border-neutral-600 text-neutral-800 dark:text-neutral-100 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    {sysUi.testBtn}
+                  </button>
                   <button
                     type="button"
                     role="switch"
@@ -414,55 +429,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     />
                   </button>
                 </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-neutral-200/60 dark:border-neutral-700/60">
-                  <span
-                    className={`text-[11px] font-semibold ${
-                      sysPerm === 'granted'
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : sysPerm === 'denied'
-                        ? 'text-rose-600 dark:text-rose-400'
-                        : 'text-amber-600 dark:text-amber-400'
-                    }`}
-                  >
-                    {sysPerm === 'granted'
-                      ? sysUi.statusGranted
-                      : sysPerm === 'denied'
-                      ? sysUi.statusDenied
-                      : sysPerm === 'unsupported'
-                      ? sysUi.statusUnsupported
-                      : sysUi.statusDefault}
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    {sysPerm !== 'granted' && sysPerm !== 'unsupported' && (
-                      <button
-                        type="button"
-                        onClick={handleRequestSysPerm}
-                        className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer"
-                      >
-                        {sysUi.requestBtn}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleTestSysNotif}
-                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-neutral-700 border border-neutral-200 dark:border-neutral-600 text-neutral-800 dark:text-neutral-100 text-[11px] font-semibold cursor-pointer"
-                    >
-                      {sysUi.testBtn}
-                    </button>
-                  </div>
-                </div>
               </div>
 
               {/* Haptic Feedback Toggle */}
-              <div className="flex items-center justify-between gap-4 p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200/80 dark:border-neutral-800">
-                <div>
-                  <div className="text-xs font-bold text-neutral-900 dark:text-neutral-100">
-                    {ui.hapticsTitle}
-                  </div>
-                  <div className="text-[11px] text-neutral-500 mt-0.5">
-                    {ui.hapticsDesc}
-                  </div>
-                </div>
+              <div className="flex flex-nowrap items-center justify-between gap-2.5 px-3.5 py-2.5 min-h-[46px] rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200/80 dark:border-neutral-800">
+                <span className="text-xs font-bold text-neutral-900 dark:text-neutral-100 truncate min-w-0 flex-1">
+                  {ui.hapticsTitle}
+                </span>
                 <button
                   type="button"
                   role="switch"
@@ -485,22 +458,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               {/* Statutory Holidays Sync */}
-              <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200/80 dark:border-neutral-800 space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="text-xs font-bold text-neutral-900 dark:text-neutral-100">
+              <div className="flex flex-nowrap items-center justify-between gap-2.5 px-3.5 py-2.5 min-h-[46px] rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200/80 dark:border-neutral-800">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <span className="text-xs font-bold text-neutral-900 dark:text-neutral-100 truncate">
                     {t.holidayCnLabel}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleSyncHolidays}
-                    disabled={isSyncingHolidays}
-                    title={t.holidaySyncNow}
-                    aria-label={t.holidaySyncNow}
-                    className="w-8 h-8 rounded-xl bg-white dark:bg-neutral-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-neutral-700 dark:text-neutral-200 hover:text-emerald-700 dark:hover:text-emerald-300 border border-neutral-300 dark:border-neutral-700 flex items-center justify-center transition-all active:scale-95 cursor-pointer shrink-0"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${isSyncingHolidays ? 'animate-spin' : ''}`} />
-                  </button>
+                  </span>
+                  <span className="text-[11px] font-mono tabular-nums text-neutral-500 shrink-0 whitespace-nowrap">
+                    {latestHolidayYear}{isZh ? '年' : ''}
+                  </span>
                 </div>
+                <button
+                  type="button"
+                  onClick={handleSyncHolidays}
+                  disabled={isSyncingHolidays}
+                  title={t.holidaySyncNow}
+                  aria-label={t.holidaySyncNow}
+                  className="w-8 h-8 rounded-xl bg-white dark:bg-neutral-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-neutral-700 dark:text-neutral-200 hover:text-emerald-700 dark:hover:text-emerald-300 border border-neutral-300 dark:border-neutral-700 flex items-center justify-center transition-all active:scale-95 cursor-pointer shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingHolidays ? 'animate-spin' : ''}`} />
+                </button>
               </div>
             </div>
           )}

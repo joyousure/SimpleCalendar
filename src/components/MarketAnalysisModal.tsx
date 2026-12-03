@@ -315,17 +315,47 @@ export const MarketAnalysisModal: React.FC<MarketAnalysisModalProps> = ({
               {(quote.category === 'metal' || quote.category === 'energy') && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/10 dark:bg-amber-500/15 border border-amber-500/20 text-[10.5px] font-semibold text-amber-700 dark:text-amber-300 font-mono tabular-nums">
                   {quote.category === 'metal' ? (
-                    <>
-                      <span>
-                        ≈ ¥{((displayPrice * usdToCny) / TROY_OZ_GRAMS).toFixed(quote.id === 'silver' ? 2 : 1)}/
-                        {isZh ? '克' : language === 'ja' ? 'g' : language === 'ko' ? 'g' : language === 'ru' ? 'г' : language === 'fa' ? 'گرم' : language === 'ug' ? 'گ' : 'g'}
-                      </span>
-                      <span className="opacity-50">·</span>
-                      <span>
-                        ¥{Math.round(displayPrice * usdToCny).toLocaleString('en-US')}/
-                        {isZh ? '盎司' : language === 'ja' ? 'オンス' : language === 'ko' ? '온스' : language === 'ru' ? 'унц.' : language === 'fa' ? 'اونس' : language === 'mn' ? 'унц' : language === 'ug' ? 'ئۇنسىيە' : 'oz'}
-                      </span>
-                    </>
+                    quote.unit === '$/t' ? (
+                      <>
+                        <span>
+                          ≈ ¥{Math.round(displayPrice * usdToCny).toLocaleString('en-US')}/
+                          {language === 'zh-TW'
+                            ? '噸'
+                            : isZh
+                            ? '吨'
+                            : language === 'ja'
+                            ? 'トン'
+                            : language === 'ko'
+                            ? '톤'
+                            : language === 'ru'
+                            ? 'т'
+                            : language === 'fa'
+                            ? 'تن'
+                            : language === 'mn'
+                            ? 'тн'
+                            : language === 'ug'
+                            ? 'توننا'
+                            : 't'}
+                        </span>
+                        <span className="opacity-50">·</span>
+                        <span>
+                          ¥{((displayPrice * usdToCny) / 1000).toFixed(1)}/
+                          {isZh ? '公斤' : 'kg'}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span>
+                          ≈ ¥{((displayPrice * usdToCny) / TROY_OZ_GRAMS).toFixed(quote.id === 'silver' ? 2 : 1)}/
+                          {isZh ? '克' : language === 'ja' ? 'g' : language === 'ko' ? 'g' : language === 'ru' ? 'г' : language === 'fa' ? 'گرم' : language === 'ug' ? 'گ' : 'g'}
+                        </span>
+                        <span className="opacity-50">·</span>
+                        <span>
+                          ¥{Math.round(displayPrice * usdToCny).toLocaleString('en-US')}/
+                          {isZh ? '盎司' : language === 'ja' ? 'オンス' : language === 'ko' ? '온스' : language === 'ru' ? 'унц.' : language === 'fa' ? 'اونس' : language === 'mn' ? 'унц' : language === 'ug' ? 'ئۇنسىيە' : 'oz'}
+                        </span>
+                      </>
+                    )
                   ) : (
                     <span>
                       ≈ ¥{(displayPrice * usdToCny).toFixed(2)}/

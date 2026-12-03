@@ -445,24 +445,17 @@ export function calculateAdvancedDeposit(params: {
   const dailyRatePct = safeAnnualPct / dayCountBasis;
   const monthlyRatePct = safeAnnualPct / 12;
 
-  const daysInCalYear = (yr: number): number =>
-    (yr % 4 === 0 && yr % 100 !== 0) || yr % 400 === 0 ? 366 : 365;
+  const roundCents = (val: number): number => Math.round(val * 100) / 100;
 
-  const accrueDailyOverSpan = (
-    start: Date,
+  // Under PBOC Order [2026] No. 5: annualRate = dailyRate * 365 (denominator fixed at 365).
+  // Under legacy rules: annualRate = dailyRate * 360 (denominator fixed at 360).
+  const accrueDailyFixedBasis = (
     daysCount: number,
     balance: number,
     annualDecimalRate: number
   ): number => {
     if (daysCount <= 0 || balance <= 0 || annualDecimalRate <= 0) return 0;
-    let sum = 0;
-    const c = new Date(start.getTime());
-    for (let i = 0; i < daysCount; i++) {
-      const denom = isLegacy360 ? 360 : daysInCalYear(c.getFullYear());
-      sum += balance * (annualDecimalRate / denom);
-      c.setDate(c.getDate() + 1);
-    }
-    return sum;
+    return balance * (annualDecimalRate / dayCountBasis) * daysCount;
   };
 
   const baseDate = new Date(`${startDateStr}T00:00:00`);
@@ -473,23 +466,21 @@ export function calculateAdvancedDeposit(params: {
   const m = String(maturity.getMonth() + 1).padStart(2, '0');
   const d = String(maturity.getDate()).padStart(2, '0');
 
-  const accrueLumpPboc2026 = (principalAmt: number): { simpleTotal: number; finalInterest: number } => {
+  // Regular lump-sum term deposits (3m, 6m, 1y, 2y, 3y, 5y, cd3y) settle full months/years
+  // against the agreed term (principal * annualRate * months/12) per cycle under both PBOC 2026
+  // Article 5 and legacy rules, rolling over (principal + cycle interest) on auto-rollover.
+  const accrueLumpFixedTerm = (principalAmt: number): { simpleTotal: number; finalInterest: number } => {
     if (principalAmt <= 0 || safeRate <= 0) return { simpleTotal: 0, finalInterest: 0 };
-    let simpleTotal = 0;
+    const cycleFactor = safeRate * (safeMonths / 12);
+    const simpleTotal = principalAmt * cycleFactor * cycles;
     let runningPrincipal = principalAmt;
-    let cursorStart = new Date(validStart.getTime());
     for (let cyc = 0; cyc < cycles; cyc++) {
-      const cycEnd = new Date(validStart.getTime());
-      cycEnd.setMonth(cycEnd.getMonth() + safeMonths * (cyc + 1));
-      const cycDays = Math.max(1, Math.round((cycEnd.getTime() - cursorStart.getTime()) / (24 * 60 * 60 * 1000)));
-      simpleTotal += accrueDailyOverSpan(cursorStart, cycDays, principalAmt, safeRate);
-      const cycInterest = accrueDailyOverSpan(cursorStart, cycDays, runningPrincipal, safeRate);
-      runningPrincipal += cycInterest;
-      cursorStart = cycEnd;
+      const cycInterest = roundCents(runningPrincipal * cycleFactor);
+      runningPrincipal = roundCents(runningPrincipal + cycInterest);
     }
     return {
-      simpleTotal,
-      finalInterest: Math.max(0, runningPrincipal - principalAmt),
+      simpleTotal: roundCents(simpleTotal),
+      finalInterest: roundCents(Math.max(0, runningPrincipal - principalAmt)),
     };
   };
 
@@ -498,10 +489,10 @@ export function calculateAdvancedDeposit(params: {
     Math.round((maturity.getTime() - validStart.getTime()) / (24 * 60 * 60 * 1000))
   );
 
-  let principalTotal = safeAmt;
+  let principalTotal = roundCents(safeAmt);
   let fullTermInterest = 0;
   let interest = 0;
-  let total = safeAmt;
+  let total = roundCents(safeAmt);
   let compoundExtraInterest = 0;
   let settlementCount = 0;
   const quarterDatesPreview: string[] = [];
@@ -517,12 +508,12 @@ export function calculateAdvancedDeposit(params: {
     for (let dayIdx = 0; dayIdx < actualTotalDays; dayIdx++) {
       const mm = cursor.getMonth() + 1;
       const dd = cursor.getDate();
-      const denom = isLegacy360 ? 360 : daysInCalYear(cursor.getFullYear());
-      const dailyAccrual = runningBalance * (safeRate / denom);
+      const dailyAccrual = runningBalance * (safeRate / dayCountBasis);
       accruedQuarterInterest += dailyAccrual;
       totalAccrued += dailyAccrual;
       if ((mm === 3 || mm === 6 || mm === 9 || mm === 12) && dd === 20) {
-        runningBalance += accruedQuarterInterest;
+        const settledQuarter = roundCents(accruedQuarterInterest);
+        runningBalance = roundCents(runningBalance + settledQuarter);
         accruedQuarterInterest = 0;
         settlementCount += 1;
         if (quarterDatesPreview.length < 8) {
@@ -533,30 +524,17 @@ export function calculateAdvancedDeposit(params: {
       }
       cursor.setDate(cursor.getDate() + 1);
     }
-    const simpleDemandInterest = isLegacy360
-      ? safeAmt * safeRate * (actualTotalDays / 360)
-      : accrueDailyOverSpan(validStart, actualTotalDays, safeAmt, safeRate);
-    fullTermInterest = Math.round(totalAccrued);
+    const finalTotalAccrued = roundCents(runningBalance - safeAmt + accruedQuarterInterest);
+    const simpleDemandInterest = roundCents(accrueDailyFixedBasis(actualTotalDays, safeAmt, safeRate));
+    fullTermInterest = Math.max(0, finalTotalAccrued || roundCents(totalAccrued));
     interest = fullTermInterest;
-    total = Math.round(safeAmt + interest);
-    compoundExtraInterest = Math.max(0, Math.round(totalAccrued - simpleDemandInterest));
+    total = roundCents(safeAmt + interest);
+    compoundExtraInterest = Math.max(0, roundCents(interest - simpleDemandInterest));
   } else if (mode === 'lump') {
-    if (isLegacy360) {
-      const simpleInterestAll = safeAmt * safeRate * (totalMonths / 12);
-      if (cycles <= 1) {
-        fullTermInterest = Math.round(simpleInterestAll);
-      } else {
-        const cycleRate = safeRate * (safeMonths / 12);
-        const compoundedTotal = safeAmt * Math.pow(1 + cycleRate, cycles);
-        fullTermInterest = Math.max(0, Math.round(compoundedTotal - safeAmt));
-        compoundExtraInterest = Math.max(0, Math.round(fullTermInterest - simpleInterestAll));
-      }
-    } else {
-      const pbocRes = accrueLumpPboc2026(safeAmt);
-      fullTermInterest = Math.round(pbocRes.finalInterest);
-      if (cycles > 1) {
-        compoundExtraInterest = Math.max(0, Math.round(pbocRes.finalInterest - pbocRes.simpleTotal));
-      }
+    const termRes = accrueLumpFixedTerm(safeAmt);
+    fullTermInterest = termRes.finalInterest;
+    if (cycles > 1) {
+      compoundExtraInterest = Math.max(0, roundCents(termRes.finalInterest - termRes.simpleTotal));
     }
 
     const clampedEarlyPct = Math.max(0, Math.min(100, Number.isFinite(earlyWithdrawPct) ? earlyWithdrawPct : 0));
@@ -564,31 +542,17 @@ export function calculateAdvancedDeposit(params: {
       const heldDays = Math.max(1, Math.min(actualTotalDays, Math.round(earlyWithdrawDays || Math.round(actualTotalDays * 0.5))));
       const withdrawnAmt = safeAmt * (clampedEarlyPct / 100);
       const remainingAmt = Math.max(0, safeAmt - withdrawnAmt);
-      earlyWithdrawInterest = isLegacy360
-        ? Math.round(withdrawnAmt * safeDemandRate * (heldDays / 360))
-        : Math.round(accrueDailyOverSpan(validStart, heldDays, withdrawnAmt, safeDemandRate));
-      if (isLegacy360) {
-        if (cycles <= 1) {
-          earlyWithdrawUnwithdrawnInterest = Math.round(remainingAmt * safeRate * (totalMonths / 12));
-        } else {
-          const cycleRate = safeRate * (safeMonths / 12);
-          earlyWithdrawUnwithdrawnInterest = Math.max(
-            0,
-            Math.round(remainingAmt * (Math.pow(1 + cycleRate, cycles) - 1))
-          );
-        }
-      } else {
-        earlyWithdrawUnwithdrawnInterest = Math.round(accrueLumpPboc2026(remainingAmt).finalInterest);
-      }
-      interest = earlyWithdrawInterest + earlyWithdrawUnwithdrawnInterest;
-      total = Math.round(safeAmt) + interest;
-      earlyWithdrawLoss = Math.max(0, fullTermInterest - interest);
+      earlyWithdrawInterest = roundCents(accrueDailyFixedBasis(heldDays, withdrawnAmt, safeDemandRate));
+      earlyWithdrawUnwithdrawnInterest = accrueLumpFixedTerm(remainingAmt).finalInterest;
+      interest = roundCents(earlyWithdrawInterest + earlyWithdrawUnwithdrawnInterest);
+      total = roundCents(safeAmt + interest);
+      earlyWithdrawLoss = Math.max(0, roundCents(fullTermInterest - interest));
     } else {
       interest = fullTermInterest;
-      total = Math.round(safeAmt + interest);
+      total = roundCents(safeAmt + interest);
     }
   } else {
-    principalTotal = Math.round(safeAmt * safeMonths);
+    principalTotal = roundCents(safeAmt * safeMonths);
     const simpleAccrual = isLegacy360
       ? safeAmt * ((safeMonths * (safeMonths + 1)) / 2) * (safeRate / 12)
       : (() => {
@@ -597,13 +561,13 @@ export function calculateAdvancedDeposit(params: {
             const depStart = new Date(validStart.getTime());
             depStart.setMonth(depStart.getMonth() + mIdx);
             const depDays = Math.max(1, Math.round((maturity.getTime() - depStart.getTime()) / (24 * 60 * 60 * 1000)));
-            sum += accrueDailyOverSpan(depStart, depDays, safeAmt, safeRate);
+            sum += accrueDailyFixedBasis(depDays, safeAmt, safeRate);
           }
           return sum;
         })();
-    fullTermInterest = Math.round(simpleAccrual);
+    fullTermInterest = roundCents(simpleAccrual);
     interest = fullTermInterest;
-    total = principalTotal + interest;
+    total = roundCents(principalTotal + interest);
   }
 
   const annualizedYieldPct =
@@ -612,7 +576,7 @@ export function calculateAdvancedDeposit(params: {
       : 0;
 
   return {
-    principalTotal: Math.round(principalTotal),
+    principalTotal,
     interest,
     total,
     dailyInterest: ((principalTotal * safeRate) / dayCountBasis).toFixed(2),

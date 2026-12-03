@@ -731,9 +731,6 @@ export const LifeGuidePanel: React.FC<LifeGuidePanelProps> = ({
                   <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-stone-900 dark:text-stone-50">
                     人生指南
                   </h1>
-                  <p className="mt-2 text-xs sm:text-sm text-stone-500 dark:text-stone-400 tabular-nums">
-                    {chapters.length || 35} 节 · {ratioCounts.total || 785} 条循证生活决策 · 本地离线秒搜
-                  </p>
                 </div>
 
                 {/* Centered Rounded Search Pill + Live Autocomplete Suggestions */}
@@ -763,18 +760,6 @@ export const LifeGuidePanel: React.FC<LifeGuidePanelProps> = ({
                         <X className="w-4 h-4" />
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowFiltersBar(true);
-                        setExploreResultsOpen(true);
-                      }}
-                      title="高级多维筛选"
-                      aria-label="高级多维筛选"
-                      className="w-8 h-8 rounded-full flex items-center justify-center text-stone-500 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-white/10 cursor-pointer shrink-0"
-                    >
-                      <SlidersHorizontal className="w-4 h-4" />
-                    </button>
                   </form>
 
                   {/* Instant Google-style Search Suggestions while typing */}
@@ -822,7 +807,7 @@ export const LifeGuidePanel: React.FC<LifeGuidePanelProps> = ({
                   )}
                 </div>
 
-                {/* Classic Dual Google Buttons */}
+                {/* Clean Google Search Button */}
                 <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
                   <button
                     type="button"
@@ -830,18 +815,6 @@ export const LifeGuidePanel: React.FC<LifeGuidePanelProps> = ({
                     className="px-5 py-2 text-xs sm:text-sm font-medium rounded-lg bg-stone-100 dark:bg-white/[0.08] hover:bg-stone-200/80 dark:hover:bg-white/[0.14] border border-transparent hover:border-stone-300/70 dark:hover:border-white/15 text-stone-800 dark:text-stone-100 transition-colors cursor-pointer"
                   >
                     指南搜索
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      resetExploreFilters();
-                      setRatioFilters(['极高']);
-                      setExploreResultsOpen(true);
-                      setMobilePane('list');
-                    }}
-                    className="px-5 py-2 text-xs sm:text-sm font-medium rounded-lg bg-stone-100 dark:bg-white/[0.08] hover:bg-stone-200/80 dark:hover:bg-white/[0.14] border border-transparent hover:border-stone-300/70 dark:hover:border-white/15 text-stone-800 dark:text-stone-100 transition-colors cursor-pointer tabular-nums"
-                  >
-                    手气不错 · 极高性价比 ({ratioCounts.ultra})
                   </button>
                 </div>
 

@@ -23,6 +23,7 @@ export interface LiveMarketQuote {
   tencentCode?: string;
   chartQueryCode?: string;
   eastmoneyFutureId?: string;
+  eastmoneyTrendsSecid?: string;
   goldApiSymbol?: string;
   category: MarketCategory;
   region?: MarketRegion;
@@ -969,6 +970,151 @@ export const DEFAULT_MARKET_QUOTES: LiveMarketQuote[] = [
     updatedAt: '',
     isLive: false,
   },
+  {
+    id: 'copper',
+    symbol: 'HG / LME-CA',
+    exchangeSymbol: 'LME: CA / SHFE: CU',
+    tencentCode: 'hf_CAD',
+    eastmoneyTrendsSecid: '113.cum',
+    category: 'metal',
+    nameZh: '伦铜 / 铜',
+    nameTw: '倫銅 / 銅',
+    nameEn: 'LME Copper (CA)',
+    officialNameZh: 'LME 伦铜 / 国际期铜',
+    officialNameTw: 'LME 倫銅 / 國際期銅',
+    officialNameEn: 'LME Copper 3M Futures',
+    price: 12404.47,
+    change: 46.97,
+    changePct: 0.38,
+    open: 12369.5,
+    high: 12565.0,
+    low: 12343.5,
+    prevClose: 12357.5,
+    week52High: 13200.0,
+    week52Low: 8800.0,
+    unit: '$/t',
+    currency: 'USD',
+    timezoneLabel: 'GMT+0',
+    hasLunchBreak: false,
+    updatedAt: '',
+    isLive: false,
+  },
+  {
+    id: 'aluminum',
+    symbol: 'LME-AH',
+    exchangeSymbol: 'LME: AH / SHFE: AL',
+    tencentCode: 'hf_AHD',
+    eastmoneyTrendsSecid: '113.alm',
+    category: 'metal',
+    nameZh: '伦铝 / 铝',
+    nameTw: '倫鋁 / 鋁',
+    nameEn: 'LME Aluminum (AH)',
+    officialNameZh: 'LME 伦铝 / 国际原铝',
+    officialNameTw: 'LME 倫鋁 / 國際原鋁',
+    officialNameEn: 'LME Primary Aluminum Futures',
+    price: 2820.17,
+    change: -15.83,
+    changePct: -0.56,
+    open: 2851.0,
+    high: 2851.0,
+    low: 2817.5,
+    prevClose: 2836.0,
+    week52High: 3150.0,
+    week52Low: 2200.0,
+    unit: '$/t',
+    currency: 'USD',
+    timezoneLabel: 'GMT+0',
+    hasLunchBreak: false,
+    updatedAt: '',
+    isLive: false,
+  },
+  {
+    id: 'zinc',
+    symbol: 'LME-ZS',
+    exchangeSymbol: 'LME: ZS / SHFE: ZN',
+    tencentCode: 'hf_ZSD',
+    eastmoneyTrendsSecid: '113.znm',
+    category: 'metal',
+    nameZh: '伦锌 / 锌',
+    nameTw: '倫鋅 / 鋅',
+    nameEn: 'LME Zinc (ZS)',
+    officialNameZh: 'LME 伦锌 / 国际精炼锌',
+    officialNameTw: 'LME 倫鋅 / 國際精煉鋅',
+    officialNameEn: 'LME Refined Zinc Futures',
+    price: 3541.88,
+    change: -6.12,
+    changePct: -0.17,
+    open: 3567.5,
+    high: 3580.0,
+    low: 3540.5,
+    prevClose: 3548.0,
+    week52High: 3850.0,
+    week52Low: 2450.0,
+    unit: '$/t',
+    currency: 'USD',
+    timezoneLabel: 'GMT+0',
+    hasLunchBreak: false,
+    updatedAt: '',
+    isLive: false,
+  },
+  {
+    id: 'tin',
+    symbol: 'LME-SN',
+    exchangeSymbol: 'LME: SN / SHFE: SN',
+    tencentCode: 'hf_SND',
+    eastmoneyTrendsSecid: '113.snm',
+    category: 'metal',
+    nameZh: '伦锡 / 锡',
+    nameTw: '倫錫 / 錫',
+    nameEn: 'LME Tin (SN)',
+    officialNameZh: 'LME 伦锡 / 国际精炼锡',
+    officialNameTw: 'LME 倫錫 / 國際精煉錫',
+    officialNameEn: 'LME Refined Tin Futures',
+    price: 41830.1,
+    change: -715.9,
+    changePct: -1.68,
+    open: 42285.0,
+    high: 42630.0,
+    low: 41750.0,
+    prevClose: 42546.0,
+    week52High: 46500.0,
+    week52Low: 27500.0,
+    unit: '$/t',
+    currency: 'USD',
+    timezoneLabel: 'GMT+0',
+    hasLunchBreak: false,
+    updatedAt: '',
+    isLive: false,
+  },
+  {
+    id: 'nickel',
+    symbol: 'LME-NI',
+    exchangeSymbol: 'LME: NI / SHFE: NI',
+    tencentCode: 'hf_NID',
+    eastmoneyTrendsSecid: '113.nim',
+    category: 'metal',
+    nameZh: '伦镍 / 镍',
+    nameTw: '倫鎳 / 鎳',
+    nameEn: 'LME Nickel (NI)',
+    officialNameZh: 'LME 伦镍 / 国际电解镍',
+    officialNameTw: 'LME 倫鎳 / 國際電解鎳',
+    officialNameEn: 'LME Primary Nickel Futures',
+    price: 15853.5,
+    change: -44.5,
+    changePct: -0.28,
+    open: 15900.0,
+    high: 15960.0,
+    low: 15795.0,
+    prevClose: 15898.0,
+    week52High: 21500.0,
+    week52Low: 14500.0,
+    unit: '$/t',
+    currency: 'USD',
+    timezoneLabel: 'GMT+0',
+    hasLunchBreak: false,
+    updatedAt: '',
+    isLive: false,
+  },
 ];
 
 export function getQuoteShortName(q: LiveMarketQuote, lang: Language): string {
@@ -1162,6 +1308,8 @@ export function loadCachedMarketQuotes(): LiveMarketQuote[] {
                 exchangeSymbol: def.exchangeSymbol,
                 tencentCode: def.tencentCode,
                 chartQueryCode: def.chartQueryCode,
+                eastmoneyTrendsSecid: def.eastmoneyTrendsSecid,
+                unit: def.unit,
                 nameZh: def.nameZh,
                 nameTw: def.nameTw,
                 nameEn: def.nameEn,
@@ -1229,7 +1377,7 @@ export async function fetchAllLiveMarketQuotes(forceRefresh: boolean = false): P
   const tencentPromise = (async () => {
     try {
       const res = await fetchWithTimeout(
-        `https://qt.gtimg.cn/q=sh000001,sz399001,sz399006,r_hkHSI,usDJI,usINX,usIXIC,usRUT,usIWM,usVIX,usVIXY,gzFTSE,gzGDAXI,gzFCHI,gzSX5E,gzIBEX,gzN225,gzKS11,gzTWII,gzFTSTI,gzFBMKLCI,gzSET,gzAS30,gzJKSE,gzVNINDEX,usINDA${cbQuery}`,
+        `https://qt.gtimg.cn/q=sh000001,sz399001,sz399006,r_hkHSI,usDJI,usINX,usIXIC,usRUT,usIWM,usVIX,usVIXY,gzFTSE,gzGDAXI,gzFCHI,gzSX5E,gzIBEX,gzN225,gzKS11,gzTWII,gzFTSTI,gzFBMKLCI,gzSET,gzAS30,gzJKSE,gzVNINDEX,usINDA,hf_CAD,hf_AHD,hf_ZSD,hf_SND,hf_NID${cbQuery}`,
         { cache: 'no-store' },
         7000
       );
@@ -1240,7 +1388,7 @@ export async function fetchAllLiveMarketQuotes(forceRefresh: boolean = false): P
       let iwmFields: string[] | null = null;
       let indaFields: string[] | null = null;
       lines.forEach((line) => {
-        const match = line.match(/v_(?:r_)?([a-zA-Z0-9]+)="([^"]+)"/);
+        const match = line.match(/v_(?:r_)?([a-zA-Z0-9_]+)="([^"]+)"/);
         if (!match) return;
         if (match[1] === 'usVIXY') vixyFields = match[2].split('~');
         else if (match[1] === 'usIWM') iwmFields = match[2].split('~');
@@ -1281,9 +1429,42 @@ export async function fetchAllLiveMarketQuotes(forceRefresh: boolean = false): P
 
       let hasDirectRut = false;
       lines.forEach((line) => {
-        const match = line.match(/v_(?:r_)?([a-zA-Z0-9]+)="([^"]+)"/);
+        const match = line.match(/v_(?:r_)?([a-zA-Z0-9_]+)="([^"]+)"/);
         if (!match) return;
         const code = match[1];
+
+        // Global LME Futures feed (hf_CAD, hf_AHD, hf_ZSD, hf_SND, hf_NID) uses comma-separated fields
+        if (code.startsWith('hf_')) {
+          const target = baseQuotes.find((q) => q.tencentCode === code || q.id === code);
+          if (!target) return;
+          const hfFields = match[2].split(',');
+          if (hfFields.length < 9) return;
+          const price = safeNum(hfFields[0], target.price);
+          const prevClose = safeNum(hfFields[7], target.prevClose);
+          const open = safeNum(hfFields[8], target.open);
+          const high = safeNum(hfFields[4], Math.max(price, target.high));
+          const low = safeNum(hfFields[5], Math.min(price, target.low));
+          const change = Number((price - prevClose).toFixed(2));
+          const changePct = safeSignedNum(
+            hfFields[1],
+            prevClose > 0 ? Number((((price - prevClose) / prevClose) * 100).toFixed(2)) : 0
+          );
+          target.price = price;
+          target.prevClose = prevClose;
+          target.open = open;
+          target.change = change;
+          target.changePct = changePct;
+          target.high = high;
+          target.low = low;
+          target.week52High = Math.max(target.week52High, high);
+          target.week52Low = Math.min(target.week52Low, low);
+          target.updatedAt = nowStr;
+          target.fetchedAtUtc = nowUtc;
+          target.utcIso = utcIso;
+          target.isLive = true;
+          return;
+        }
+
         const fields = match[2].split('~');
 
         const target = baseQuotes.find((q) => q.tencentCode === code || q.id === code);
@@ -1478,11 +1659,51 @@ export async function fetchMarketChartSeries(
   let low = quote.low;
   const prevClose = quote.prevClose;
 
+  if (timeframe === '1D' && quote.eastmoneyTrendsSecid) {
+    try {
+      const res = await fetchWithTimeout(
+        `https://push2his.eastmoney.com/api/qt/stock/trends2/get?secid=${quote.eastmoneyTrendsSecid}&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55`,
+        { cache: 'no-store' },
+        6500
+      );
+      if (res.ok) {
+        const json = await res.json();
+        const rawTrends: string[] = json?.data?.trends || [];
+        if (rawTrends.length > 5) {
+          const parsedRaw: ChartPoint[] = [];
+          for (const row of rawTrends) {
+            const parts = row.split(',');
+            if (parts.length < 3) continue;
+            const fullTs = parts[0].trim();
+            const val = parseFloat(parts[2] || parts[1]);
+            if (!Number.isFinite(val) || val <= 0) continue;
+            const hhmm = fullTs.split(' ')[1] || fullTs;
+            parsedRaw.push({
+              timeLabel: hhmm,
+              fullTimeLabel: fullTs,
+              price: val,
+              session: 'regular',
+            });
+          }
+          if (parsedRaw.length > 5) {
+            const lastVal = parsedRaw[parsedRaw.length - 1].price;
+            const scale = lastVal > 0 ? quote.price / lastVal : 1;
+            points = parsedRaw.map((p) => ({
+              ...p,
+              price: Number((p.price * scale).toFixed(2)),
+            }));
+            isLive = true;
+          }
+        }
+      }
+    } catch {}
+  }
+
   const chartQueryCode =
     quote.chartQueryCode || (quote.id === 'usVIX' ? 'usVIXY' : quote.tencentCode);
   const isScaledProxy = Boolean(quote.chartQueryCode || quote.id === 'usVIX');
 
-  if (chartQueryCode && !chartQueryCode.startsWith('gz')) {
+  if (points.length < 4 && chartQueryCode && !chartQueryCode.startsWith('gz') && !chartQueryCode.startsWith('hf_')) {
     try {
       if (timeframe === '1D') {
         const minuteEndpoint = chartQueryCode.startsWith('us')

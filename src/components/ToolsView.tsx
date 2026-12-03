@@ -114,7 +114,6 @@ import {
   AIRPORT_HUB_DIRECTORY,
   getTravelProLabels,
   subtractMinutesFromHHMM,
-  getPopularCorridors,
   getRichTrainList,
   getRichFlightList,
   getTransitTransfers,
@@ -153,7 +152,7 @@ export type ToolSubTab =
   | 'countdowns'  // ⏱️ 倒数日
   | 'calc'        // 🔢 日期计算 (原日期推算：恢复偏移及生辰年龄精算)
   | 'notes'       // 📝 备忘录
-  | 'opinions'    // 📰 观点荟萃 (9大权威媒体评论离线存档 + 实时缓存)
+  | 'opinions'    // 📰 观点荟萃 (5大权威媒体评论实时采集 + 离线备份)
   | 'life_guide'; // 🧭 人生指南 (高性价比循证生活手册 · 全离线IndexedDB存档)
 
 type DepositTermKey = 'demand' | '3m' | '6m' | '1y' | '2y' | '3y' | '5y' | 'cd3y';
@@ -874,10 +873,16 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     depositCalcRule,
   ]);
 
+  const formatDepositCny = (val: number) =>
+    val.toLocaleString('en-US', {
+      minimumFractionDigits: val % 1 !== 0 ? 2 : 0,
+      maximumFractionDigits: 2,
+    });
+
   const handleAddDepositMaturityToCalendar = () => {
     const newEvent: CalendarEvent = {
       id: `evt-deposit-${Date.now()}`,
-      title: `💰 ${ui.toolRatesDepositMode} · ¥${depositCalculationResult.total.toLocaleString('en-US')}`,
+      title: `💰 ${ui.toolRatesDepositMode} · ¥${formatDepositCny(depositCalculationResult.total)}`,
       startDate: depositCalculationResult.maturityDateStr,
       endDate: depositCalculationResult.maturityDateStr,
       startTime: '09:30',
@@ -886,7 +891,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
       categoryId: 'finance',
       recurrence: 'none',
       location: depositRateTable[depositTerm].label,
-      description: `${depositCustomRate.toFixed(2)}% · +¥${depositCalculationResult.interest.toLocaleString('en-US')}`,
+      description: `${depositCustomRate.toFixed(2)}% · +¥${formatDepositCny(depositCalculationResult.interest)}`,
       reminder: '1d',
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -1746,10 +1751,6 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   const trainList = useMemo(() => getRichTrainList(settings.language), [settings.language]);
   const flightList = useMemo(() => getRichFlightList(settings.language), [settings.language]);
   const transitList = useMemo(() => getTransitTransfers(settings.language), [settings.language]);
-  const popularCorridors = useMemo(() => {
-    if (travelMode === 'transit') return [];
-    return getPopularCorridors(travelMode, settings.language);
-  }, [travelMode, settings.language]);
 
   const filteredTrainList = useMemo(() => {
     const oTokens = splitSmartQuery(trainOrigin);
@@ -2420,12 +2421,12 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
         <div key={activeTab} className="flex-1 min-h-0 flex flex-col animate-tool-expand pb-[74px] sm:pb-[86px] [@media(max-height:560px)]:pb-[62px]">
           <div
             style={sharedTransitionStyle(`hero-tool-${activeTab}`)}
-            className={`flex-1 min-h-0 overflow-hidden flex flex-col justify-between bg-white/85 dark:bg-white/[0.06] backdrop-blur-2xl border border-white/85 dark:border-white/12 shadow-xs ${
+            className={`min-h-0 overflow-hidden flex flex-col bg-white/85 dark:bg-white/[0.06] backdrop-blur-2xl border border-white/85 dark:border-white/12 shadow-xs ${
               isOpinionsDetail
-                ? 'rounded-3xl p-2.5 sm:p-4 lg:p-5'
+                ? 'flex-1 justify-between rounded-3xl p-2.5 sm:p-4 lg:p-5'
                 : activeTab === 'macro'
-                ? 'rounded-2xl sm:rounded-3xl p-1.5 sm:p-3 lg:p-3.5 [@media(max-height:560px)]:p-1.5'
-                : 'rounded-3xl p-2.5 sm:p-4 lg:p-5 [@media(max-height:560px)]:p-2'
+                ? 'max-h-full rounded-2xl sm:rounded-3xl p-1.5 sm:p-3 lg:p-3.5 [@media(max-height:560px)]:p-1.5'
+                : 'flex-1 justify-between rounded-3xl p-2.5 sm:p-4 lg:p-5 [@media(max-height:560px)]:p-2'
             }`}
           >
         {/* ================= TAB 1: 📈 股市能源 (3大独立分类卡片 + 点击展开Google财经交互图表) ================= */}
@@ -2590,7 +2591,20 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                   en: 'bbl',
                   fr: 'bbl',
                 };
+                const tonUnitMap: Record<string, string> = {
+                  'zh-CN': '吨',
+                  'zh-TW': '噸',
+                  ja: 'トン',
+                  ko: '톤',
+                  ru: 'т',
+                  mn: 'тн',
+                  fa: 'تن',
+                  ug: 'توننا',
+                  en: 't',
+                  fr: 't',
+                };
                 const gramUnit = gramUnitMap[settings.language] || 'g';
+                const tonUnit = tonUnitMap[settings.language] || 't';
                 const mmbtuUnit =
                   settings.language === 'zh-TW'
                     ? '百萬英熱'
@@ -2598,10 +2612,13 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                     ? '百万英热'
                     : 'MMBtu';
                 const bblUnit = bblUnitMap[settings.language] || 'bbl';
+                const isTonMetal = item.unit === '$/t';
 
                 const rmbNote =
                   item.category === 'metal'
-                    ? `≈ ¥${((item.price * usdToCny) / TROY_OZ_GRAMS).toFixed(item.id === 'silver' ? 2 : 1)}/${gramUnit}`
+                    ? isTonMetal
+                      ? `≈ ¥${Math.round(item.price * usdToCny).toLocaleString('en-US')}/${tonUnit}`
+                      : `≈ ¥${((item.price * usdToCny) / TROY_OZ_GRAMS).toFixed(item.id === 'silver' ? 2 : 1)}/${gramUnit}`
                     : item.category === 'energy'
                     ? `≈ ¥${(item.price * usdToCny).toFixed(2)}/${item.id === 'natgas' ? mmbtuUnit : bblUnit}`
                     : null;
@@ -3402,14 +3419,14 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                           {ui.toolRatesDepositTotalInterest}
                         </div>
                         <div className="text-2xl sm:text-3xl font-black font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-                          ¥{depositCalculationResult.interest.toLocaleString('en-US')}
+                          ¥{depositCalculationResult.interest.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </div>
                         <div className="text-xs text-neutral-500 dark:text-neutral-400 font-mono tabular-nums">
                           {ui.toolRatesDepositDailyEst.replace('{amount}', depositCalculationResult.dailyInterest)}
                         </div>
                         {depositCalculationResult.compoundExtraInterest > 0 && (
                           <div className="inline-block px-2.5 py-0.5 rounded-full bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold font-mono tabular-nums">
-                            {ratesPro.rolloverBonusLabel}: +¥{depositCalculationResult.compoundExtraInterest.toLocaleString('en-US')}
+                            {ratesPro.rolloverBonusLabel}: +¥{depositCalculationResult.compoundExtraInterest.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </div>
                         )}
                       </div>
@@ -3484,7 +3501,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                             >
                               <div className="text-[9.5px] font-bold truncate">{cmp.label.replace('定存', '')}</div>
                               <div className={`text-[10px] font-mono tabular-nums font-black truncate ${isCurrent ? 'text-white' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                                +¥{cmp.interest >= 10000 ? `${(cmp.interest / 10000).toFixed(2)}w` : cmp.interest.toLocaleString('en-US')}
+                                +¥{cmp.interest >= 10000 ? `${(cmp.interest / 10000).toFixed(2)}w` : cmp.interest.toLocaleString('en-US', { minimumFractionDigits: cmp.interest % 1 !== 0 ? 2 : 0, maximumFractionDigits: 2 })}
                               </div>
                             </button>
                           );
@@ -3493,7 +3510,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
 
                       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 p-2.5 sm:p-3 rounded-xl bg-white/80 dark:bg-neutral-800/80">
                         <div className="font-mono tabular-nums font-black text-sm text-neutral-800 dark:text-neutral-100 truncate">
-                          {ui.toolRatesDepositTotalMaturity.replace('{amount}', depositCalculationResult.total.toLocaleString('en-US'))}
+                          {ui.toolRatesDepositTotalMaturity.replace('{amount}', depositCalculationResult.total.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }))}
                         </div>
                         <button
                           type="button"
@@ -4851,10 +4868,10 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                   </div>
                 </div>
 
-                {/* Train Type Filter (in Train mode) + Popular Corridors + Match Count */}
-                <div className="flex flex-wrap items-center gap-1">
-                  {travelMode === 'train' &&
-                    (['all', 'G', 'D', 'C'] as const).map((tCode) => (
+                {/* Train Type Filter (in Train mode) */}
+                {travelMode === 'train' && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {(['all', 'G', 'D', 'C'] as const).map((tCode) => (
                       <button
                         key={tCode}
                         type="button"
@@ -4868,38 +4885,8 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                         {tCode === 'all' ? travelPro.typeAll : `${tCode}`}
                       </button>
                     ))}
-                  <div className="flex-1 grid grid-cols-2 sm:grid-cols-5 gap-1 min-w-[200px]">
-                    {popularCorridors.map((chip) => {
-                      const isActive =
-                        travelMode === 'train'
-                          ? trainOrigin === chip.origin && trainDest === chip.dest
-                          : flightOrigin === chip.origin && flightDest === chip.dest;
-                      return (
-                        <button
-                          key={chip.id}
-                          type="button"
-                          onClick={() => {
-                            travelSearchHistory.recordQuery(`${chip.origin} → ${chip.dest}`);
-                            if (travelMode === 'train') {
-                              setTrainOrigin(chip.origin);
-                              setTrainDest(chip.dest);
-                            } else {
-                              setFlightOrigin(chip.origin);
-                              setFlightDest(chip.dest);
-                            }
-                          }}
-                          className={`px-2 py-1 rounded-xl border text-[10.5px] font-bold truncate min-w-0 cursor-pointer transition-all ${
-                            isActive
-                              ? 'bg-blue-600 text-white border-blue-600'
-                              : 'bg-neutral-50/90 dark:bg-neutral-800/70 text-neutral-600 dark:text-neutral-300 border-neutral-200/70 dark:border-neutral-700/70 hover:border-blue-400'
-                          }`}
-                        >
-                          {chip.label}
-                        </button>
-                      );
-                    })}
                   </div>
-                </div>
+                )}
               </div>
             ) : (
               <div className="space-y-1.5 shrink-0">
@@ -6152,11 +6139,11 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                       showToast(ui.toolToastMemoTitleReq);
                     }
                   }}
-                  className="flex items-center gap-1 px-3 py-1.5 rounded-xl text-white text-xs font-bold transition-all shadow-xs active:scale-95 cursor-pointer shrink-0"
-                  style={{ backgroundColor: settings.accentColor }}
+                  aria-label={t.addCountdown}
+                  title={t.addCountdown}
+                  className="w-8 h-8 rounded-xl bg-neutral-100/90 dark:bg-white/[0.08] hover:bg-neutral-200/80 dark:hover:bg-white/15 border border-neutral-200/70 dark:border-white/12 text-neutral-700 dark:text-neutral-200 flex items-center justify-center transition-all active:scale-95 cursor-pointer shrink-0"
                 >
-                  <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-                  <span>{t.addCountdown}</span>
+                  <Plus className="w-4 h-4 stroke-[2.2]" />
                 </button>
                 {toolCloseBtn}
               </div>
@@ -6257,7 +6244,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           <Suspense
             fallback={
               <div className="flex-1 flex items-center justify-center text-xs text-stone-500">
-                正在加载观点荟萃离线存档库...
+                正在加载观点荟萃...
               </div>
             }
           >

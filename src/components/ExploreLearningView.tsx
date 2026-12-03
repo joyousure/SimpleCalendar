@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Compass,
   BookOpen,
@@ -14,6 +14,7 @@ import {
   Flame,
   Trophy,
   DownloadCloud,
+  RefreshCw,
   Volume2,
   Search,
   Lightbulb,
@@ -37,9 +38,14 @@ import {
   TextbookMappingSummary,
   ExploreLearningProgress,
   DiagnosticEvaluationResult,
+  TaxonomySyncMeta,
+  TaxonomyRemoteManifest,
+  TaxonomySyncProgress,
+  TAXONOMY_DATASET_VERSION,
   SUBJECT_CATALOG,
   SUBJECT_MAP,
   resolveTopicSubject,
+  resolveAliasTopicIds,
   getTopicStage,
   getStageLabel,
   formatGradeLabel,
@@ -47,6 +53,10 @@ import {
   loadSubjectQuestions,
   getCachedSubjectsSet,
   cacheAllSubjectsOffline,
+  getActiveTaxonomySyncMeta,
+  checkTaxonomyRemoteManifest,
+  syncLatestTaxonomyOffline,
+  resetTaxonomyToBuiltinOffline,
   loadTextbookMappingsSummary,
   loadLearningProgressSync,
   saveLearningProgressSync,
@@ -117,7 +127,7 @@ export const ExploreLearningView: React.FC<ExploreLearningViewProps> = ({ settin
   const [subjectQuestions, setSubjectQuestions] = useState<TaxonomyQuestion[]>([]);
   const [isLoadingQuestions, setIsLoadingQuestions] = useState(false);
 
-  // Offline caching indicator
+  // Offline caching & remote sync indicator
   const [cachedSubjects, setCachedSubjects] = useState<Set<TaxonomySubject>>(new Set());
   const [offlineSyncState, setOfflineSyncState] = useState<{
     running: boolean;
@@ -125,6 +135,14 @@ export const ExploreLearningView: React.FC<ExploreLearningViewProps> = ({ settin
     total: number;
     label: string;
   } | null>(null);
+  const [syncMeta, setSyncMeta] = useState<TaxonomySyncMeta>(() => getActiveTaxonomySyncMeta());
+  const [remoteManifest, setRemoteManifest] = useState<TaxonomyRemoteManifest | null>(null);
+  const [syncProgress, setSyncProgress] = useState<TaxonomySyncProgress | null>(null);
+  const [syncNotice, setSyncNotice] = useState<{
+    type: 'success' | 'info' | 'error';
+    text: string;
+  } | null>(null);
+  const hasCheckedRemoteRef = useRef(false);
 
   // Learning progress (persisted)
   const [progress, setProgress] = useState<ExploreLearningProgress>(() =>
@@ -193,6 +211,7 @@ export const ExploreLearningView: React.FC<ExploreLearningViewProps> = ({ settin
         if (!active) return;
         setCoreData(data);
         setCachedSubjects(cached);
+        setSyncMeta(getActiveTaxonomySyncMeta());
       } catch (err) {
         if (!active) return;
         setCoreError(
@@ -204,6 +223,22 @@ export const ExploreLearningView: React.FC<ExploreLearningViewProps> = ({ settin
       active = false;
     };
   }, []);
+
+  // Quiet non-blocking check for newer upstream dataset when online
+  useEffect(() => {
+    if (!coreData || hasCheckedRemoteRef.current) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    hasCheckedRemoteRef.current = true;
+    let active = true;
+    checkTaxonomyRemoteManifest(false)
+      .then((manifest) => {
+        if (active) setRemoteManifest(manifest);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [coreData]);
 
   // Load subject questions whenever selectedSubject changes
   useEffect(() => {
@@ -306,19 +341,34 @@ export const ExploreLearningView: React.FC<ExploreLearningViewProps> = ({ settin
     return Array.from(set).sort((a, b) => a - b);
   }, [currentSubjectTopics, stageFilter]);
 
-  // Filtered topics & chapter grouping
+  // Filtered topics & chapter grouping (supports id-aliases lookup too)
   const filteredTopics = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    if (!q) {
+      return currentSubjectTopics.filter((t) => {
+        if (stageFilter !== 'all' && getTopicStage(t.grade) !== stageFilter) return false;
+        if (gradeFilter !== 'all' && t.grade !== gradeFilter) return false;
+        return true;
+      });
+    }
+
+    const aliasTargetIds = new Set<string>();
+    if (coreData?.idAliasesMap) {
+      coreData.idAliasesMap.forEach((entry, aliasId) => {
+        if (aliasId.toLowerCase().includes(q) || entry.name.toLowerCase().includes(q)) {
+          entry.targets.forEach((tid) => aliasTargetIds.add(tid));
+        }
+      });
+    }
+
     return currentSubjectTopics.filter((t) => {
       if (stageFilter !== 'all' && getTopicStage(t.grade) !== stageFilter) return false;
       if (gradeFilter !== 'all' && t.grade !== gradeFilter) return false;
-      if (q) {
-        const hay = `${t.name} ${t.chapter} ${t.domain} ${t.description}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+      if (aliasTargetIds.has(t.id)) return true;
+      const hay = `${t.id} ${t.name} ${t.chapter} ${t.domain} ${t.description}`.toLowerCase();
+      return hay.includes(q);
     });
-  }, [currentSubjectTopics, stageFilter, gradeFilter, searchQuery]);
+  }, [currentSubjectTopics, stageFilter, gradeFilter, searchQuery, coreData]);
 
   const chapterGroups = useMemo(() => {
     const groups: Array<{
@@ -397,17 +447,21 @@ export const ExploreLearningView: React.FC<ExploreLearningViewProps> = ({ settin
     );
   }, [activeTopic, topicMap, prereqsByTopic, dependentsByTopic, graphUpDepth]);
 
-  // Select a topic (also switches subject/filters if jumping across graph/diagnosis)
+  // Select a topic (also resolves id-aliases & switches subject/filters if jumping across graph/diagnosis)
   const jumpToTopic = useCallback(
-    (topicId: string, initialTab: TopicDetailTab = 'lesson') => {
-      const target = topicMap.get(topicId);
+    (topicIdOrAlias: string, initialTab: TopicDetailTab = 'lesson') => {
+      const resolvedIds = coreData
+        ? resolveAliasTopicIds(topicIdOrAlias, coreData.idAliasesMap, topicMap)
+        : [topicIdOrAlias];
+      const resolvedId = resolvedIds[0] || topicIdOrAlias;
+      const target = topicMap.get(resolvedId);
       if (!target) return;
       const subj = resolveTopicSubject(target);
       setSelectedSubject(subj);
       setStageFilter('all');
       setGradeFilter('all');
       setSearchQuery('');
-      setSelectedTopicId(topicId);
+      setSelectedTopicId(resolvedId);
       setTopicDetailTab(initialTab);
       setStudioTab('learn');
       setMobilePane('stage');
@@ -423,10 +477,10 @@ export const ExploreLearningView: React.FC<ExploreLearningViewProps> = ({ settin
       updateProgress((prev) => ({
         ...prev,
         selectedSubject: subj,
-        recentTopicIds: [topicId, ...prev.recentTopicIds.filter((id) => id !== topicId)].slice(0, 12),
+        recentTopicIds: [resolvedId, ...prev.recentTopicIds.filter((id) => id !== resolvedId)].slice(0, 12),
       }));
     },
-    [topicMap, updateProgress]
+    [coreData, topicMap, updateProgress]
   );
 
   const handleSelectSubject = (subj: TaxonomySubject) => {
@@ -616,7 +670,7 @@ export const ExploreLearningView: React.FC<ExploreLearningViewProps> = ({ settin
 
   // Cache all 11 subjects offline into IndexedDB
   const handleCacheAllOffline = async () => {
-    if (offlineSyncState?.running) return;
+    if (offlineSyncState?.running || syncProgress) return;
     setOfflineSyncState({ running: true, done: 0, total: SUBJECT_CATALOG.length, label: '准备中' });
     try {
       await cacheAllSubjectsOffline((done, total, currentName) => {
@@ -626,6 +680,92 @@ export const ExploreLearningView: React.FC<ExploreLearningViewProps> = ({ settin
       setCachedSubjects(updated);
     } finally {
       setOfflineSyncState(null);
+    }
+  };
+
+  // Sync latest dataset from GitHub (xiaoyang111222/cn-math-taxonomy) into IndexedDB offline cache
+  const handleSyncLatestOffline = async () => {
+    if (syncProgress || offlineSyncState?.running) return;
+    setSyncNotice(null);
+    setSyncProgress({ phase: 'manifest', done: 0, total: 1, label: '正在检查最新版本...' });
+    try {
+      const res = await syncLatestTaxonomyOffline((p) => {
+        setSyncProgress(p);
+      });
+      setRemoteManifest({ ...res.manifest, hasUpdate: false });
+      setSyncMeta(res.syncMeta);
+
+      if (res.updated) {
+        setCoreData(res.coreDataset);
+        const [updatedCached, latestQs] = await Promise.all([
+          getCachedSubjectsSet(),
+          loadSubjectQuestions(selectedSubject),
+        ]);
+        setCachedSubjects(updatedCached);
+        setSubjectQuestions(latestQs);
+        if (showTextbookMappings) {
+          const updatedMap = new Map<string, TaxonomyTopic>();
+          res.coreDataset.topics.forEach((t) => updatedMap.set(t.id, t));
+          loadTextbookMappingsSummary(updatedMap).then(setTextbookMappings);
+        } else {
+          setTextbookMappings([]);
+        }
+        setSyncNotice({
+          type: 'success',
+          text: `已同步最新离线数据包（${res.syncMeta.versionLabel}）：${res.syncMeta.topicsCount.toLocaleString()} 知识点、${res.syncMeta.questionsCount.toLocaleString()} 题、${res.syncMeta.mappingsCount} 份教材映射已缓存到本地。`,
+        });
+      } else {
+        setSyncNotice({
+          type: 'info',
+          text: `当前本地离线数据已是最新版本（${res.syncMeta.versionLabel}）。`,
+        });
+      }
+    } catch (err) {
+      setSyncNotice({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : '同步更新失败，已继续保留当前本地离线数据包，请检查网络后重试。',
+      });
+    } finally {
+      setSyncProgress(null);
+    }
+  };
+
+  // Restore back to bundled v2026.11.27 baseline if user wishes
+  const handleResetBuiltinOffline = async () => {
+    if (syncProgress || offlineSyncState?.running) return;
+    setSyncNotice(null);
+    try {
+      const builtinData = await resetTaxonomyToBuiltinOffline();
+      setCoreData(builtinData);
+      setSyncMeta(getActiveTaxonomySyncMeta());
+      const [updatedCached, latestQs] = await Promise.all([
+        getCachedSubjectsSet(),
+        loadSubjectQuestions(selectedSubject),
+      ]);
+      setCachedSubjects(updatedCached);
+      setSubjectQuestions(latestQs);
+      if (showTextbookMappings) {
+        const updatedMap = new Map<string, TaxonomyTopic>();
+        builtinData.topics.forEach((t) => updatedMap.set(t.id, t));
+        loadTextbookMappingsSummary(updatedMap).then(setTextbookMappings);
+      } else {
+        setTextbookMappings([]);
+      }
+      checkTaxonomyRemoteManifest(false)
+        .then((manifest) => setRemoteManifest(manifest))
+        .catch(() => {});
+      setSyncNotice({
+        type: 'info',
+        text: `已恢复为软件内置基线数据包（${TAXONOMY_DATASET_VERSION}）。`,
+      });
+    } catch {
+      setSyncNotice({
+        type: 'error',
+        text: '恢复内置离线数据失败，请重试。',
+      });
     }
   };
 
@@ -641,12 +781,12 @@ export const ExploreLearningView: React.FC<ExploreLearningViewProps> = ({ settin
     } catch {}
   };
 
-  // Load textbook mappings on demand
+  // Load textbook mappings on demand from built-in bundle
   useEffect(() => {
     if (studioTab === 'english_standards' && showTextbookMappings && textbookMappings.length === 0) {
-      loadTextbookMappingsSummary().then(setTextbookMappings);
+      loadTextbookMappingsSummary(topicMap).then(setTextbookMappings);
     }
-  }, [studioTab, showTextbookMappings, textbookMappings.length]);
+  }, [studioTab, showTextbookMappings, textbookMappings.length, topicMap]);
 
   // SVG Layout calculation for Prerequisite Graph
   const svgGraphLayout = useMemo(() => {
@@ -727,7 +867,7 @@ export const ExploreLearningView: React.FC<ExploreLearningViewProps> = ({ settin
           <Compass className="w-5 h-5" />
         </div>
         <p className="text-sm font-semibold text-slate-800 dark:text-neutral-200">
-          正在载入 K12 全学科离线知识图谱（4,234 知识点 · 17,104 道精选题）...
+          正在载入内置 K12 全学科离线知识图谱（{TAXONOMY_DATASET_VERSION}）...
         </p>
       </div>
     );
@@ -749,7 +889,9 @@ export const ExploreLearningView: React.FC<ExploreLearningViewProps> = ({ settin
                   {isZh ? '学习中心' : 'Learning Center'}
                 </h1>
                 <span className="hidden md:inline text-xs text-slate-500 dark:text-neutral-400 tabular-nums whitespace-nowrap">
-                  · 11 学科 · 4,234 知识点 · 17,104 题全离线
+                  · {SUBJECT_CATALOG.length} 学科 · {coreData.topics.length.toLocaleString()} 知识点 ·{' '}
+                  {coreData.questionsIndex.total.toLocaleString()} 题（{syncMeta.versionLabel}
+                  {syncMeta.source === 'synced' ? ' 已同步离线' : ' 全离线内置'}）
                 </span>
               </div>
               <div className="flex items-center gap-2.5 text-[11px] text-slate-500 dark:text-neutral-400 tabular-nums mt-0.5">
@@ -771,7 +913,7 @@ export const ExploreLearningView: React.FC<ExploreLearningViewProps> = ({ settin
             </div>
           </div>
 
-          {/* Primary Studio Mode Switcher + Offline Cache Button */}
+          {/* Primary Studio Mode Switcher + Offline Cache & Sync Buttons */}
           <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
             <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-white/[0.06] border border-slate-200/70 dark:border-white/10">
               {(
@@ -806,28 +948,119 @@ export const ExploreLearningView: React.FC<ExploreLearningViewProps> = ({ settin
               })}
             </div>
 
-            <button
-              type="button"
-              onClick={handleCacheAllOffline}
-              disabled={Boolean(offlineSyncState?.running)}
-              title="将全 11 科题库持久化存入本地 IndexedDB，完全断网也能做题"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/15 bg-white dark:bg-neutral-800 hover:bg-slate-50 dark:hover:bg-neutral-700 text-xs font-semibold text-slate-700 dark:text-neutral-200 whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
-            >
-              <DownloadCloud className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-              <span>
-                {offlineSyncState?.running
-                  ? `缓存中 ${offlineSyncState.done}/${offlineSyncState.total} (${offlineSyncState.label})`
-                  : cachedSubjects.size >= SUBJECT_CATALOG.length
-                  ? '全科已离线就绪'
-                  : `离线缓存 (${cachedSubjects.size}/11)`}
-              </span>
-            </button>
+            <div className="inline-flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleCacheAllOffline}
+                disabled={Boolean(offlineSyncState?.running || syncProgress)}
+                title={`当前本地数据包 ${syncMeta.versionLabel}（点击可将全 11 科题库预热写入本地 IndexedDB 加速）`}
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/15 bg-white dark:bg-neutral-800 hover:bg-slate-50 dark:hover:bg-neutral-700 text-xs font-semibold text-slate-700 dark:text-neutral-200 whitespace-nowrap shrink-0 cursor-pointer tabular-nums disabled:opacity-60"
+              >
+                <DownloadCloud className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                <span>
+                  {offlineSyncState?.running
+                    ? `预热中 ${offlineSyncState.done}/${offlineSyncState.total}`
+                    : cachedSubjects.size >= SUBJECT_CATALOG.length
+                    ? `离线就绪 (${syncMeta.versionLabel})`
+                    : `离线预热 (${cachedSubjects.size}/${SUBJECT_CATALOG.length})`}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSyncLatestOffline}
+                disabled={Boolean(syncProgress || offlineSyncState?.running)}
+                title={
+                  remoteManifest?.hasUpdate
+                    ? `发现新版本 (${remoteManifest.shortSha}${remoteManifest.commitDate ? ` · ${remoteManifest.commitDate.slice(0, 10)}` : ''})，点击同步更新到本地离线缓存`
+                    : '从项目仓库检查并同步最新知识图谱、题库与教材映射到本地离线缓存'
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer tabular-nums transition-colors disabled:opacity-60 ${
+                  remoteManifest?.hasUpdate
+                    ? 'border-blue-500/50 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-500/25'
+                    : 'border-slate-200 dark:border-white/15 bg-white dark:bg-neutral-800 hover:bg-slate-50 dark:hover:bg-neutral-700 text-slate-700 dark:text-neutral-200'
+                }`}
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    syncProgress ? 'animate-spin text-blue-600 dark:text-blue-400' : 'text-blue-600 dark:text-blue-400'
+                  }`}
+                />
+                <span>
+                  {syncProgress
+                    ? `同步中 ${syncProgress.done}/${syncProgress.total}`
+                    : remoteManifest?.hasUpdate
+                    ? `同步更新 · 有新版`
+                    : '同步更新'}
+                </span>
+                {!syncProgress && remoteManifest?.hasUpdate && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-blue-600 dark:bg-blue-400 shrink-0" />
+                )}
+              </button>
+
+              {syncMeta.source === 'synced' && !syncProgress && (
+                <button
+                  type="button"
+                  onClick={handleResetBuiltinOffline}
+                  title={`恢复为随软件内置的 ${TAXONOMY_DATASET_VERSION} 离线数据包`}
+                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-xl border border-slate-200 dark:border-white/15 bg-white dark:bg-neutral-800 hover:bg-slate-50 dark:hover:bg-neutral-700 text-[11px] font-semibold text-slate-500 dark:text-neutral-400 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3 shrink-0" />
+                  <span className="hidden sm:inline">恢复内置</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </header>
 
       {/* Main Workspace Area */}
       <div className="flex-1 min-h-0 flex flex-col max-w-[1440px] w-full mx-auto px-3 sm:px-6 pt-3 overflow-hidden">
+        {syncProgress && (
+          <div className="shrink-0 mb-2.5 px-3.5 py-2 rounded-xl bg-blue-50 dark:bg-blue-500/10 border border-blue-200/80 dark:border-blue-500/25 flex items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <RefreshCw className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 animate-spin shrink-0" />
+              <span className="font-semibold text-blue-800 dark:text-blue-200 truncate">
+                正在同步最新离线数据包：{syncProgress.label}
+              </span>
+            </div>
+            <span className="text-[11px] font-bold text-blue-700 dark:text-blue-300 tabular-nums shrink-0">
+              {syncProgress.done} / {syncProgress.total}
+            </span>
+          </div>
+        )}
+
+        {syncNotice && !syncProgress && (
+          <div
+            className={`shrink-0 mb-2.5 px-3.5 py-2 rounded-xl border flex items-center justify-between gap-3 text-xs ${
+              syncNotice.type === 'success'
+                ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200/80 dark:border-emerald-500/25 text-emerald-800 dark:text-emerald-200'
+                : syncNotice.type === 'error'
+                ? 'bg-rose-50 dark:bg-rose-500/10 border-rose-200/80 dark:border-rose-500/25 text-rose-800 dark:text-rose-200'
+                : 'bg-slate-100 dark:bg-white/[0.06] border-slate-200/80 dark:border-white/10 text-slate-700 dark:text-neutral-200'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {syncNotice.type === 'success' ? (
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              ) : syncNotice.type === 'error' ? (
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="font-medium truncate">{syncNotice.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSyncNotice(null)}
+              aria-label="关闭提示"
+              className="p-0.5 rounded-md hover:bg-black/5 dark:hover:bg-white/10 shrink-0 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* ======================== TAB 1: COURSE LEARNING ======================== */}
         {studioTab === 'learn' && (
           <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
@@ -2195,7 +2428,7 @@ export const ExploreLearningView: React.FC<ExploreLearningViewProps> = ({ settin
                     国家课程标准原文库（{coreData.allStandards.length} 条）与地方教材映射
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-neutral-400">
-                    检索义务教育（2022年版）与普通高中课程标准条款，并支持查阅沪教/苏教/鲁教/译林等教材目录。
+                    检索义务教育（2022年版）与普通高中课程标准条款，并支持查阅沪教（195落点）/苏教/鲁教五四制/译林等地方教材目录。
                   </p>
                 </div>
                 <button
@@ -2209,18 +2442,34 @@ export const ExploreLearningView: React.FC<ExploreLearningViewProps> = ({ settin
               </div>
 
               {showTextbookMappings && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {textbookMappings.map((tm) => (
                     <div
                       key={tm.id}
-                      className="p-3.5 rounded-xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/70 dark:border-white/10 space-y-1.5"
+                      className="p-3.5 rounded-xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/70 dark:border-white/10 space-y-2"
                     >
-                      <div className="text-xs font-bold text-slate-900 dark:text-white">
-                        {tm.label}
+                      <div>
+                        <div className="text-xs font-bold text-slate-900 dark:text-white">
+                          {tm.label}
+                        </div>
+                        <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                          状态：{tm.status} · 已内置落点条目 {tm.entriesCount}
+                        </div>
                       </div>
-                      <div className="text-[11px] text-slate-500 tabular-nums">
-                        状态：{tm.status} · 单元条目 {tm.entriesCount}
-                      </div>
+                      {tm.previewEntries.length > 0 && (
+                        <div className="space-y-1 pt-1.5 border-t border-slate-200/60 dark:border-white/[0.06]">
+                          {tm.previewEntries.slice(0, 3).map((pe, idx) => (
+                            <div key={idx} className="text-[11px] text-slate-600 dark:text-neutral-300 truncate">
+                              <span className="font-semibold text-slate-800 dark:text-neutral-100">
+                                {pe.grade ? `${pe.grade}年级` : ''}
+                                {pe.term ? `(${pe.term}) ` : ' '}
+                                {pe.unit}：
+                              </span>
+                              <span>{pe.topicNames.join('、')}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>

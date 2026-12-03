@@ -499,11 +499,11 @@ export const CountdownView: React.FC<CountdownViewProps> = ({
             <button
               type="button"
               onClick={openCreateModal}
-              className="flex items-center gap-1 px-3 py-1.5 rounded-xl text-white text-xs font-bold transition-all shadow-xs active:scale-95 cursor-pointer shrink-0"
-              style={{ backgroundColor: settings.accentColor }}
+              aria-label={t.addCountdown}
+              title={t.addCountdown}
+              className="w-8 h-8 rounded-xl bg-neutral-100/90 dark:bg-white/[0.08] hover:bg-neutral-200/80 dark:hover:bg-white/15 border border-neutral-200/70 dark:border-white/12 text-neutral-700 dark:text-neutral-200 flex items-center justify-center transition-all active:scale-95 cursor-pointer shrink-0"
             >
-              <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-              <span>{t.addCountdown}</span>
+              <Plus className="w-4 h-4 stroke-[2.2]" />
             </button>
             <button
               type="button"
@@ -538,11 +538,11 @@ export const CountdownView: React.FC<CountdownViewProps> = ({
           <button
             type="button"
             onClick={openCreateModal}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-2xl text-white text-xs font-bold transition-all shadow-md active:scale-95 cursor-pointer self-start sm:self-center shrink-0"
-            style={{ backgroundColor: settings.accentColor }}
+            aria-label={t.addCountdown}
+            title={t.addCountdown}
+            className="w-9 h-9 rounded-xl bg-neutral-100/90 dark:bg-white/[0.08] hover:bg-neutral-200/80 dark:hover:bg-white/15 border border-neutral-200/70 dark:border-white/12 text-neutral-700 dark:text-neutral-200 flex items-center justify-center transition-all active:scale-95 cursor-pointer self-start sm:self-center shrink-0"
           >
-            <Plus className="w-4 h-4 stroke-[2.5]" />
-            <span>{t.addCountdown}</span>
+            <Plus className="w-4 h-4 stroke-[2.2]" />
           </button>
         </div>
       )}

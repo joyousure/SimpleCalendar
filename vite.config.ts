@@ -46,28 +46,12 @@ export default defineConfig(({ command }) => ({
             },
             workbox: {
               globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-              maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+              maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
               navigateFallback: '/index.html',
               navigateFallbackDenylist: [/^\/api\//],
               cleanupOutdatedCaches: true,
               clientsClaim: true,
               skipWaiting: true,
-              runtimeCaching: [
-                {
-                  urlPattern: /^\/data\/cn-math-taxonomy\/.*/i,
-                  handler: 'CacheFirst',
-                  options: {
-                    cacheName: 'cn-math-taxonomy-v1',
-                    expiration: {
-                      maxEntries: 30,
-                      maxAgeSeconds: 60 * 60 * 24 * 90,
-                    },
-                    cacheableResponse: {
-                      statuses: [0, 200],
-                    },
-                  },
-                },
-              ],
             },
             devOptions: {
               enabled: false,

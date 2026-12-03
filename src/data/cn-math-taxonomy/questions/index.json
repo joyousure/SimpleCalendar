@@ -1,9 +1,9 @@
 {
-  "total": 17104,
+  "total": 17071,
   "subjects": {
     "math": {
       "file": "math.json",
-      "count": 3700
+      "count": 3667
     },
     "chinese": {
       "file": "chinese.json",

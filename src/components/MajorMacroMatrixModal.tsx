@@ -259,8 +259,8 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
       aria-label={titleText}
       className={
         embedded
-          ? 'econ-modal-cq w-full flex-1 h-full min-h-0 flex flex-col justify-between overflow-hidden gap-1 sm:gap-1.5 [@media(max-height:560px)]:gap-1'
-          : 'econ-modal-cq w-full max-w-6xl h-[min(860px,calc(100dvh-0.7rem-env(safe-area-inset-top)-env(safe-area-inset-bottom)))] sm:h-[min(820px,calc(100dvh-1.5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom)))] flex flex-col justify-between overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/85 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2 sm:p-3.5 [@media(max-height:560px)]:p-2 gap-1 sm:gap-1.5 [@media(max-height:560px)]:gap-1 animate-modal-sheet'
+          ? 'econ-modal-cq w-full min-h-0 flex flex-col overflow-hidden gap-1 sm:gap-1.5 [@media(max-height:560px)]:gap-1'
+          : 'econ-modal-cq w-full max-w-6xl max-h-[calc(100dvh-0.7rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] sm:max-h-[min(820px,calc(100dvh-1.5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom)))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/85 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2 sm:p-3.5 [@media(max-height:560px)]:p-2 gap-1 sm:gap-1.5 [@media(max-height:560px)]:gap-1 animate-modal-sheet'
       }
     >
       {/* Top Compact Header Band */}
@@ -317,7 +317,7 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
       </div>
 
       {/* Height-Adaptive Single-Viewport Matrix Table */}
-      <div className="econ-matrix-cq flex-1 min-h-0 overflow-auto overscroll-contain rounded-xl border border-neutral-200/80 dark:border-neutral-800 [.amoled-mode_&]:border-white/12 bg-neutral-50/75 dark:bg-neutral-950/60 [.amoled-mode_&]:bg-black">
+      <div className="econ-matrix-cq min-h-0 overflow-auto overscroll-contain rounded-xl border border-neutral-200/80 dark:border-neutral-800 [.amoled-mode_&]:border-white/12 bg-neutral-50/75 dark:bg-neutral-950/60 [.amoled-mode_&]:bg-black pb-3.5 sm:pb-4 [@media(max-height:560px)]:pb-1.5">
         <table className="econ-matrix-table w-full min-w-[476px] sm:min-w-0 border-separate">
           <thead className="sticky top-0 z-20 bg-neutral-100/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-md">
             {/* Row 1: Year Grouping */}

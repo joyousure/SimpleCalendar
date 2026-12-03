@@ -15,7 +15,11 @@ import {
   recordBackupTimestamp,
   getCategoryDisplayName,
 } from '../utils/storage';
-import { fetchChineseHolidaysOnline } from '../utils/holidayCn';
+import {
+  autoLoadChineseHolidays,
+  fetchChineseHolidaysOnline,
+  getLatestAvailableHolidayYear,
+} from '../utils/holidayCn';
 import { syncRegionalHolidaysOnline } from '../utils/holidayParser';
 import { triggerHaptic } from '../utils/haptics';
 import { BACK_PRIORITY, useSystemBackLayer } from '../utils/systemBack';
@@ -132,10 +136,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [dismissedBackupBanner, setDismissedBackupBanner] = useState(false);
   const [sysPerm, setSysPerm] = useState<SystemNotificationPermission>('default');
   const sysUi = useMemo(() => getSystemNotifUi(settings.language), [settings.language]);
+  const [latestHolidayYear, setLatestHolidayYear] = useState<number>(() =>
+    getLatestAvailableHolidayYear(currentYear)
+  );
 
   useEffect(() => {
     getSystemNotificationPermission().then(setSysPerm).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    setLatestHolidayYear(getLatestAvailableHolidayYear(currentYear));
+    if (!settings.offlineMode) {
+      autoLoadChineseHolidays(currentYear);
+    }
+    const handleHolidayUpdated = () => {
+      setLatestHolidayYear(getLatestAvailableHolidayYear(currentYear));
+    };
+    window.addEventListener('holiday-cn-updated', handleHolidayUpdated);
+    return () => window.removeEventListener('holiday-cn-updated', handleHolidayUpdated);
+  }, [currentYear, settings.offlineMode]);
 
   // Batch Data Cleanup state
   type CleanupRangePreset = '1y' | '6m' | '3m' | 'all' | 'custom';
@@ -671,10 +690,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
     setIsSyncingHolidays(true);
     try {
+      const nextYear = Math.max(currentYear + 1, 2027);
       const results = await Promise.allSettled([
         fetchChineseHolidaysOnline(currentYear),
+        fetchChineseHolidaysOnline(nextYear),
         syncRegionalHolidaysOnline(currentYear, settings.language, null, false),
+        syncRegionalHolidaysOnline(nextYear, settings.language, null, false),
       ]);
+      setLatestHolidayYear(getLatestAvailableHolidayYear(currentYear));
       const hasSyncedRecords = results.some(
         (res) => res.status === 'fulfilled' && Array.isArray(res.value) && res.value.length > 0
       );
@@ -794,21 +817,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
               <div className={`${cardSurfaceClass} overflow-hidden divide-y divide-neutral-100 dark:divide-white/8`}>
                 {/* First Day of Week */}
-                <div className="px-3.5 py-2.5 min-h-[52px] flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-[13px] font-bold text-neutral-900 dark:text-neutral-100 truncate">
-                      {t.firstDayLabel}
-                    </div>
-                    <div className="text-[11px] text-neutral-400 truncate">{t.firstDayDesc}</div>
-                  </div>
-                  <div className="flex items-center p-1 rounded-full bg-neutral-100/95 dark:bg-white/[0.08] border border-neutral-200/75 dark:border-white/10 text-xs shrink-0">
+                <div className="px-3.5 py-2 min-h-[46px] flex flex-nowrap items-center justify-between gap-2.5">
+                  <span className="text-[13px] font-bold text-neutral-900 dark:text-neutral-100 truncate min-w-0 flex-1">
+                    {t.firstDayLabel}
+                  </span>
+                  <div className="flex items-center p-0.5 rounded-full bg-neutral-100/95 dark:bg-white/[0.08] border border-neutral-200/75 dark:border-white/10 text-xs shrink-0">
                     <button
                       type="button"
                       onClick={() => {
                         triggerHaptic('selection', hapticsEnabled);
                         onUpdateSettings({ ...settings, firstDayOfWeek: 0 });
                       }}
-                      className={`px-3 py-1 rounded-full transition-all cursor-pointer whitespace-nowrap ${
+                      className={`px-2.5 py-1 rounded-full transition-all cursor-pointer whitespace-nowrap ${
                         settings.firstDayOfWeek === 0
                           ? 'bg-white dark:bg-neutral-800 text-neutral-950 dark:text-white font-bold shadow-sm'
                           : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 font-semibold'
@@ -822,7 +842,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         triggerHaptic('selection', hapticsEnabled);
                         onUpdateSettings({ ...settings, firstDayOfWeek: 1 });
                       }}
-                      className={`px-3 py-1 rounded-full transition-all cursor-pointer whitespace-nowrap ${
+                      className={`px-2.5 py-1 rounded-full transition-all cursor-pointer whitespace-nowrap ${
                         settings.firstDayOfWeek === 1
                           ? 'bg-white dark:bg-neutral-800 text-neutral-950 dark:text-white font-bold shadow-sm'
                           : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 font-semibold'
@@ -834,21 +854,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
 
                 {/* 24-Hour Format */}
-                <div className="px-3.5 py-2.5 min-h-[52px] flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-[13px] font-bold text-neutral-900 dark:text-neutral-100 truncate">
-                      {t.timeFormatLabel}
-                    </div>
-                    <div className="text-[11px] text-neutral-400 truncate">{t.timeFormatDesc}</div>
-                  </div>
-                  <div className="flex items-center p-1 rounded-full bg-neutral-100/95 dark:bg-white/[0.08] border border-neutral-200/75 dark:border-white/10 text-xs font-mono shrink-0">
+                <div className="px-3.5 py-2 min-h-[46px] flex flex-nowrap items-center justify-between gap-2.5">
+                  <span className="text-[13px] font-bold text-neutral-900 dark:text-neutral-100 truncate min-w-0 flex-1">
+                    {t.timeFormatLabel}
+                  </span>
+                  <div className="flex items-center p-0.5 rounded-full bg-neutral-100/95 dark:bg-white/[0.08] border border-neutral-200/75 dark:border-white/10 text-xs font-mono shrink-0">
                     <button
                       type="button"
                       onClick={() => {
                         triggerHaptic('selection', hapticsEnabled);
                         onUpdateSettings({ ...settings, use24HourFormat: false });
                       }}
-                      className={`px-3 py-1 rounded-full transition-all cursor-pointer ${
+                      className={`px-2.5 py-1 rounded-full transition-all cursor-pointer ${
                         !settings.use24HourFormat
                           ? 'bg-white dark:bg-neutral-800 text-neutral-950 dark:text-white font-bold shadow-sm'
                           : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 font-semibold'
@@ -862,7 +879,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         triggerHaptic('selection', hapticsEnabled);
                         onUpdateSettings({ ...settings, use24HourFormat: true });
                       }}
-                      className={`px-3 py-1 rounded-full transition-all cursor-pointer ${
+                      className={`px-2.5 py-1 rounded-full transition-all cursor-pointer ${
                         settings.use24HourFormat
                           ? 'bg-white dark:bg-neutral-800 text-neutral-950 dark:text-white font-bold shadow-sm'
                           : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 font-semibold'
@@ -873,14 +890,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
 
-                {/* ISO Week Numbers */}
-                <div className="px-3.5 py-2.5 min-h-[52px] flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-[13px] font-bold text-neutral-900 dark:text-neutral-100 truncate">
-                      {ui.weekNumbersTitle}
-                    </div>
-                    <div className="text-[11px] text-neutral-400 truncate">{ui.weekNumbersDesc}</div>
-                  </div>
+                {/* Week Numbers */}
+                <div className="px-3.5 py-2 min-h-[46px] flex flex-nowrap items-center justify-between gap-2.5">
+                  <span className="text-[13px] font-bold text-neutral-900 dark:text-neutral-100 truncate min-w-0 flex-1">
+                    {ui.weekNumbersTitle}
+                  </span>
                   {renderToggle(
                     settings.showWeekNumbers !== false,
                     () => {
@@ -895,13 +909,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
 
                 {/* Statutory Holidays Toggle */}
-                <div className="px-3.5 py-2.5 min-h-[52px] flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-[13px] font-bold text-neutral-900 dark:text-neutral-100 truncate">
-                      {t.showHolidaysLabel}
-                    </div>
-                    <div className="text-[11px] text-neutral-400 truncate">{t.showHolidaysDesc}</div>
-                  </div>
+                <div className="px-3.5 py-2 min-h-[46px] flex flex-nowrap items-center justify-between gap-2.5">
+                  <span className="text-[13px] font-bold text-neutral-900 dark:text-neutral-100 truncate min-w-0 flex-1">
+                    {t.showHolidaysLabel}
+                  </span>
                   {renderToggle(
                     holidaysEnabled,
                     () => {
@@ -912,21 +923,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   )}
                 </div>
 
-                {/* Chinese Adjusted Workday Badges (休/班) */}
+                {/* Chinese Adjusted Workday Badges */}
                 {showChineseWorkdaysOption && (
                   <div
-                    className={`px-3.5 py-2.5 min-h-[52px] flex items-center justify-between gap-3 transition-opacity ${
+                    className={`px-3.5 py-2 min-h-[46px] flex flex-nowrap items-center justify-between gap-2.5 transition-opacity ${
                       !holidaysEnabled ? 'opacity-50' : ''
                     }`}
                   >
-                    <div className="min-w-0">
-                      <div className="text-[13px] font-bold text-neutral-900 dark:text-neutral-100 truncate">
-                        {t.workdayOvertimeLabel}
-                      </div>
-                      <div className="text-[11px] text-neutral-400 truncate">
-                        {t.holidayOffBadge} / {t.workdayOvertimeBadge}
-                      </div>
-                    </div>
+                    <span className="text-[13px] font-bold text-neutral-900 dark:text-neutral-100 truncate min-w-0 flex-1">
+                      {t.workdayOvertimeLabel}
+                    </span>
                     {renderToggle(
                       holidaysEnabled && settings.enableChineseWorkdays !== false,
                       () => {
@@ -943,15 +949,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 )}
 
                 {/* Lunar & Solar Terms Toggle */}
-                <div className="px-3.5 py-2.5 min-h-[52px] flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-[13px] font-bold text-neutral-900 dark:text-neutral-100 truncate">
-                      {t.settingsShowLunarLabel}
-                    </div>
-                    <div className="text-[11px] text-neutral-400 truncate">
-                      {t.settingsShowLunarDesc}
-                    </div>
-                  </div>
+                <div className="px-3.5 py-2 min-h-[46px] flex flex-nowrap items-center justify-between gap-2.5">
+                  <span className="text-[13px] font-bold text-neutral-900 dark:text-neutral-100 truncate min-w-0 flex-1">
+                    {t.settingsShowLunarLabel}
+                  </span>
                   {renderToggle(
                     settings.showLunarCalendar !== false,
                     () => {
@@ -966,15 +967,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
 
                 {/* Weather Icons Toggle */}
-                <div className="px-3.5 py-2.5 min-h-[52px] flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-[13px] font-bold text-neutral-900 dark:text-neutral-100 truncate">
-                      {t.settingsShowWeatherLabel}
-                    </div>
-                    <div className="text-[11px] text-neutral-400 truncate">
-                      {t.settingsShowWeatherDesc}
-                    </div>
-                  </div>
+                <div className="px-3.5 py-2 min-h-[46px] flex flex-nowrap items-center justify-between gap-2.5">
+                  <span className="text-[13px] font-bold text-neutral-900 dark:text-neutral-100 truncate min-w-0 flex-1">
+                    {t.settingsShowWeatherLabel}
+                  </span>
                   {renderToggle(
                     settings.showWeatherIcon !== false,
                     () => {
@@ -997,15 +993,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <span>{t.eventReminder}</span>
               </div>
               <div className={`${cardSurfaceClass} overflow-hidden divide-y divide-neutral-100 dark:divide-white/8`}>
-                {/* System Native Notifications */}
-                <div className="px-3.5 py-2.5 space-y-2">
-                  <div className="min-h-[44px] flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="text-[13px] font-bold text-neutral-900 dark:text-neutral-100 truncate">
-                        {sysUi.toggleTitle}
-                      </div>
-                      <div className="text-[11px] text-neutral-400 truncate">{sysUi.toggleDesc}</div>
-                    </div>
+                {/* System Native Notifications (Single compact row) */}
+                <div className="px-3.5 py-2 min-h-[46px] flex flex-nowrap items-center justify-between gap-2">
+                  <span className="text-[13px] font-bold text-neutral-900 dark:text-neutral-100 truncate min-w-0 flex-1">
+                    {sysUi.toggleTitle}
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {sysPerm !== 'granted' && sysPerm !== 'unsupported' && (
+                      <button
+                        type="button"
+                        onClick={handleRequestSysPerm}
+                        className="h-7 px-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        {sysUi.requestBtn}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleTestSysNotif}
+                      className="h-7 px-2 rounded-lg bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 border border-neutral-200/80 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {sysUi.testBtn}
+                    </button>
                     {renderToggle(
                       settings.enableSystemNotifications !== false,
                       async () => {
@@ -1023,52 +1032,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       sysUi.toggleTitle
                     )}
                   </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-neutral-100 dark:border-white/8">
-                    <span
-                      className={`text-[11px] font-semibold ${
-                        sysPerm === 'granted'
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : sysPerm === 'denied'
-                          ? 'text-rose-600 dark:text-rose-400'
-                          : 'text-amber-600 dark:text-amber-400'
-                      }`}
-                    >
-                      {sysPerm === 'granted'
-                        ? sysUi.statusGranted
-                        : sysPerm === 'denied'
-                        ? sysUi.statusDenied
-                        : sysPerm === 'unsupported'
-                        ? sysUi.statusUnsupported
-                        : sysUi.statusDefault}
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      {sysPerm !== 'granted' && sysPerm !== 'unsupported' && (
-                        <button
-                          type="button"
-                          onClick={handleRequestSysPerm}
-                          className="min-h-[30px] px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold transition-colors cursor-pointer"
-                        >
-                          {sysUi.requestBtn}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={handleTestSysNotif}
-                        className="min-h-[30px] px-2.5 py-1 rounded-lg bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 border border-neutral-200/80 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 text-[11px] font-semibold transition-colors cursor-pointer"
-                      >
-                        {sysUi.testBtn}
-                      </button>
-                    </div>
-                  </div>
                 </div>
 
-                <div className="px-3.5 py-2.5 min-h-[52px] flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-[13px] font-bold text-neutral-900 dark:text-neutral-100 truncate">
-                      {ui.soundAlertsTitle}
-                    </div>
-                    <div className="text-[11px] text-neutral-400 truncate">{ui.soundAlertsDesc}</div>
-                  </div>
+                <div className="px-3.5 py-2 min-h-[46px] flex flex-nowrap items-center justify-between gap-2.5">
+                  <span className="text-[13px] font-bold text-neutral-900 dark:text-neutral-100 truncate min-w-0 flex-1">
+                    {ui.soundAlertsTitle}
+                  </span>
                   {renderToggle(
                     Boolean(settings.enableSoundAlerts),
                     () => {
@@ -1082,13 +1051,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   )}
                 </div>
 
-                <div className="px-3.5 py-2.5 min-h-[52px] flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-[13px] font-bold text-neutral-900 dark:text-neutral-100 truncate">
-                      {ui.hapticsTitle}
-                    </div>
-                    <div className="text-[11px] text-neutral-400 truncate">{ui.hapticsDesc}</div>
-                  </div>
+                <div className="px-3.5 py-2 min-h-[46px] flex flex-nowrap items-center justify-between gap-2.5">
+                  <span className="text-[13px] font-bold text-neutral-900 dark:text-neutral-100 truncate min-w-0 flex-1">
+                    {ui.hapticsTitle}
+                  </span>
                   {renderToggle(
                     settings.enableHaptics !== false,
                     () => {
@@ -1101,18 +1067,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
 
                 <div
-                  className={`px-3.5 py-2.5 min-h-[52px] flex items-center justify-between gap-3 transition-opacity ${
+                  className={`px-3.5 py-2 min-h-[46px] flex flex-nowrap items-center justify-between gap-2.5 transition-opacity ${
                     !holidaysEnabled ? 'opacity-50' : ''
                   }`}
                 >
-                  <div className="min-w-0">
-                    <div className="text-[13px] font-bold text-neutral-900 dark:text-neutral-100 truncate">
-                      {ui.holidayMorningTitle}
-                    </div>
-                    <div className="text-[11px] text-neutral-400 truncate">
-                      {ui.holidayMorningDesc}
-                    </div>
-                  </div>
+                  <span className="text-[13px] font-bold text-neutral-900 dark:text-neutral-100 truncate min-w-0 flex-1">
+                    {ui.holidayMorningTitle}
+                  </span>
                   {renderToggle(
                     holidaysEnabled && settings.enableHolidayMorningReminder !== false,
                     () => {
@@ -1129,23 +1090,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   )}
                 </div>
 
-                <div className="px-3.5 py-2.5 min-h-[52px] flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-7 h-7 rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <div className="px-3.5 py-2 min-h-[46px] flex flex-nowrap items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <div className="w-6 h-6 rounded-lg bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
                       {settings.offlineMode ? (
                         <Shield className="w-3.5 h-3.5" />
                       ) : (
                         <WifiOff className="w-3.5 h-3.5" />
                       )}
                     </div>
-                    <div className="min-w-0">
-                      <div className="text-[13px] font-bold text-neutral-900 dark:text-neutral-100 truncate">
-                        {ui.offlineModeTitle}
-                      </div>
-                      <div className="text-[11px] text-neutral-400 truncate">
-                        {ui.offlineModeDesc}
-                      </div>
-                    </div>
+                    <span className="text-[13px] font-bold text-neutral-900 dark:text-neutral-100 truncate">
+                      {ui.offlineModeTitle}
+                    </span>
                   </div>
                   {renderToggle(
                     Boolean(settings.offlineMode),
@@ -1162,13 +1118,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           {/* Group 3: Holiday Sync (Always single compact row across portrait & landscape) */}
           <div className="grid grid-cols-1 gap-3.5">
-            <div className={`${cardSurfaceClass} px-3.5 py-2.5 sm:px-4 sm:py-3 flex flex-nowrap items-center justify-between gap-2.5`}>
+            <div className={`${cardSurfaceClass} px-3.5 py-2 min-h-[46px] flex flex-nowrap items-center justify-between gap-2.5`}>
               <div className="flex items-center gap-2 min-w-0 flex-1">
                 <span className="text-[13px] font-extrabold text-neutral-900 dark:text-neutral-100 truncate">
                   {t.holidayCnLabel}
                 </span>
-                <span className="text-[11px] font-mono tabular-nums text-neutral-500 shrink-0">
-                  {currentYear}
+                <span className="text-[11px] font-mono tabular-nums text-neutral-500 shrink-0 whitespace-nowrap">
+                  {latestHolidayYear}{showChineseWorkdaysOption ? '年' : ''}
                 </span>
               </div>
               <button
@@ -1177,7 +1133,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 disabled={isSyncingHolidays || Boolean(settings.offlineMode)}
                 title={settings.offlineMode ? ui.syncOfflineNotice : t.holidaySyncNow}
                 aria-label={t.holidaySyncNow}
-                className="min-w-[36px] min-h-[36px] sm:min-h-[38px] px-2.5 sm:px-3 rounded-xl bg-neutral-100 dark:bg-neutral-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-neutral-700 dark:text-neutral-200 hover:text-emerald-700 dark:hover:text-emerald-300 border border-neutral-200 dark:border-neutral-700 inline-flex items-center justify-center gap-1.5 text-xs font-bold transition-all active:scale-95 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed shrink-0"
+                className="min-w-[34px] min-h-[34px] px-2.5 sm:px-3 rounded-xl bg-neutral-100 dark:bg-neutral-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-neutral-700 dark:text-neutral-200 hover:text-emerald-700 dark:hover:text-emerald-300 border border-neutral-200 dark:border-neutral-700 inline-flex items-center justify-center gap-1.5 text-xs font-bold transition-all active:scale-95 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed shrink-0"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isSyncingHolidays ? 'animate-spin' : ''}`} />
                 <span className="hidden sm:inline whitespace-nowrap">{ui.refreshLabel}</span>

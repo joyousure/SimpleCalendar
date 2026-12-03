@@ -411,7 +411,15 @@ html.tv-mode textarea:focus-visible {
 }
 
 .econ-svg-subcard {
-  max-height: clamp(102px, 44cqi, 180px);
+  width: 100%;
+  height: 100%;
+  max-height: clamp(84px, 34dvh, 220px);
+}
+
+@media (max-height: 560px) {
+  .econ-svg-subcard {
+    max-height: clamp(62px, 28dvh, 130px);
+  }
 }
 
 .econ-loans-grid {
@@ -482,15 +490,6 @@ html.tv-mode textarea:focus-visible {
   min-width: 82px;
 }
 
-@media (min-height: 540px) {
-  .econ-matrix-table {
-    height: 100%;
-  }
-  .econ-matrix-table thead tr {
-    height: 1px;
-  }
-}
-
 @media (max-height: 650px) {
   .econ-matrix-cq {
     --matrix-cell-py: 0.5px;
@@ -506,11 +505,6 @@ html.tv-mode textarea:focus-visible {
 }
 
 @container econ-modal (max-width: 359px) {
-  .econ-loans-grid {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto;
-    overflow-y: auto;
-  }
   .econ-action-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -553,10 +547,6 @@ html.tv-mode textarea:focus-visible {
 }
 
 @container econ-modal (min-width: 740px) {
-  .econ-loans-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    grid-template-rows: minmax(0, 1fr);
-  }
   .econ-matrix-table {
     min-width: 100%;
   }

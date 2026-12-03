@@ -6,6 +6,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import {
+  extractCleanArticleStructure,
+  fetchAndExtractOpinionArticle,
+  fetchFiveSourceList,
+  diagnoseOpinionSource,
+  OpinionsCollectorStore,
+  rateLimitedFetchText,
+  validatePublicArticleUrl,
+  type FiveOpinionSourceId,
+} from './server/opinionsCollector';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -823,6 +833,8 @@ async function startServer() {
     );
   `);
 
+  const opinionsStore = new OpinionsCollectorStore(articlesDb);
+
   const stmtGetOpinionsSnapshot = articlesDb.prepare(
     'SELECT synced_at, payload_json FROM opinions_live_snapshots WHERE id = 1'
   );
@@ -1502,474 +1514,171 @@ async function startServer() {
     res.json(payload);
   });
 
-  // =============================================================
-  // 观点荟萃（9大权威媒体评论实时采集 & 安全正文提取）
-  // =============================================================
-  const ALLOWED_OPINION_HOSTS = new Set<string>([
-    'www.zaobao.com.sg',
-    'zjnews.zjol.com.cn',
-    'www.yicai.com',
-    'lw.news.cn',
-    'www.news.cn',
-    'weekly.caixin.com',
-    'opinion.caixin.com',
-    'www.qstheory.cn',
-    'www.infzm.com',
-    'www.lifeweek.com.cn',
-    'www.banyuetan.org',
+  // -------------------------------------------------------------------------
+  // Strictly Allowlisted cn-math-taxonomy Sync Endpoints
+  // -------------------------------------------------------------------------
+  const TAXONOMY_OWNER_REPO = 'xiaoyang111222/cn-math-taxonomy';
+  const TAXONOMY_FIXED_PATHS = new Set<string>([
+    'data/topics.json',
+    'data/dependencies.json',
+    'data/cn-curriculum-standards.json',
+    'data/id-aliases.json',
+    'data/english/days.json',
+    'data/questions/index.json',
+    'data/questions/math.json',
+    'data/questions/chinese.json',
+    'data/questions/english.json',
+    'data/questions/physics.json',
+    'data/questions/chemistry.json',
+    'data/questions/biology.json',
+    'data/questions/history.json',
+    'data/questions/geography.json',
+    'data/questions/morality.json',
+    'data/questions/science.json',
+    'data/questions/politics.json',
   ]);
 
-  function sanitizeOpinionUrl(raw: unknown): string | null {
+  function sanitizeTaxonomyRelPath(raw: unknown): string | null {
     if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim().replace(/^\/+/, '');
+    if (TAXONOMY_FIXED_PATHS.has(trimmed)) return trimmed;
+    if (/^data\/mappings\/[a-zA-Z0-9_-]+\.json$/.test(trimmed)) return trimmed;
+    return null;
+  }
+
+  function sanitizeTaxonomyRef(raw: unknown): string {
+    if (typeof raw !== 'string') return 'main';
     const trimmed = raw.trim();
-    if (!trimmed || trimmed.length > 500) return null;
-    try {
-      const normalized = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
-      const u = new URL(normalized);
-      if (u.protocol !== 'https:') return null;
-      if (u.username || u.password) return null;
-      if (!ALLOWED_OPINION_HOSTS.has(u.hostname.toLowerCase())) return null;
-      return u.toString();
-    } catch {
-      return null;
-    }
+    if (trimmed === 'main' || /^[0-9a-f]{7,40}$/i.test(trimmed)) return trimmed;
+    return 'main';
   }
 
-  function escapeHtml(text: string): string {
-    return text
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
+  let cachedTaxonomyManifest: { ts: number; data: Record<string, unknown> } | null = null;
+  const TAXONOMY_MANIFEST_TTL_MS = 3 * 60 * 1000;
 
-  function decodeHtmlEntities(input: string): string {
-    return input
-      .replace(/&nbsp;/gi, ' ')
-      .replace(/&amp;/gi, '&')
-      .replace(/&lt;/gi, '<')
-      .replace(/&gt;/gi, '>')
-      .replace(/&quot;/gi, '"')
-      .replace(/&#39;|&apos;/gi, "'")
-      .replace(/&ldquo;/gi, '“')
-      .replace(/&rdquo;/gi, '”')
-      .replace(/&mdash;/gi, '—')
-      .replace(/&middot;/gi, '·')
-      .replace(/&#(\d+);/g, (_m, dec) => {
-        const code = Number(dec);
-        return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
-      })
-      .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
-        const code = parseInt(hex, 16);
-        return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
-      });
-  }
-
-  function decodeBufferWithHtmlCharset(buf: ArrayBuffer, contentType?: string | null): string {
-    const bytes = new Uint8Array(buf);
-    const probeLen = Math.min(bytes.length, 4096);
-    let asciiProbe = '';
-    for (let i = 0; i < probeLen; i++) {
-      asciiProbe += String.fromCharCode(bytes[i]);
-    }
-    const ctMatch = contentType?.match(/charset\s*=\s*["']?([a-zA-Z0-9_-]+)/i);
-    const metaMatch = asciiProbe.match(/<meta[^>]+charset\s*=\s*["']?([a-zA-Z0-9_-]+)/i);
-    const rawCharset = (ctMatch?.[1] || metaMatch?.[1] || 'utf-8').toLowerCase();
-    const decoderLabel =
-      rawCharset === 'gbk' || rawCharset === 'gb2312' || rawCharset === 'gb18030'
-        ? 'gb18030'
-        : 'utf-8';
-    try {
-      return new TextDecoder(decoderLabel, { fatal: false }).decode(bytes);
-    } catch {
-      return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-    }
-  }
-
-  function extractMetaTag(html: string, keys: string[]): string {
-    for (const key of keys) {
-      const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const re1 = new RegExp(
-        `<meta[^>]+(?:name|property)=["']${escaped}["'][^>]+content=["']([^"']{1,300})["'][^>]*>`,
-        'i'
-      );
-      const re2 = new RegExp(
-        `<meta[^>]+content=["']([^"']{1,300})["'][^>]+(?:name|property)=["']${escaped}["'][^>]*>`,
-        'i'
-      );
-      const m = html.match(re1) || html.match(re2);
-      if (m?.[1]) {
-        const val = decodeHtmlEntities(m[1]).replace(/\s+/g, ' ').trim();
-        if (val) return val;
-      }
-    }
-    return '';
-  }
-
-  function sanitizeInlineWhitelistedHtml(rawInline: string): string {
-    // Strip noise tags/images inside inline spans and preserve only <strong>, <em>, plain text
-    const withoutImgs = rawInline
-      .replace(/<(img|picture|figure|svg|video|audio|iframe|script|style|button)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
-      .replace(/<(img|source|br|hr|input)[^>]*\/?>/gi, ' ');
-    const tokens: string[] = [];
-    const tagRe = /<\/?(strong|b|em|i)\b[^>]*>/gi;
-    let lastIdx = 0;
-    let match: RegExpExecArray | null;
-    while ((match = tagRe.exec(withoutImgs)) !== null) {
-      if (match.index > lastIdx) {
-        const plain = decodeHtmlEntities(withoutImgs.slice(lastIdx, match.index).replace(/<[^>]+>/g, ''))
-          .replace(/\s+/g, ' ');
-        if (plain) tokens.push(escapeHtml(plain));
-      }
-      const isClose = match[0].startsWith('</');
-      const rawTag = match[1].toLowerCase();
-      const normTag = rawTag === 'b' ? 'strong' : rawTag === 'i' ? 'em' : rawTag;
-      tokens.push(isClose ? `</${normTag}>` : `<${normTag}>`);
-      lastIdx = tagRe.lastIndex;
-    }
-    if (lastIdx < withoutImgs.length) {
-      const tail = decodeHtmlEntities(withoutImgs.slice(lastIdx).replace(/<[^>]+>/g, ''))
-        .replace(/\s+/g, ' ');
-      if (tail) tokens.push(escapeHtml(tail));
-    }
-    return tokens.join('').replace(/\s+/g, ' ').trim();
-  }
-
-  function extractCleanArticleStructure(
-    html: string,
-    sourceUrl = ''
-  ): {
-    title: string;
-    author: string;
-    publishDate: string;
-    summary: string;
-    cleanHtml: string;
-    markdown: string;
-    paragraphs: string[];
-  } {
-    if (!html) {
-      return {
-        title: '',
-        author: '',
-        publishDate: '',
-        summary: '',
-        cleanHtml: '',
-        markdown: '',
-        paragraphs: [],
-      };
+  app.get('/api/offline-pack/taxonomy-manifest', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const force = req.query.force === '1';
+    if (!force && cachedTaxonomyManifest && Date.now() - cachedTaxonomyManifest.ts < TAXONOMY_MANIFEST_TTL_MS) {
+      res.json(cachedTaxonomyManifest.data);
+      return;
     }
 
-    const ogTitle = extractMetaTag(html, ['og:title', 'twitter:title']);
-    const h1Match = html.match(/<h1[^>]*>([\s\S]{2,220}?)<\/h1>/i);
-    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    const titleCandidate =
-      (h1Match ? decodeHtmlEntities(h1Match[1].replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim() : '') ||
-      ogTitle ||
-      (titleMatch ? decodeHtmlEntities(titleMatch[1].replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim() : '');
-    const title = titleCandidate.split(/\s*[-|_—–]\s*(?:求是|财新|早报|南方周末|第一财经|三联|半月谈|新华)/)[0]?.trim() || titleCandidate;
+    const [commitRes, releasesRes, qIdxRes, mappingsListRes] = await Promise.all([
+      fetchGithubRaw(`https://api.github.com/repos/${TAXONOMY_OWNER_REPO}/commits/main`, 8000),
+      fetchGithubRaw(`https://api.github.com/repos/${TAXONOMY_OWNER_REPO}/releases?per_page=1`, 8000),
+      fetchGithubRaw(`https://raw.githubusercontent.com/${TAXONOMY_OWNER_REPO}/main/data/questions/index.json`, 8000),
+      fetchGithubRaw(`https://api.github.com/repos/${TAXONOMY_OWNER_REPO}/contents/data/mappings?ref=main`, 8000),
+    ]);
 
-    const author =
-      extractMetaTag(html, ['author', 'article:author', 'byl']) ||
-      '权威媒体专栏';
-
-    const rawPub =
-      extractMetaTag(html, ['article:published_time', 'og:updated_time', 'pubdate', 'publishdate', 'date']) ||
-      sourceUrl;
-    const pubDateMatch = rawPub.match(/(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})/) ||
-      html.match(/(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
-    const publishDate = pubDateMatch
-      ? `${pubDateMatch[1]}-${pubDateMatch[2].padStart(2, '0')}-${pubDateMatch[3].padStart(2, '0')}`
-      : new Date().toISOString().slice(0, 10);
-
-    // Strip all boilerplate, navigation, scripts, styles, iframes, figures/images, ads, recommendations
-    const cleanedHtml = html
-      .replace(/<!--[\s\S]*?-->/g, ' ')
-      .replace(/<(script|style|noscript|iframe|svg|canvas|header|footer|nav|aside|form|figure|picture|video|audio|button|select|textarea)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
-      .replace(/<(img|input|source|embed|object|hr)[^>]*\/?>/gi, ' ')
-      .replace(
-        /<(div|section|ul|aside)[^>]+(?:id|class)=["'][^"']*(?:nav|menu|breadcrumb|header|footer|sidebar|advert|ad-box|ad_wrapper|banner|promo|related|recommend|comment|share|social|qrcode|paywall|copyright|toolbar|read-more|hot-news|rank-list)[^"']*["'][^>]*>[\s\S]*?<\/\1>/gi,
-        ' '
-      );
-
-    // Prefer semantic article body container if clearly present
-    let targetFragment = cleanedHtml;
-    const articleMatches = [...cleanedHtml.matchAll(/<article[^>]*>([\s\S]*?)<\/article>/gi)]
-      .map((m) => m[1])
-      .sort((a, b) => b.length - a.length);
-    if (articleMatches[0] && articleMatches[0].length > 300) {
-      targetFragment = articleMatches[0];
-    } else {
-      const containerRe =
-        /<(div|section)[^>]+(?:id|class|itemprop)=["'][^"']*(?:article-content|article-body|articleContent|articleBody|story-body|rich_media_content|TRS_Editor|detail-content|main-content|artibody|post-content|entry-content|detail_content|content-text)[^"']*["'][^>]*>([\s\S]{300,}?)<\/\1>/gi;
-      const containerMatches = [...cleanedHtml.matchAll(containerRe)]
-        .map((m) => m[2])
-        .sort((a, b) => b.length - a.length);
-      if (containerMatches[0]) {
-        targetFragment = containerMatches[0];
-      }
+    if (!commitRes.ok && !qIdxRes.ok) {
+      res.status(502).json({ ok: false, error: '无法连接 GitHub 仓库检查最新版本' });
+      return;
     }
 
-    const noiseLineRe =
-      /^(版权声明|免责声明|Copyright|ICP|备案|扫一扫|分享到|责编|责任编辑|点击查看更多|登录|注册|下载客户端|延伸阅读|相关推荐|点击关注|未经授权|转载须知|打开APP|扫码关注|广告|相关阅读|热门推荐|返回首页|上一篇|下一篇|来源[:：]?\s*$)/i;
-
-    const paragraphs: string[] = [];
-    const htmlBlocks: string[] = [];
-    const mdBlocks: string[] = [];
-    const plainSnippets: string[] = [];
-    const seen = new Set<string>();
-
-    const collectBlocks = (fragment: string, minParagraphLen: number) => {
-      const blockRe = /<(h2|h3|h4|p|blockquote|ul|ol)[^>]*>([\s\S]*?)<\/\1>/gi;
-      let m: RegExpExecArray | null;
-      while ((m = blockRe.exec(fragment)) !== null && paragraphs.length < 140) {
-        const rawTag = m[1].toLowerCase();
-        const innerRaw = m[2];
-        if (rawTag === 'ul' || rawTag === 'ol') {
-          const listItems: string[] = [];
-          const liRe = /<li[^>]*>([\s\S]*?)<\/li>/gi;
-          let lm: RegExpExecArray | null;
-          while ((lm = liRe.exec(innerRaw)) !== null) {
-            const plainLi = decodeHtmlEntities(lm[1].replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
-            if (plainLi.length >= 4 && !noiseLineRe.test(plainLi) && !seen.has(plainLi)) {
-              seen.add(plainLi);
-              listItems.push(plainLi);
-            }
-          }
-          if (listItems.length > 0) {
-            const tag = rawTag === 'ol' ? 'ol' : 'ul';
-            htmlBlocks.push(`<${tag}>${listItems.map((li) => `<li>${escapeHtml(li)}</li>`).join('')}</${tag}>`);
-            listItems.forEach((li, idx) => {
-              const prefix = tag === 'ol' ? `${idx + 1}. ` : '- ';
-              mdBlocks.push(`${prefix}${li}`);
-              paragraphs.push(`${prefix}${li}`);
-              plainSnippets.push(li);
-            });
-          }
-          continue;
-        }
-
-        const plain = decodeHtmlEntities(innerRaw.replace(/<[^>]+>/g, ''))
-          .replace(/\s+/g, ' ')
-          .trim();
-        const minLen = rawTag === 'h2' || rawTag === 'h3' || rawTag === 'h4' ? 4 : minParagraphLen;
-        if (plain.length < minLen || noiseLineRe.test(plain) || seen.has(plain)) {
-          continue;
-        }
-        seen.add(plain);
-        const inlineHtml = sanitizeInlineWhitelistedHtml(innerRaw) || escapeHtml(plain);
-
-        if (rawTag === 'h2' || rawTag === 'h4') {
-          htmlBlocks.push(`<h2>${escapeHtml(plain)}</h2>`);
-          mdBlocks.push(`## ${plain}`);
-          paragraphs.push(`## ${plain}`);
-        } else if (rawTag === 'h3') {
-          htmlBlocks.push(`<h3>${escapeHtml(plain)}</h3>`);
-          mdBlocks.push(`### ${plain}`);
-          paragraphs.push(`## ${plain}`);
-        } else if (rawTag === 'blockquote') {
-          htmlBlocks.push(`<blockquote><p>${inlineHtml}</p></blockquote>`);
-          mdBlocks.push(`> ${plain}`);
-          paragraphs.push(`> ${plain}`);
-          plainSnippets.push(plain);
-        } else {
-          htmlBlocks.push(`<p>${inlineHtml}</p>`);
-          mdBlocks.push(plain);
-          paragraphs.push(plain);
-          plainSnippets.push(plain);
-        }
-      }
-    };
-
-    collectBlocks(targetFragment, 10);
-    if (paragraphs.length < 3 && targetFragment !== cleanedHtml) {
-      collectBlocks(cleanedHtml, 12);
-    }
-
-    const summary = plainSnippets.join(' ').replace(/\s+/g, ' ').trim().slice(0, 120);
-    return {
-      title,
-      author,
-      publishDate,
-      summary,
-      cleanHtml: htmlBlocks.join('\n'),
-      markdown: mdBlocks.join('\n\n'),
-      paragraphs,
-    };
-  }
-
-  function extractArticleParagraphsFromHtml(html: string): { title: string; paragraphs: string[] } {
-    const res = extractCleanArticleStructure(html);
-    return { title: res.title, paragraphs: res.paragraphs };
-  }
-
-  function isPrivateOrDisallowedIp(ip: string): boolean {
-    if (!net.isIP(ip)) return true;
-    const normalized = ip.toLowerCase();
-    if (normalized === '::1' || normalized === '::') return true;
-    if (normalized.startsWith('::ffff:')) {
-      return isPrivateOrDisallowedIp(normalized.slice(7));
-    }
-    if (normalized.includes(':')) {
-      return normalized.startsWith('fe80:') || normalized.startsWith('fc') || normalized.startsWith('fd');
-    }
-    const parts = normalized.split('.').map(Number);
-    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
-    const [a, b] = parts;
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-    return false;
-  }
-
-  async function validatePublicArticleUrl(rawUrl: string): Promise<string | null> {
-    if (typeof rawUrl !== 'string') return null;
-    const trimmed = rawUrl.trim();
-    if (!trimmed || trimmed.length > 1000) return null;
-    let parsed: URL;
-    try {
-      parsed = new URL(trimmed);
-    } catch {
-      return null;
-    }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-    if (parsed.username || parsed.password) return null;
-    const hostname = parsed.hostname.toLowerCase();
-    if (!hostname || hostname === 'localhost' || hostname.endsWith('.local') || hostname.endsWith('.internal')) {
-      return null;
-    }
-    if (net.isIP(hostname)) {
-      return isPrivateOrDisallowedIp(hostname) ? null : parsed.toString();
-    }
-    try {
-      const records = await dns.lookup(hostname, { all: true });
-      if (!records.length || records.some((r) => isPrivateOrDisallowedIp(r.address))) {
-        return null;
-      }
-      return parsed.toString();
-    } catch {
-      return null;
-    }
-  }
-
-  async function fetchPublicArticleHtmlSafe(
-    rawUrl: string,
-    timeoutMs = 15000
-  ): Promise<{ ok: boolean; finalUrl: string; html: string; status: number; error?: string }> {
-    let currentUrl = await validatePublicArticleUrl(rawUrl);
-    if (!currentUrl) {
-      return { ok: false, finalUrl: rawUrl, html: '', status: 400, error: 'Invalid or restricted target URL' };
-    }
-    for (let hop = 0; hop < 4; hop++) {
+    let commitSha = '';
+    let commitDate = '';
+    let commitMessage = '';
+    if (commitRes.ok) {
       try {
-        const resp = await fetch(currentUrl, {
-          headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-            'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-          },
-          redirect: 'manual',
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-        if (resp.status >= 300 && resp.status < 400) {
-          const loc = resp.headers.get('location');
-          if (!loc) {
-            return { ok: false, finalUrl: currentUrl, html: '', status: 502, error: 'Invalid redirect without Location' };
-          }
-          const nextCandidate = new URL(loc, currentUrl).toString();
-          const validatedNext = await validatePublicArticleUrl(nextCandidate);
-          if (!validatedNext) {
-            return { ok: false, finalUrl: currentUrl, html: '', status: 400, error: 'Blocked redirect target' };
-          }
-          currentUrl = validatedNext;
-          continue;
-        }
-        if (!resp.ok) {
-          return { ok: false, finalUrl: currentUrl, html: '', status: resp.status, error: `Upstream HTTP ${resp.status}` };
-        }
-        const buf = await resp.arrayBuffer();
-        const html = decodeBufferWithHtmlCharset(buf, resp.headers.get('content-type'));
-        return { ok: html.length > 100, finalUrl: currentUrl, html, status: resp.status };
-      } catch (err) {
-        return {
-          ok: false,
-          finalUrl: currentUrl,
-          html: '',
-          status: 502,
-          error: err instanceof Error ? err.message : 'Fetch failed',
+        const c = JSON.parse(commitRes.text) as {
+          sha?: string;
+          commit?: { committer?: { date?: string }; author?: { date?: string }; message?: string };
         };
-      }
+        commitSha = String(c.sha || '');
+        commitDate = String(c.commit?.committer?.date || c.commit?.author?.date || '');
+        commitMessage = String(c.commit?.message || '').split('\n')[0];
+      } catch {}
     }
-    return { ok: false, finalUrl: currentUrl, html: '', status: 508, error: 'Too many redirects' };
-  }
 
-  async function fetchOpinionHtmlSafe(
-    url: string,
-    timeoutMs = 7000
-  ): Promise<{ ok: boolean; html: string; latencyMs: number }> {
-    const safeUrl = sanitizeOpinionUrl(url);
-    if (!safeUrl) return { ok: false, html: '', latencyMs: 0 };
-    const t0 = Date.now();
+    let latestReleaseTag = '';
+    let latestReleaseName = '';
+    if (releasesRes.ok) {
+      try {
+        const arr = JSON.parse(releasesRes.text) as Array<{ tag_name?: string; name?: string }>;
+        if (Array.isArray(arr) && arr[0]) {
+          latestReleaseTag = String(arr[0].tag_name || '');
+          latestReleaseName = String(arr[0].name || '');
+        }
+      } catch {}
+    }
+
+    let questionsTotal = 0;
+    let questionsBySubject: Record<string, { file: string; count: number }> = {};
+    if (qIdxRes.ok) {
+      try {
+        const idx = JSON.parse(qIdxRes.text) as {
+          total?: number;
+          subjects?: Record<string, { file: string; count: number }>;
+        };
+        questionsTotal = Number(idx.total || 0);
+        if (idx.subjects && typeof idx.subjects === 'object') {
+          questionsBySubject = idx.subjects;
+        }
+      } catch {}
+    }
+
+    let mappingFiles: string[] = [];
+    if (mappingsListRes.ok) {
+      try {
+        const arr = JSON.parse(mappingsListRes.text) as Array<{ name?: string; type?: string }>;
+        if (Array.isArray(arr)) {
+          mappingFiles = arr
+            .filter((item) => item.type === 'file' && typeof item.name === 'string' && /^[a-zA-Z0-9_-]+\.json$/.test(item.name))
+            .map((item) => item.name as string);
+        }
+      } catch {}
+    }
+
+    const payload = {
+      ok: Boolean(commitSha || questionsTotal > 0),
+      repo: TAXONOMY_OWNER_REPO,
+      branch: 'main',
+      commitSha,
+      shortSha: commitSha ? commitSha.slice(0, 7) : '',
+      commitDate,
+      commitMessage,
+      latestReleaseTag,
+      latestReleaseName,
+      questionsTotal,
+      questionsBySubject,
+      mappingFiles,
+      checkedAt: Date.now(),
+    };
+    if (payload.ok) {
+      cachedTaxonomyManifest = { ts: Date.now(), data: payload };
+    }
+    res.json(payload);
+  });
+
+  app.get('/api/offline-pack/taxonomy-file', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const cleanPath = sanitizeTaxonomyRelPath(req.query.path);
+    if (!cleanPath) {
+      res.status(400).json({ ok: false, error: 'Invalid taxonomy file path' });
+      return;
+    }
+    const ref = sanitizeTaxonomyRef(req.query.ref);
+    const url = `https://raw.githubusercontent.com/${TAXONOMY_OWNER_REPO}/${ref}/${cleanPath}`;
+    const fetched = await fetchGithubRaw(url, 22000);
+    if (!fetched.ok || !fetched.text) {
+      res.status(502).json({ ok: false, error: `Upstream fetch failed (${fetched.status})`, path: cleanPath });
+      return;
+    }
     try {
-      const resp = await fetch(safeUrl, {
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-          Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-        },
-        redirect: 'follow',
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      const latencyMs = Date.now() - t0;
-      if (!resp.ok) return { ok: false, html: '', latencyMs };
-      if (resp.url && !sanitizeOpinionUrl(resp.url)) {
-        return { ok: false, html: '', latencyMs };
-      }
-      const buf = await resp.arrayBuffer();
-      const html = decodeBufferWithHtmlCharset(buf, resp.headers.get('content-type'));
-      return { ok: html.length > 100, html, latencyMs };
+      const parsed = JSON.parse(fetched.text);
+      res.json(parsed);
     } catch {
-      return { ok: false, html: '', latencyMs: Date.now() - t0 };
+      res.status(502).json({ ok: false, error: 'Invalid upstream JSON', path: cleanPath });
     }
-  }
+  });
 
-  interface LiveOpinionItemDto {
-    id: string;
-    sourceId: 'qiushi' | 'zjxc' | 'zaobao' | 'banyuetan' | 'infzm' | 'lifeweek' | 'caixin' | 'liaowang' | 'yicai';
-    sourceName: string;
-    column: string;
-    author: string;
-    title: string;
-    publishedAt: string;
-    issueLabel: string;
-    tier: 'offline_archive' | 'live_cache';
-    summary: string;
-    paragraphs: string[];
-    keyTakeaways: string[];
-    sourceUrl?: string;
-    cachedAt: number;
-  }
-
-  function classifyDtoTier(publishedAt: string): 'offline_archive' | 'live_cache' {
-    return publishedAt < '2026-11-01' ? 'offline_archive' : 'live_cache';
-  }
-
-  function formatCompactDate(raw: string): string | null {
-    const m8 = raw.match(/(202[5-9])[-/.]?(\d{2})[-/.]?(\d{2})/);
-    if (!m8) return null;
-    const yyyy = m8[1];
-    const mm = m8[2];
-    const dd = m8[3];
-    if (Number(mm) < 1 || Number(mm) > 12 || Number(dd) < 1 || Number(dd) > 31) return null;
-    return `${yyyy}-${mm}-${dd}`;
-  }
-
+  // =============================================================
+  // 观点荟萃（5大权威媒体评论实时采集、三层提取与SQLite诊断）
+  // =============================================================
   let cachedOpinionsLiveFeed: { ts: number; data: unknown } | null = null;
   const OPINIONS_CACHE_TTL_MS = 8 * 60 * 1000;
+  const FIVE_SOURCES_SET = new Set<FiveOpinionSourceId>(['qiushi', 'zjxc', 'lifeweek', 'liaowang', 'yicai']);
 
   app.get('/api/opinions/live-feed', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -1979,444 +1688,12 @@ async function startServer() {
       return;
     }
 
-    const now = Date.now();
-    const collected: LiveOpinionItemDto[] = [];
-    const channelStatuses: Array<{
-      sourceId: LiveOpinionItemDto['sourceId'];
-      sourceName: string;
-      ok: boolean;
-      fetchedCount: number;
-      latencyMs: number;
-    }> = [];
+    const payload = await fetchFiveSourceList(opinionsStore);
 
-    // Fetch all 9 authoritative commentary portals concurrently
-    const [
-      zaobaoRes,
-      zjxcRes,
-      yicaiRes1,
-      yicaiRes2,
-      liaowangRes,
-      caixinRes,
-      caixinEdRes,
-      qiushiRes,
-      infzmRes,
-      lifeweekRes,
-      banyuetanRes,
-    ] = await Promise.all([
-      fetchOpinionHtmlSafe('https://www.zaobao.com.sg/forum/editorial', 4500),
-      fetchOpinionHtmlSafe('https://zjnews.zjol.com.cn/zjxc/', 4500),
-      fetchJsonSafe('https://www.yicai.com/api/ajax/getlatest?page=1&pagesize=80', 4500),
-      fetchJsonSafe('https://www.yicai.com/api/ajax/getlatest?page=2&pagesize=80', 4500),
-      fetchOpinionHtmlSafe('https://lw.news.cn/', 4500),
-      fetchOpinionHtmlSafe('https://weekly.caixin.com/', 4500),
-      fetchOpinionHtmlSafe('https://opinion.caixin.com/editorial/', 4500),
-      fetchOpinionHtmlSafe('https://www.qstheory.cn/', 4500),
-      fetchOpinionHtmlSafe('https://www.infzm.com/', 4500),
-      fetchOpinionHtmlSafe('https://www.lifeweek.com.cn/', 4500),
-      fetchOpinionHtmlSafe('https://www.banyuetan.org/byt/banyuepinglun/index.html', 4500).then((r) =>
-        r.ok ? r : fetchOpinionHtmlSafe('https://www.banyuetan.org/', 3500)
-      ),
-    ]);
-
-    const previewHydrationTargets: LiveOpinionItemDto[] = [];
-
-    // 1. 《联合早报》社论
-    {
-      const items: LiveOpinionItemDto[] = [];
-      if (zaobaoRes.ok) {
-        const seen = new Set<string>();
-        const re = /<a[^>]+href="(\/forum\/editorial\/story[^"]+)"[^>]*>([\s\S]{6,220}?)<\/a>/g;
-        let m: RegExpExecArray | null;
-        while ((m = re.exec(zaobaoRes.html)) !== null && items.length < 10) {
-          const href = `https://www.zaobao.com.sg${m[1]}`;
-          const title = decodeHtmlEntities(m[2].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
-          const dateStr = formatCompactDate(m[1]) || '2026-11-01';
-          if (title.length >= 6 && !seen.has(href) && dateStr >= '2025-01-01') {
-            seen.add(href);
-            items.push({
-              id: `live-zaobao-${m[1].replace(/[^a-zA-Z0-9]/g, '').slice(-14)}`,
-              sourceId: 'zaobao',
-              sourceName: '《联合早报》',
-              column: '社论',
-              author: '联合早报社论委员会',
-              title,
-              publishedAt: dateStr,
-              issueLabel: `${dateStr} 社论`,
-              tier: classifyDtoTier(dateStr),
-              summary: `${title}——刊载于《联合早报》言论·社论栏目，点击可抓取正文并写入本地 IndexedDB 离线缓存。`,
-              paragraphs: [],
-              keyTakeaways: ['来源：新加坡《联合早报》社论官方专栏'],
-              sourceUrl: href,
-              cachedAt: now,
-            });
-          }
-        }
-        previewHydrationTargets.push(...items.slice(0, 4));
-      }
-      collected.push(...items);
-      channelStatuses.push({
-        sourceId: 'zaobao',
-        sourceName: '《联合早报》社论',
-        ok: items.length > 0,
-        fetchedCount: items.length,
-        latencyMs: zaobaoRes.latencyMs,
-      });
-    }
-
-    // 2. 浙江宣传（中共浙江省委宣传部）
-    {
-      const items: LiveOpinionItemDto[] = [];
-      if (zjxcRes.ok) {
-        const seen = new Set<string>();
-        const re = /<a[^>]+href="([^"]*\/zjxc\/202[5-9]\d{2}\/t(202[5-9]\d{4})_[^"]+\.shtml)"[^>]*>([\s\S]{4,160}?)<\/a>/g;
-        let m: RegExpExecArray | null;
-        while ((m = re.exec(zjxcRes.html)) !== null && items.length < 10) {
-          const url = sanitizeOpinionUrl(m[1]);
-          const dateStr = formatCompactDate(m[2]) || '2026-11-01';
-          const title = decodeHtmlEntities(m[3].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
-          if (url && title.length >= 5 && !seen.has(url) && dateStr >= '2025-01-01') {
-            seen.add(url);
-            items.push({
-              id: `live-zjxc-${m[2]}-${items.length}`,
-              sourceId: 'zjxc',
-              sourceName: '浙江宣传',
-              column: '浙江宣传专栏',
-              author: '浙江宣传编辑部',
-              title,
-              publishedAt: dateStr,
-              issueLabel: `${dateStr} 发布`,
-              tier: classifyDtoTier(dateStr),
-              summary: `${title}——中共浙江省委宣传部“浙江宣传”权威专栏文章。`,
-              paragraphs: [],
-              keyTakeaways: ['来源：中共浙江省委宣传部“浙江宣传”'],
-              sourceUrl: url,
-              cachedAt: now,
-            });
-          }
-        }
-        previewHydrationTargets.push(...items.slice(0, 4));
-      }
-      collected.push(...items);
-      channelStatuses.push({
-        sourceId: 'zjxc',
-        sourceName: '浙江宣传',
-        ok: items.length > 0,
-        fetchedCount: items.length,
-        latencyMs: zjxcRes.latencyMs,
-      });
-    }
-
-    // 3. 《第一财经》 · 编者按与商业评论
-    {
-      const items: LiveOpinionItemDto[] = [];
-      const rawArr: Array<{ NewsTitle?: string; CreateDate?: string; url?: string; ChannelName?: string; NewsNotes?: string; NewsAuthor?: string }> = [];
-      if (yicaiRes1.ok && Array.isArray(yicaiRes1.data)) rawArr.push(...yicaiRes1.data);
-      if (yicaiRes2.ok && Array.isArray(yicaiRes2.data)) rawArr.push(...yicaiRes2.data);
-
-      const seenUrls = new Set<string>();
-      for (const row of rawArr) {
-        const title = (row.NewsTitle || '').trim();
-        const ch = (row.ChannelName || '').trim();
-        const combined = `${ch} ${title}`;
-        if (!title || !/(编者按|一财社论|社论|评论|观点|洞察|商论)/.test(combined)) continue;
-        const fullUrl = sanitizeOpinionUrl(
-          row.url?.startsWith('http') ? row.url : `https://www.yicai.com${row.url || ''}`
-        );
-        if (!fullUrl || seenUrls.has(fullUrl)) continue;
-        seenUrls.add(fullUrl);
-        const dateStr = formatCompactDate(row.CreateDate || '') || '2026-11-01';
-        if (dateStr < '2025-01-01') continue;
-        const notes = decodeHtmlEntities((row.NewsNotes || '').replace(/<[^>]+>/g, '').trim());
-        items.push({
-          id: `live-yicai-${fullUrl.replace(/\D/g, '').slice(-10) || items.length}`,
-          sourceId: 'yicai',
-          sourceName: '《第一财经》',
-          column: /编者按/.test(combined) ? '编者按' : /社论/.test(combined) ? '一财社论' : '商业评论',
-          author: (row.NewsAuthor || '').trim() || '第一财经评论员',
-          title,
-          publishedAt: dateStr,
-          issueLabel: `${dateStr} ${ch || '评论'}`,
-          tier: classifyDtoTier(dateStr),
-          summary: notes || `${title}——《第一财经》编者按与商业评论实时采编。`,
-          paragraphs: notes ? [notes] : [],
-          keyTakeaways: ['来源：《第一财经》官网评论与编者按频道'],
-          sourceUrl: fullUrl,
-          cachedAt: now,
-        });
-        if (items.length >= 10) break;
-      }
-      previewHydrationTargets.push(...items.slice(0, 4));
-      collected.push(...items);
-      channelStatuses.push({
-        sourceId: 'yicai',
-        sourceName: '《第一财经》',
-        ok: yicaiRes1.ok || items.length > 0,
-        fetchedCount: items.length,
-        latencyMs: yicaiRes1.latencyMs,
-      });
-    }
-
-    // 4. 《瞭望》新闻周刊 · 瞭望评
-    {
-      const items: LiveOpinionItemDto[] = [];
-      if (liaowangRes.ok) {
-        const issueMatches = [...liaowangRes.html.matchAll(/href="(202[5-9]\d{4}\/[^"]+\.html|https?:\/\/lw\.news\.cn\/202[5-9]\d{4}\/[^"]+\.html)"[^>]*>([^<]{2,40})<\/a>/g)];
-        const seenIssue = new Set<string>();
-        const issueTargets: Array<{ url: string; label: string; dateStr: string }> = [];
-        for (const im of issueMatches) {
-          const u = im[1].startsWith('http') ? im[1] : `https://lw.news.cn/${im[1].replace(/^\/+/, '')}`;
-          const safe = sanitizeOpinionUrl(u);
-          const dateStr = formatCompactDate(im[1]) || '2026-11-01';
-          if (safe && !seenIssue.has(safe) && issueTargets.length < 4) {
-            seenIssue.add(safe);
-            issueTargets.push({ url: safe, label: im[2].trim(), dateStr });
-          }
-        }
-        const issuePages = await Promise.all(issueTargets.map((t) => fetchOpinionHtmlSafe(t.url, 4500)));
-        issuePages.forEach((pageRes, iIdx) => {
-          if (!pageRes.ok) return;
-          const target = issueTargets[iIdx];
-          const artRe = /<a[^>]+href="([^"]+\.html)"[^>]*>([\s\S]{4,140}?)<\/a>/g;
-          let am: RegExpExecArray | null;
-          while ((am = artRe.exec(pageRes.html)) !== null) {
-            const rawTxt = decodeHtmlEntities(am[2].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
-            if (/瞭望评/.test(rawTxt) || (rawTxt.length >= 8 && rawTxt.length <= 45 && /评/.test(rawTxt))) {
-              const abs = am[1].startsWith('http')
-                ? am[1]
-                : `https://lw.news.cn/${am[1].replace(/^\/+/, '')}`;
-              const safeArt = sanitizeOpinionUrl(abs);
-              if (safeArt && !items.some((x) => x.sourceUrl === safeArt)) {
-                const artDate = formatCompactDate(safeArt) || target.dateStr;
-                items.push({
-                  id: `live-lw-${artDate}-${items.length}`,
-                  sourceId: 'liaowang',
-                  sourceName: '《瞭望》新闻周刊',
-                  column: '瞭望评',
-                  author: '瞭望评论员',
-                  title: rawTxt,
-                  publishedAt: artDate,
-                  issueLabel: `${target.label} · 瞭望评`,
-                  tier: classifyDtoTier(artDate),
-                  summary: `${rawTxt}——选自《瞭望》新闻周刊 ${target.label}“瞭望评”专栏。`,
-                  paragraphs: [],
-                  keyTakeaways: ['来源：新华社《瞭望》新闻周刊“瞭望评”'],
-                  sourceUrl: safeArt,
-                  cachedAt: now,
-                });
-              }
-            }
-          }
-        });
-      }
-      collected.push(...items.slice(0, 8));
-      channelStatuses.push({
-        sourceId: 'liaowang',
-        sourceName: '《瞭望》瞭望评',
-        ok: liaowangRes.ok,
-        fetchedCount: items.length,
-        latencyMs: liaowangRes.latencyMs,
-      });
-    }
-
-    // 5. 《财新周刊》 · 社评
-    {
-      const items: LiveOpinionItemDto[] = [];
-      const seen = new Set<string>();
-      for (const srcRes of [caixinRes, caixinEdRes]) {
-        if (!srcRes.ok) continue;
-        const re = /<a[^>]+href="(https?:\/\/(?:weekly|opinion)\.caixin\.com\/(202[5-9]-\d{2}-\d{2})\/[^"]+\.html)"[^>]*>([\s\S]{5,180}?)<\/a>/g;
-        let m: RegExpExecArray | null;
-        while ((m = re.exec(srcRes.html)) !== null && items.length < 10) {
-          const safe = sanitizeOpinionUrl(m[1]);
-          const dateStr = m[2];
-          const title = decodeHtmlEntities(m[3].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
-          if (safe && title.length >= 6 && !seen.has(safe) && (/社评|社论|观点/.test(title) || srcRes === caixinRes)) {
-            seen.add(safe);
-            items.push({
-              id: `live-caixin-${dateStr}-${items.length}`,
-              sourceId: 'caixin',
-              sourceName: '《财新周刊》',
-              column: /社评|社论/.test(title) ? '社评' : '周刊重点评论',
-              author: '财新周刊编辑部',
-              title,
-              publishedAt: dateStr,
-              issueLabel: `${dateStr} 财新周刊`,
-              tier: classifyDtoTier(dateStr),
-              summary: `${title}——《财新周刊》深度社评与政策观察。`,
-              paragraphs: [],
-              keyTakeaways: ['来源：《财新周刊》社评栏目'],
-              sourceUrl: safe,
-              cachedAt: now,
-            });
-          }
-        }
-      }
-      previewHydrationTargets.push(...items.slice(0, 3));
-      collected.push(...items);
-      channelStatuses.push({
-        sourceId: 'caixin',
-        sourceName: '《财新周刊》社评',
-        ok: caixinRes.ok || caixinEdRes.ok,
-        fetchedCount: items.length,
-        latencyMs: Math.min(caixinRes.latencyMs || 9999, caixinEdRes.latencyMs || 9999),
-      });
-    }
-
-    // 6. 《求是》 · 本刊编辑部 / 编辑面对面
-    {
-      const items: LiveOpinionItemDto[] = [];
-      if (qiushiRes.ok) {
-        const seen = new Set<string>();
-        const re = /<a[^>]+href="(https?:\/\/www\.qstheory\.cn\/(202[5-9]\d{4})\/[^"]+\.html)"[^>]*>([\s\S]{4,180}?)<\/a>/g;
-        let m: RegExpExecArray | null;
-        while ((m = re.exec(qiushiRes.html)) !== null && items.length < 8) {
-          const safe = sanitizeOpinionUrl(m[1]);
-          const dateStr = formatCompactDate(m[2]) || '2026-11-01';
-          const title = decodeHtmlEntities(m[3].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
-          if (
-            safe &&
-            !seen.has(safe) &&
-            title.length >= 4 &&
-            /(本刊编辑部|求是导读|求是编辑面对面|评论|现代化|改革)/.test(title)
-          ) {
-            seen.add(safe);
-            items.push({
-              id: `live-qs-${m[2]}-${items.length}`,
-              sourceId: 'qiushi',
-              sourceName: '《求是》',
-              column: title.includes('本刊编辑部') ? '本刊编辑部' : '求是导读·编辑部',
-              author: '本刊编辑部',
-              title,
-              publishedAt: dateStr,
-              issueLabel: `${dateStr} 求是网`,
-              tier: classifyDtoTier(dateStr),
-              summary: `${title}——中共中央机关刊物《求是》官方刊发导读与理论阐释。`,
-              paragraphs: [],
-              keyTakeaways: ['来源：求是网（qstheory.cn）官方频道'],
-              sourceUrl: safe,
-              cachedAt: now,
-            });
-          }
-        }
-      }
-      collected.push(...items);
-      channelStatuses.push({
-        sourceId: 'qiushi',
-        sourceName: '《求是》本刊编辑部',
-        ok: qiushiRes.ok,
-        fetchedCount: items.length,
-        latencyMs: qiushiRes.latencyMs,
-      });
-    }
-
-    // 7–9. 《南方周末》社论 / 《三联生活周刊》卷首语 / 《半月谈》半月评论
-    const secondarySpecs: Array<{
-      sourceId: 'infzm' | 'lifeweek' | 'banyuetan';
-      sourceName: string;
-      column: string;
-      res: { ok: boolean; html: string; latencyMs: number };
-      hostPrefix: string;
-      kwRe: RegExp;
-    }> = [
-      {
-        sourceId: 'infzm',
-        sourceName: '《南方周末》',
-        column: '社论',
-        res: infzmRes,
-        hostPrefix: 'https://www.infzm.com',
-        kwRe: /社论|献词|评论|特稿/,
-      },
-      {
-        sourceId: 'lifeweek',
-        sourceName: '《三联生活周刊》',
-        column: '卷首语 · 专栏评论',
-        res: lifeweekRes,
-        hostPrefix: 'https://www.lifeweek.com.cn',
-        kwRe: /卷首语|专栏|评论|我们/,
-      },
-      {
-        sourceId: 'banyuetan',
-        sourceName: '《半月谈》',
-        column: '半月评论',
-        res: banyuetanRes,
-        hostPrefix: 'https://www.banyuetan.org',
-        kwRe: /半月评论|评论/,
-      },
-    ];
-
-    for (const spec of secondarySpecs) {
-      const items: LiveOpinionItemDto[] = [];
-      if (spec.res.ok) {
-        const seen = new Set<string>();
-        const re = /<a[^>]+href="([^"]+)"[^>]*>([\s\S]{6,140}?)<\/a>/g;
-        let m: RegExpExecArray | null;
-        while ((m = re.exec(spec.res.html)) !== null && items.length < 5) {
-          const rawHref = m[1].startsWith('http') ? m[1] : `${spec.hostPrefix}${m[1].startsWith('/') ? '' : '/'}${m[1]}`;
-          const safe = sanitizeOpinionUrl(rawHref);
-          const title = decodeHtmlEntities(m[2].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
-          const dateStr = formatCompactDate(rawHref) || '2026-11-15';
-          if (safe && !seen.has(safe) && title.length >= 6 && spec.kwRe.test(title)) {
-            seen.add(safe);
-            items.push({
-              id: `live-${spec.sourceId}-${items.length}-${dateStr}`,
-              sourceId: spec.sourceId,
-              sourceName: spec.sourceName,
-              column: spec.column,
-              author: `${spec.sourceName}编辑部`,
-              title,
-              publishedAt: dateStr,
-              issueLabel: `${dateStr} ${spec.column}`,
-              tier: classifyDtoTier(dateStr),
-              summary: `${title}——${spec.sourceName}官网精选评论栏目实时采集。`,
-              paragraphs: [],
-              keyTakeaways: [`来源：${spec.sourceName}官方网站`],
-              sourceUrl: safe,
-              cachedAt: now,
-            });
-          }
-        }
-      }
-      collected.push(...items);
-      channelStatuses.push({
-        sourceId: spec.sourceId,
-        sourceName: `${spec.sourceName}${spec.column}`,
-        ok: spec.res.ok,
-        fetchedCount: items.length,
-        latencyMs: spec.res.latencyMs,
-      });
-    }
-
-    // Hydrate full paragraphs for all collected preview articles in ONE parallel batch
-    if (previewHydrationTargets.length > 0) {
-      const hydrated = await Promise.allSettled(
-        previewHydrationTargets.map((it) => fetchOpinionHtmlSafe(it.sourceUrl!, 3200))
-      );
-      hydrated.forEach((resItem, idx) => {
-        if (resItem.status !== 'fulfilled' || !resItem.value.ok) return;
-        const parsed = extractArticleParagraphsFromHtml(resItem.value.html);
-        if (parsed.paragraphs.length > 0) {
-          const target = previewHydrationTargets[idx];
-          target.paragraphs = parsed.paragraphs;
-          target.summary = parsed.paragraphs[0].replace(/^##\s*/, '').slice(0, 140);
-          target.keyTakeaways = parsed.paragraphs
-            .filter((p) => !p.startsWith('## '))
-            .slice(0, 3)
-            .map((p) => p.slice(0, 88));
-        }
-      });
-    }
-
-    const payload = {
-      ok: channelStatuses.some((c) => c.ok),
-      syncedAt: now,
-      articles: collected,
-      channelStatuses,
-    };
-
-    if (payload.ok && collected.length > 0) {
-      cachedOpinionsLiveFeed = { ts: now, data: payload };
+    if (payload.ok && payload.articles.length > 0) {
+      cachedOpinionsLiveFeed = { ts: payload.syncedAt, data: payload };
       try {
-        stmtUpsertOpinionsSnapshot.run(now, JSON.stringify(payload));
+        stmtUpsertOpinionsSnapshot.run(payload.syncedAt, JSON.stringify(payload));
       } catch {}
       res.json(payload);
       return;
@@ -2432,42 +1709,79 @@ async function startServer() {
         | { synced_at: number; payload_json: string }
         | undefined;
       if (snapRow?.payload_json) {
-        const parsedSnap = JSON.parse(snapRow.payload_json) as Record<string, unknown>;
-        res.json({ ...parsedSnap, ok: true });
-        return;
+        const parsedSnap = JSON.parse(snapRow.payload_json) as {
+          articles?: Array<{ sourceId?: string }>;
+          channelStatuses?: Array<{ sourceId?: string }>;
+        };
+        const filteredArticles = (parsedSnap.articles || []).filter(
+          (a) => a.sourceId && FIVE_SOURCES_SET.has(a.sourceId as FiveOpinionSourceId)
+        );
+        if (filteredArticles.length > 0) {
+          res.json({
+            ...parsedSnap,
+            articles: filteredArticles,
+            channelStatuses: (parsedSnap.channelStatuses || []).filter(
+              (c) => c.sourceId && FIVE_SOURCES_SET.has(c.sourceId as FiveOpinionSourceId)
+            ),
+            ok: true,
+          });
+          return;
+        }
       }
     } catch {}
 
     res.json(payload);
   });
 
+  app.get('/api/opinions/list', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const payload = await fetchFiveSourceList(opinionsStore);
+    res.json(payload);
+  });
+
   app.get('/api/opinions/article-text', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const safeUrl = sanitizeOpinionUrl(req.query.url);
-    if (!safeUrl) {
-      res.status(400).json({ ok: false, error: 'Unsupported or invalid commentary source URL' });
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    const extracted = await fetchAndExtractOpinionArticle(rawUrl, opinionsStore);
+    if (!extracted.ok && extracted.error === 'Unsupported or invalid source URL') {
+      res.status(400).json({ ok: false, error: extracted.error });
       return;
     }
-    const fetched = await fetchOpinionHtmlSafe(safeUrl, 9000);
-    if (!fetched.ok) {
-      res.status(200).json({ ok: false, url: safeUrl, title: '', paragraphs: [], cleanHtml: '', markdown: '', bytes: 0 });
-      return;
-    }
-    const parsed = extractCleanArticleStructure(fetched.html, safeUrl);
-    const joined = parsed.paragraphs.join('\n');
     res.json({
-      ok: parsed.paragraphs.length > 0,
-      url: safeUrl,
-      title: parsed.title,
-      author: parsed.author,
-      publishDate: parsed.publishDate,
-      summary: parsed.summary,
-      cleanHtml: parsed.cleanHtml,
-      markdown: parsed.markdown,
-      paragraphs: parsed.paragraphs,
-      bytes: Buffer.byteLength(joined, 'utf8'),
+      ok: extracted.ok,
+      url: extracted.url,
+      title: extracted.title,
+      author: extracted.author,
+      publishDate: extracted.publishDate,
+      summary: extracted.summary,
+      cleanHtml: extracted.cleanHtml,
+      markdown: extracted.markdown,
+      paragraphs: extracted.paragraphs,
+      method: extracted.method,
+      bytes: Buffer.byteLength(extracted.paragraphs.join('\n'), 'utf8'),
       fetchedAt: Date.now(),
     });
+  });
+
+  app.get('/api/opinions/fetch', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    const sourceParam = typeof req.query.source === 'string' ? req.query.source : '';
+    const explicitSource = FIVE_SOURCES_SET.has(sourceParam as FiveOpinionSourceId)
+      ? (sourceParam as FiveOpinionSourceId)
+      : undefined;
+    const result = await fetchAndExtractOpinionArticle(rawUrl, opinionsStore, explicitSource);
+    res.status(result.ok ? 200 : 422).json(result);
+  });
+
+  app.get('/api/opinions/diagnose', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const src = typeof req.query.source === 'string' ? req.query.source : 'qiushi';
+    if (!FIVE_SOURCES_SET.has(src as FiveOpinionSourceId)) {
+      res.status(400).json({ ok: false, error: 'Unsupported sourceId' });
+      return;
+    }
+    res.json(diagnoseOpinionSource(opinionsStore, src as FiveOpinionSourceId));
   });
 
   // =============================================================
@@ -2502,7 +1816,7 @@ async function startServer() {
       return;
     }
 
-    const fetched = await fetchPublicArticleHtmlSafe(validatedUrl, 15000);
+    const fetched = await rateLimitedFetchText(validatedUrl, { timeoutMs: 15000, requireAllowlist: false });
     if (!fetched.ok) {
       res.status(502).json({
         ok: false,
@@ -2511,7 +1825,7 @@ async function startServer() {
       return;
     }
 
-    const extracted = extractCleanArticleStructure(fetched.html, fetched.finalUrl);
+    const extracted = extractCleanArticleStructure(fetched.text, fetched.finalUrl);
     if (!extracted.cleanHtml || extracted.paragraphs.length === 0) {
       res.status(422).json({
         ok: false,

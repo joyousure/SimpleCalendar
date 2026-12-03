@@ -1152,14 +1152,20 @@ export async function syncAndLoadOpinionsArchiveIdb(): Promise<OpinionsOfflineAr
       STORE_RESOURCE_PACKS,
       OPINIONS_ARCHIVE_PACK_ID
     );
-    const existingMap = new Map<string, OpinionArticle>();
-    (existing?.payload?.articles || []).forEach((a) => existingMap.set(a.id, a));
 
-    let changed = !existing || existing.version !== mod.OPINIONS_ARCHIVE_VERSION;
+    const isLegacyPack = !existing || existing.version !== mod.OPINIONS_ARCHIVE_VERSION;
+    const retainedArticles = isLegacyPack
+      ? []
+      : (existing?.payload?.articles || []).filter((art) => {
+          if (!OPINIONS_ALLOWED_SOURCES.has(art.sourceId)) return false;
+          if (art.id.startsWith('arc-')) return false;
+          return true;
+        });
+
+    const existingMap = new Map<string, OpinionArticle>();
+    retainedArticles.forEach((a) => existingMap.set(a.id, a));
+
     for (const baseArt of mod.OFFLINE_ARCHIVED_OPINIONS) {
-      if (!existingMap.has(baseArt.id)) {
-        changed = true;
-      }
       existingMap.set(baseArt.id, {
         ...existingMap.get(baseArt.id),
         ...baseArt,
@@ -1171,7 +1177,7 @@ export async function syncAndLoadOpinionsArchiveIdb(): Promise<OpinionsOfflineAr
       b.publishedAt.localeCompare(a.publishedAt)
     );
 
-    if (!changed && existing?.payload) {
+    if (!isLegacyPack && existing?.payload) {
       return existing.payload;
     }
 
@@ -1195,11 +1201,27 @@ export async function syncAndLoadOpinionsArchiveIdb(): Promise<OpinionsOfflineAr
 }
 
 export async function loadOpinionsLiveCacheIdb(): Promise<OpinionsLiveCachePack | null> {
+  const mod = await import('../data/opinionsArchivePack');
   const rec = await idbGet<ResourcePackRecord<OpinionsLiveCachePack>>(
     STORE_RESOURCE_PACKS,
     OPINIONS_LIVE_CACHE_ID
   );
-  return rec?.payload ?? null;
+  if (!rec?.payload) return null;
+  if (rec.version !== mod.OPINIONS_ARCHIVE_VERSION) {
+    // Purge legacy 9-source live cache entries on version upgrade
+    const filtered = (rec.payload.articles || []).filter((a) => OPINIONS_ALLOWED_SOURCES.has(a.sourceId));
+    const upgraded: OpinionsLiveCachePack = {
+      version: mod.OPINIONS_ARCHIVE_VERSION,
+      syncedAt: rec.payload.syncedAt || Date.now(),
+      articles: filtered,
+      channelStatuses: (rec.payload.channelStatuses || []).filter((c) =>
+        OPINIONS_ALLOWED_SOURCES.has(c.sourceId)
+      ),
+    };
+    await saveOpinionsLiveCacheIdb(upgraded);
+    return upgraded;
+  }
+  return rec.payload;
 }
 
 export async function saveOpinionsLiveCacheIdb(pack: OpinionsLiveCachePack): Promise<boolean> {
@@ -1212,34 +1234,78 @@ export async function saveOpinionsLiveCacheIdb(pack: OpinionsLiveCachePack): Pro
   });
 }
 
+export type OpinionFullTextEntry = {
+  paragraphs: string[];
+  cleanHtml?: string;
+  cachedAt: number;
+};
+
 export async function loadOpinionsFullTextsMapIdb(): Promise<
-  Record<string, { paragraphs: string[]; cachedAt: number }>
+  Record<string, OpinionFullTextEntry>
 > {
   const rec = await idbGet<
-    ResourcePackRecord<Record<string, { paragraphs: string[]; cachedAt: number }>>
+    ResourcePackRecord<Record<string, OpinionFullTextEntry>>
   >(STORE_RESOURCE_PACKS, OPINIONS_FULLTEXT_MAP_ID);
   return rec?.payload ?? {};
 }
 
 export async function saveOpinionFullTextIdb(
   articleId: string,
-  paragraphs: string[]
-): Promise<Record<string, { paragraphs: string[]; cachedAt: number }>> {
+  paragraphs: string[],
+  cleanHtml?: string
+): Promise<Record<string, OpinionFullTextEntry>> {
   const current = await loadOpinionsFullTextsMapIdb();
   const next = {
     ...current,
-    [articleId]: { paragraphs, cachedAt: Date.now() },
+    [articleId]: {
+      paragraphs,
+      ...(cleanHtml ? { cleanHtml } : {}),
+      cachedAt: Date.now(),
+    },
   };
   await idbPut<
-    ResourcePackRecord<Record<string, { paragraphs: string[]; cachedAt: number }>>
+    ResourcePackRecord<Record<string, OpinionFullTextEntry>>
   >(STORE_RESOURCE_PACKS, {
     id: OPINIONS_FULLTEXT_MAP_ID,
-    version: '2026.11.2',
+    version: '2026.12.2-5src',
     updatedAt: Date.now(),
     itemCount: Object.keys(next).length,
     payload: next,
   });
   return next;
+}
+
+export async function clearOpinionsCacheIdb(): Promise<void> {
+  const mod = await import('../data/opinionsArchivePack');
+  const emptyArchive: OpinionsOfflineArchivePack = {
+    version: mod.OPINIONS_ARCHIVE_VERSION,
+    archivedCutoff: '2026-10-31',
+    updatedAt: Date.now(),
+    articles: [],
+  };
+  const emptyLive: OpinionsLiveCachePack = {
+    version: mod.OPINIONS_ARCHIVE_VERSION,
+    syncedAt: 0,
+    articles: [],
+    channelStatuses: [],
+  };
+  await Promise.all([
+    idbPut<ResourcePackRecord<OpinionsOfflineArchivePack>>(STORE_RESOURCE_PACKS, {
+      id: OPINIONS_ARCHIVE_PACK_ID,
+      version: mod.OPINIONS_ARCHIVE_VERSION,
+      updatedAt: emptyArchive.updatedAt,
+      itemCount: 0,
+      payload: emptyArchive,
+    }),
+    saveOpinionsLiveCacheIdb(emptyLive),
+    idbPut<ResourcePackRecord<Record<string, OpinionFullTextEntry>>>(STORE_RESOURCE_PACKS, {
+      id: OPINIONS_FULLTEXT_MAP_ID,
+      version: mod.OPINIONS_ARCHIVE_VERSION,
+      updatedAt: Date.now(),
+      itemCount: 0,
+      payload: {},
+    }),
+  ]);
 }
 
 export interface ExtractedArticleDto {
@@ -1330,6 +1396,7 @@ export async function extractCleanArticleByUrlIdb(
       tier: 'live_cache',
       summary: data.summary || '',
       paragraphs: finalParagraphs,
+      ...(data.clean_html ? { cleanHtml: data.clean_html } : {}),
       keyTakeaways: ['已完成网页导航/广告/脚本深度净化，以纯净正文格式离线保存'],
       sourceUrl: data.source_url,
       cachedAt: Date.now(),
@@ -1337,7 +1404,7 @@ export async function extractCleanArticleByUrlIdb(
 
     const existingLive = await loadOpinionsLiveCacheIdb();
     const mergedLive: OpinionsLiveCachePack = {
-      version: existingLive?.version || '2026.11.2',
+      version: existingLive?.version || '2026.12.2-5src',
       syncedAt: Date.now(),
       articles: [
         article,
@@ -1346,8 +1413,8 @@ export async function extractCleanArticleByUrlIdb(
       channelStatuses: existingLive?.channelStatuses || [],
     };
     await saveOpinionsLiveCacheIdb(mergedLive);
-    if (finalParagraphs.length > 0) {
-      await saveOpinionFullTextIdb(article.id, finalParagraphs);
+    if (finalParagraphs.length > 0 || data.clean_html) {
+      await saveOpinionFullTextIdb(article.id, finalParagraphs, data.clean_html);
     }
     return { ok: true, article };
   } catch {
@@ -1357,12 +1424,13 @@ export async function extractCleanArticleByUrlIdb(
 
 export async function fetchAndCacheOpinionFullTextIdb(
   article: OpinionArticle
-): Promise<{ ok: boolean; paragraphs: string[]; fullTextMap: Record<string, { paragraphs: string[]; cachedAt: number }> }> {
+): Promise<{ ok: boolean; paragraphs: string[]; cleanHtml?: string; fullTextMap: Record<string, OpinionFullTextEntry> }> {
   const currentMap = await loadOpinionsFullTextsMapIdb();
   if (!article.sourceUrl) {
     return {
       ok: article.paragraphs.length > 0,
       paragraphs: article.paragraphs,
+      cleanHtml: article.cleanHtml,
       fullTextMap: currentMap,
     };
   }
@@ -1389,9 +1457,31 @@ export async function fetchAndCacheOpinionFullTextIdb(
       Array.isArray(data.paragraphs) && data.paragraphs.length > 0
         ? data.paragraphs
         : parsedFromHtml;
-    if (data.ok && finalParagraphs.length > 0) {
-      const updatedMap = await saveOpinionFullTextIdb(article.id, finalParagraphs);
-      return { ok: true, paragraphs: finalParagraphs, fullTextMap: updatedMap };
+    if (data.ok && (finalParagraphs.length > 0 || data.cleanHtml)) {
+      const updatedMap = await saveOpinionFullTextIdb(
+        article.id,
+        finalParagraphs,
+        data.cleanHtml
+      );
+      if (data.cleanHtml) {
+        const existingLive = await loadOpinionsLiveCacheIdb();
+        if (existingLive) {
+          await saveOpinionsLiveCacheIdb({
+            ...existingLive,
+            articles: existingLive.articles.map((a) =>
+              a.id === article.id
+                ? { ...a, paragraphs: finalParagraphs, cleanHtml: data.cleanHtml }
+                : a
+            ),
+          });
+        }
+      }
+      return {
+        ok: true,
+        paragraphs: finalParagraphs,
+        cleanHtml: data.cleanHtml,
+        fullTextMap: updatedMap,
+      };
     }
   } catch {}
   return { ok: false, paragraphs: article.paragraphs, fullTextMap: currentMap };
@@ -1439,7 +1529,7 @@ async function harvestDirectClientOpinionsFallback(): Promise<{
     }
   };
 
-  const [yicaiDirect, zaobaoCors, zjxcCors, caixinCors] = await Promise.all([
+  const [yicaiDirect, zjxcCors] = await Promise.all([
     (async () => {
       const t0 = Date.now();
       try {
@@ -1462,12 +1552,10 @@ async function harvestDirectClientOpinionsFallback(): Promise<{
       }
       return { ok: false, data: [] as unknown[], latencyMs: Date.now() - t0 };
     })(),
-    fetchViaCors('https://www.zaobao.com.sg/forum/editorial', 8500),
-    fetchViaCors('https://zjnews.zjol.com.cn/zjxc/', 8500),
-    fetchViaCors('https://weekly.caixin.com/', 8500),
+    fetchViaCors('https://zjnews.zjol.com.cn/zjxc/index_1.shtml', 8500),
   ]);
 
-  // 1. Yicai
+  // 1. 第一财经
   {
     let count = 0;
     const seen = new Set<string>();
@@ -1516,49 +1604,7 @@ async function harvestDirectClientOpinionsFallback(): Promise<{
     });
   }
 
-  // 2. Zaobao
-  {
-    let count = 0;
-    if (zaobaoCors.ok) {
-      const seen = new Set<string>();
-      const re = /<a[^>]+href="(\/forum\/editorial\/story[^"]+)"[^>]*>([\s\S]{6,220}?)<\/a>/g;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(zaobaoCors.text)) !== null && count < 8) {
-        const href = `https://www.zaobao.com.sg${m[1]}`;
-        const title = stripTags(m[2]);
-        const dateStr = fmtDate(m[1]) || '2026-11-01';
-        if (title.length >= 6 && !seen.has(href) && dateStr >= '2025-01-01') {
-          seen.add(href);
-          collected.push({
-            id: `live-zaobao-${m[1].replace(/[^a-zA-Z0-9]/g, '').slice(-14)}`,
-            sourceId: 'zaobao',
-            sourceName: '《联合早报》',
-            column: '社论',
-            author: '联合早报社论委员会',
-            title,
-            publishedAt: dateStr,
-            issueLabel: `${dateStr} 社论`,
-            tier: dateStr < '2026-11-01' ? 'offline_archive' : 'live_cache',
-            summary: `${title}——刊载于《联合早报》言论·社论栏目。`,
-            paragraphs: [],
-            keyTakeaways: ['来源：新加坡《联合早报》社论官方专栏'],
-            sourceUrl: href,
-            cachedAt: now,
-          });
-          count += 1;
-        }
-      }
-    }
-    channelStatuses.push({
-      sourceId: 'zaobao',
-      sourceName: '《联合早报》社论',
-      ok: zaobaoCors.ok && count > 0,
-      fetchedCount: count,
-      latencyMs: zaobaoCors.latencyMs,
-    });
-  }
-
-  // 3. ZJXC
+  // 2. 浙江宣传
   {
     let count = 0;
     if (zjxcCors.ok) {
@@ -1566,7 +1612,11 @@ async function harvestDirectClientOpinionsFallback(): Promise<{
       const re = /<a[^>]+href="([^"]*\/zjxc\/202[5-9]\d{2}\/t(202[5-9]\d{4})_[^"]+\.shtml)"[^>]*>([\s\S]{4,160}?)<\/a>/g;
       let m: RegExpExecArray | null;
       while ((m = re.exec(zjxcCors.text)) !== null && count < 8) {
-        const href = m[1].startsWith('http') ? m[1] : `https://zjnews.zjol.com.cn${m[1]}`;
+        const href = m[1].startsWith('http')
+          ? m[1]
+          : m[1].startsWith('//')
+          ? `https:${m[1]}`
+          : `https://zjnews.zjol.com.cn${m[1]}`;
         const dateStr = fmtDate(m[2]) || '2026-11-01';
         const title = stripTags(m[3]);
         if (href.startsWith('https://') && title.length >= 5 && !seen.has(href)) {
@@ -1597,48 +1647,6 @@ async function harvestDirectClientOpinionsFallback(): Promise<{
       ok: zjxcCors.ok && count > 0,
       fetchedCount: count,
       latencyMs: zjxcCors.latencyMs,
-    });
-  }
-
-  // 4. Caixin
-  {
-    let count = 0;
-    if (caixinCors.ok) {
-      const seen = new Set<string>();
-      const re = /<a[^>]+href="(https?:\/\/(?:weekly|opinion)\.caixin\.com\/(202[5-9]-\d{2}-\d{2})\/[^"]+\.html)"[^>]*>([\s\S]{5,180}?)<\/a>/g;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(caixinCors.text)) !== null && count < 8) {
-        const href = m[1].replace(/^http:/, 'https:');
-        const dateStr = m[2];
-        const title = stripTags(m[3]);
-        if (title.length >= 6 && !seen.has(href)) {
-          seen.add(href);
-          collected.push({
-            id: `live-caixin-${dateStr}-${count}`,
-            sourceId: 'caixin',
-            sourceName: '《财新周刊》',
-            column: /社评|社论/.test(title) ? '社评' : '周刊重点评论',
-            author: '财新周刊编辑部',
-            title,
-            publishedAt: dateStr,
-            issueLabel: `${dateStr} 财新周刊`,
-            tier: dateStr < '2026-11-01' ? 'offline_archive' : 'live_cache',
-            summary: `${title}——《财新周刊》深度社评与政策观察。`,
-            paragraphs: [],
-            keyTakeaways: ['来源：《财新周刊》社评栏目'],
-            sourceUrl: href,
-            cachedAt: now,
-          });
-          count += 1;
-        }
-      }
-    }
-    channelStatuses.push({
-      sourceId: 'caixin',
-      sourceName: '《财新周刊》社评',
-      ok: caixinCors.ok && count > 0,
-      fetchedCount: count,
-      latencyMs: caixinCors.latencyMs,
     });
   }
 
@@ -1713,46 +1721,15 @@ export async function harvestLiveOpinionsIdb(force = false): Promise<{
   }
 
   try {
-    const { ARCHIVE_CUTOFF_DATE, OPINIONS_ARCHIVE_VERSION } = await import(
+    const { OPINIONS_ARCHIVE_VERSION } = await import(
       '../data/opinionsArchivePack'
     );
-
-    const archiveMap = new Map<string, OpinionArticle>();
-    (archivePack?.articles || []).forEach((a) => archiveMap.set(a.id, a));
 
     const liveMap = new Map<string, OpinionArticle>();
     (existingLive?.articles || []).forEach((a) => liveMap.set(a.id, a));
 
-    let archiveUpdated = false;
     for (const art of incoming) {
-      if (art.publishedAt < ARCHIVE_CUTOFF_DATE) {
-        if (!archiveMap.has(art.id)) {
-          archiveUpdated = true;
-        }
-        archiveMap.set(art.id, { ...art, tier: 'offline_archive' });
-      } else {
-        liveMap.set(art.id, { ...art, tier: 'live_cache' });
-      }
-    }
-
-    let finalArchivePack = archivePack;
-    if (archiveUpdated) {
-      const mergedArchived = Array.from(archiveMap.values()).sort((a, b) =>
-        b.publishedAt.localeCompare(a.publishedAt)
-      );
-      finalArchivePack = {
-        version: OPINIONS_ARCHIVE_VERSION,
-        archivedCutoff: '2026-10-31',
-        updatedAt: Date.now(),
-        articles: mergedArchived,
-      };
-      await idbPut<ResourcePackRecord<OpinionsOfflineArchivePack>>(STORE_RESOURCE_PACKS, {
-        id: OPINIONS_ARCHIVE_PACK_ID,
-        version: OPINIONS_ARCHIVE_VERSION,
-        updatedAt: finalArchivePack.updatedAt,
-        itemCount: mergedArchived.length,
-        payload: finalArchivePack,
-      });
+      liveMap.set(art.id, { ...art, tier: 'live_cache' });
     }
 
     const mergedLive = Array.from(liveMap.values()).sort((a, b) =>
@@ -1766,7 +1743,7 @@ export async function harvestLiveOpinionsIdb(force = false): Promise<{
     };
     await saveOpinionsLiveCacheIdb(livePack);
 
-    return { ok: true, archivePack: finalArchivePack, livePack };
+    return { ok: true, archivePack, livePack };
   } catch {
     return { ok: false, archivePack, livePack: existingLive };
   }
@@ -1793,11 +1770,7 @@ export async function saveOpinionsUserStateIdb(
 const OPINIONS_ALLOWED_SOURCES = new Set<OpinionSourceId>([
   'qiushi',
   'zjxc',
-  'zaobao',
-  'banyuetan',
-  'infzm',
   'lifeweek',
-  'caixin',
   'liaowang',
   'yicai',
 ]);
@@ -1808,7 +1781,7 @@ export interface OpinionsBackupBundle {
   version: string;
   archiveArticles: OpinionArticle[];
   liveArticles: OpinionArticle[];
-  fullTextMap: Record<string, { paragraphs: string[]; cachedAt: number }>;
+  fullTextMap: Record<string, OpinionFullTextEntry>;
   userState: OpinionsUserStatePayload | null;
 }
 
@@ -1952,6 +1925,9 @@ export async function importOpinionsBackup(
       paragraphs,
       keyTakeaways,
       ...(safeUrl ? { sourceUrl: safeUrl } : {}),
+      ...(typeof r.cleanHtml === 'string' && r.cleanHtml.trim()
+        ? { cleanHtml: r.cleanHtml.slice(0, 200_000) }
+        : {}),
       cachedAt:
         typeof r.cachedAt === 'number' && Number.isFinite(r.cachedAt) ? r.cachedAt : Date.now(),
     };
@@ -2030,6 +2006,9 @@ export async function importOpinionsBackup(
       if (paras.length > 0) {
         nextFullMap[k] = {
           paragraphs: paras,
+          ...(typeof rec.cleanHtml === 'string' && rec.cleanHtml.trim()
+            ? { cleanHtml: rec.cleanHtml.slice(0, 200_000) }
+            : {}),
           cachedAt:
             typeof rec.cachedAt === 'number' && Number.isFinite(rec.cachedAt)
               ? rec.cachedAt
@@ -2040,7 +2019,7 @@ export async function importOpinionsBackup(
         await new Promise<void>((r) => setTimeout(r, 0));
       }
     }
-    await idbPut<ResourcePackRecord<Record<string, { paragraphs: string[]; cachedAt: number }>>>(
+    await idbPut<ResourcePackRecord<Record<string, OpinionFullTextEntry>>>(
       STORE_RESOURCE_PACKS,
       {
         id: OPINIONS_FULLTEXT_MAP_ID,

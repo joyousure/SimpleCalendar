@@ -55,9 +55,33 @@ export async function fetchChineseHolidaysOnline(year: number): Promise<HolidayC
   return [];
 }
 
-export function autoLoadChineseHolidays(year: number): void {
-  const cached = localStorage.getItem(`${HOLIDAY_CACHE_KEY_PREFIX}${year}`);
-  if (!cached) {
-    fetchChineseHolidaysOnline(year).catch(() => {});
+export function hasChineseHolidaysForYear(year: number): boolean {
+  try {
+    const raw = localStorage.getItem(`${HOLIDAY_CACHE_KEY_PREFIX}${year}`);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0;
+  } catch {
+    return false;
   }
 }
+
+export function getLatestAvailableHolidayYear(baseYear: number = new Date().getFullYear()): number {
+  const candidates = [Math.max(baseYear + 1, 2027), baseYear + 1, baseYear];
+  for (const y of candidates) {
+    if (y >= baseYear && hasChineseHolidaysForYear(y)) {
+      return y;
+    }
+  }
+  return baseYear;
+}
+
+export function autoLoadChineseHolidays(year: number): void {
+  const targetYears = Array.from(new Set([year, Math.max(year + 1, 2027)]));
+  for (const y of targetYears) {
+    if (!hasChineseHolidaysForYear(y)) {
+      fetchChineseHolidaysOnline(y).catch(() => {});
+    }
+  }
+}
+

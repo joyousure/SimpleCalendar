@@ -316,18 +316,18 @@ const HouseholdLoanSubCard: React.FC<SubChartCardProps> = ({
       type="button"
       onClick={handleCardClick}
       onMouseLeave={() => setHoveredIdx(null)}
-      className="group h-full min-h-0 text-start rounded-2xl bg-neutral-50/90 dark:bg-neutral-800/70 [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/80 dark:border-neutral-700/70 [.amoled-mode_&]:border-white/12 hover:border-neutral-400/80 dark:hover:border-neutral-500 hover:bg-white dark:hover:bg-neutral-800 [.amoled-mode_&]:hover:bg-neutral-900 px-2 pt-2 pb-1.5 sm:px-3.5 sm:pt-3 sm:pb-2 [@media(max-height:560px)]:p-2 transition-all active:scale-[0.99] cursor-pointer flex flex-col justify-between gap-0.5 sm:gap-1 shadow-2xs"
+      className="group h-full min-h-0 text-start rounded-2xl bg-neutral-50/90 dark:bg-neutral-800/70 [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/80 dark:border-neutral-700/70 [.amoled-mode_&]:border-white/12 hover:border-neutral-400/80 dark:hover:border-neutral-500 hover:bg-white dark:hover:bg-neutral-800 [.amoled-mode_&]:hover:bg-neutral-900 px-2 pt-1.5 pb-1 sm:px-3.5 sm:pt-2.5 sm:pb-2 [@media(max-height:560px)]:px-2 [@media(max-height:560px)]:py-1 transition-all active:scale-[0.99] cursor-pointer flex flex-col justify-between gap-0.5 shadow-2xs"
     >
       {/* Colored Title & Dynamically Computed Status Subtitle */}
-      <div className="ps-4 sm:ps-7 min-w-0 shrink-0">
+      <div className="ps-2 sm:ps-5 [@media(max-height:560px)]:ps-1 min-w-0 shrink-0">
         <h3
-          className="text-xs sm:text-[13.5px] font-bold leading-snug truncate"
+          className="text-[11px] sm:text-[13.5px] [@media(max-height:560px)]:text-[10.5px] font-bold leading-tight truncate"
           style={{ color: item.accentHex }}
         >
           {displayName}
         </h3>
         <p
-          className="text-[10.5px] sm:text-xs font-semibold tabular-nums leading-snug mt-0.5 truncate"
+          className="text-[10px] sm:text-xs [@media(max-height:560px)]:text-[9.5px] font-semibold tabular-nums leading-tight mt-0.5 truncate"
           style={{ color: item.accentHex }}
         >
           {statusText}
@@ -573,8 +573,8 @@ export const HouseholdLoansModal: React.FC<HouseholdLoansModalProps> = ({
           </div>
         </div>
 
-        {/* 4 Sub-Indicator Cards: responsive via Container Queries (1-col narrow, 2x2 default, 4x1 wide/landscape) */}
-        <div className="econ-loans-grid flex-1 min-h-0 overflow-hidden [@media(max-height:560px)]:grid-cols-4 [@media(max-height:560px)]:grid-rows-1 gap-1.5 sm:gap-2.5 [@media(max-height:560px)]:gap-2">
+        {/* 4 Sub-Indicator Cards: strictly 2x2 田字格 adaptive layout across portrait, landscape, tablet & desktop */}
+        <div className="econ-loans-grid flex-1 min-h-0 overflow-hidden gap-1.5 sm:gap-2.5 [@media(max-height:560px)]:gap-1.5">
           {HOUSEHOLD_LOAN_SUB_INDICATORS.map((item) => (
             <HouseholdLoanSubCard
               key={item.id}
