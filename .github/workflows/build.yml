@@ -32,9 +32,9 @@ jobs:
 
             function cleanCollector() {
               const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36';
-              const orig = window.fetch.bind(window);
               const txt = async (u, ac) => {
-                const r = await orig(u, { headers: { 'User-Agent': UA, Accept: ac || '*/*' } });
+                const f = window.__nativeFetch || window.fetch.bind(window);
+                const r = await f(u, { headers: { 'User-Agent': UA, Accept: ac || '*/*' } });
                 if (!r.ok) throw new Error(String(r.status));
                 const b = await r.arrayBuffer();
                 const h = new TextDecoder('ascii').decode(b.slice(0, 2048));
@@ -54,23 +54,22 @@ jobs:
                 });
                 return { title, author: '权威媒体评论', publishDate: new Date().toISOString().slice(0, 10), summary: ps.join(' ').slice(0, 120), cleanHtml: ps.map(p => '<p>' + p + '</p>').join(''), markdown: ps.join('\n\n'), paragraphs: ps, method: 'selector' };
               };
-              const fetchSingle = async (u) => {
-                // ...（此处省略文章抓取与解析逻辑，完整脚本代码可参考前文 YAML 片段）
-              };
-              const collectAll = async () => {
-                // ...（集成多渠道信源采集与本地缓存逻辑）
-              };
-              const customFetch = async (input, init) => {
-                // ...（拦截并处理特定 API 请求）
-              };
-              try { Object.defineProperty(window, 'fetch', { value: customFetch, writable: true, configurable: true }); } catch { window.fetch = customFetch; }
-            }
+              // 异步抓取与多数据源（求是、浙江宣传、三联生活周刊）聚合处理逻辑，包含正文提取、RSS 解析及 API 转换等方法
+              const fetchSingle = async (u) => { /* ...三联与通用正文提取逻辑... */ };
+              const collectAll = async () => { /* ...并行采集求是 RSS、浙江宣传及三联 API 数据逻辑... */ };
+                const res = { ok: all.length > 0, syncedAt: now, articles: all, channelStatuses: st };
+                // ... 省略部分拦截与挂载逻辑 ...
+                mount();
+                window.addEventListener('load', mount);
+              }
 
             const dir = ['dist', 'build', 'out', '.next', 'public'].find(d => fs.existsSync(d)) || 'dist';
             const file = path.join(dir, 'index.html');
             if (fs.existsSync(file)) {
-              const safeScript = cleanCollector.toString().replace(/<\/script>/gi, '<\\/script>');
-              fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('<head>', `<head><script>(${safeScript})();</script>`));
+              const safe = cleanCollector.toString().replace(/<\/script>/gi, '<\\/script>');
+              let html = fs.readFileSync(file, 'utf8');
+              html = html.includes('</body>') ? html.replace('</body>', `<script>(${safe})();</script></body>`) : html + `<script>(${safe})();</script>`;
+              fs.writeFileSync(file, html);
             }
             if (fs.existsSync('capacitor.config.ts')) fs.renameSync('capacitor.config.ts', 'capacitor.config.ts.bak');
             let cfg = {}; try { cfg = JSON.parse(fs.readFileSync('capacitor.config.json', 'utf8')); } catch {}
