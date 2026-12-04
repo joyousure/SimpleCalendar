@@ -16,38 +16,87 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
+          cache: 'npm'
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
+      - uses: gradle/actions/setup-gradle@v5
 
-      - name: Build Web & Android APK
+      - name: Build Web & Inject Native UX Enhancements
         run: |
           set -e
           yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
-          npm install --legacy-peer-deps
+          npm ci --legacy-peer-deps || npm install --legacy-peer-deps
           npm run build || npx vite build
           npm install @capacitor/core@^6.2.0 @capacitor/android@^6.2.0 @capacitor/cli@^6.2.0 --legacy-peer-deps
+
           rm -f capacitor.config.ts capacitor.config.js capacitor.config.json
           WEB_DIR="dist"
           [ -d "build" ] && WEB_DIR="build"
           printf '{"appId":"com.calendarcontstd.app","appName":"Calendar","webDir":"%s","server":{"cleartext":true,"androidScheme":"https"},"plugins":{"CapacitorHttp":{"enabled":true}}}\n' "$WEB_DIR" > capacitor.config.json
+
           rm -rf android
           npx cap add android
           npx cap sync android
+
           sed -i 's/<string name="app_name">.*<\/string>/<string name="app_name">Calendar<\/string>/g' android/app/src/main/res/values/strings.xml
+
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           grep -q 'usesCleartextTraffic' "$MANIFEST" || sed -i 's/<application/<application android:usesCleartextTraffic="true"/g' "$MANIFEST"
+          grep -q 'hardwareAccelerated' "$MANIFEST" || sed -i 's/<application/<application android:hardwareAccelerated="true"/g' "$MANIFEST"
           grep -q 'android.permission.INTERNET' "$MANIFEST" || sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET" \/>\n    <application/g' "$MANIFEST"
           grep -q 'android.permission.ACCESS_NETWORK_STATE' "$MANIFEST" || sed -i 's/<application/<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" \/>\n    <application/g' "$MANIFEST"
+
+          BUILD_DATE=$(date +%Y%m%d)
+          RUN_NUM="${{ github.run_number }}"
+          sed -i "s/versionCode [0-9]*/versionCode ${RUN_NUM}/g" android/app/build.gradle
+          sed -i "s/versionName \".*\"/versionName \"1.0.${BUILD_DATE}\"/g" android/app/build.gradle
+
+          MAIN_ACT="android/app/src/main/java/com/calendarcontstd/app/MainActivity.java"
+          if [ -f "$MAIN_ACT" ]; then
+            printf '%s\n' \
+              'package com.calendarcontstd.app;' \
+              'import android.os.Bundle;' \
+              'import android.webkit.ValueCallback;' \
+              'import android.webkit.WebView;' \
+              'import android.widget.Toast;' \
+              'import androidx.activity.OnBackPressedCallback;' \
+              'import com.getcapacitor.BridgeActivity;' \
+              'public class MainActivity extends BridgeActivity {' \
+              '    private long lastBackTime = 0;' \
+              '    @Override' \
+              '    protected void onCreate(Bundle savedInstanceState) {' \
+              '        super.onCreate(savedInstanceState);' \
+              '        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {' \
+              '            @Override' \
+              '            public void handleOnBackPressed() {' \
+              '                final WebView wv = MainActivity.this.getBridge() != null ? MainActivity.this.getBridge().getWebView() : null;' \
+              '                if (wv != null) {' \
+              '                    wv.evaluateJavascript("(function(){var b=document.querySelector(\"[data-back],[aria-label*=返回],[aria-label*=关闭],.back-btn\");if(b){b.click();return \"closed\";}return \"none\";})()", new ValueCallback<String>() {' \
+              '                        @Override' \
+              '                        public void onReceiveValue(String val) {' \
+              '                            if (val != null && val.contains("closed")) return;' \
+              '                            if (wv.canGoBack()) { wv.goBack(); return; }' \
+              '                            long now = System.currentTimeMillis();' \
+              '                            if (now - lastBackTime < 2000) { finish(); } else { lastBackTime = now; Toast.makeText(MainActivity.this, "再按一次退出 Calendar", Toast.LENGTH_SHORT).show(); }' \
+              '                        }' \
+              '                    });' \
+              '                } else { finish(); }' \
+              '            }' \
+              '        });' \
+              '    }' \
+              '}' > "$MAIN_ACT"
+          fi
+
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/Calendar.apk
-          ls -lh app/build/outputs/apk/debug/Calendar.apk
+          cp app/build/outputs/apk/debug/app-debug.apk "app/build/outputs/apk/debug/Calendar-${BUILD_DATE}-b${RUN_NUM}.apk"
+          ls -lh "app/build/outputs/apk/debug/Calendar-${BUILD_DATE}-b${RUN_NUM}.apk"
 
       - uses: actions/upload-artifact@v5
         with:
-          name: Calendar-APK
-          path: android/app/build/outputs/apk/debug/Calendar.apk
+          name: Calendar-APK-${{ github.run_number }}
+          path: android/app/build/outputs/apk/debug/Calendar-*.apk
           if-no-files-found: error
