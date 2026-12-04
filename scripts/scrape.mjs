@@ -7,29 +7,28 @@ const TAIL_STOP = /(责任编辑|【纠错】|【责任编辑|此内容为第一
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function fetchDirect(url, referer) {
-  const res = await fetch(url, {
-    headers: {
-      'User-Agent': UA,
-      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8',
-      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-      ...(referer ? { Referer: referer } : {}),
-    },
-    signal: AbortSignal.timeout(12000),
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const headers = {
+    'User-Agent': UA,
+    Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8',
+    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+  };
+  if (referer) headers.Referer = referer;
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(12000) });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
   const buf = Buffer.from(await res.arrayBuffer());
   const head = buf.subarray(0, 2048).toString('ascii');
-  const m = `${res.headers.get('content-type') || ''} ${head}`.match(/charset=["']?([a-z0-9_-]+)/i);
+  const ct = res.headers.get('content-type') || '';
+  const m = (ct + ' ' + head).match(/charset=["']?([a-z0-9_-]+)/i);
   return new TextDecoder(m && /gb/i.test(m[1]) ? 'gb18030' : 'utf-8').decode(buf);
 }
 
 async function fetchViaReader(url) {
   await sleep(1200);
-  const res = await fetch(`https://jina.ai{url}`, {
+  const res = await fetch('https://jina.ai' + url, {
     headers: { 'User-Agent': UA, 'X-Return-Format': 'markdown' },
     signal: AbortSignal.timeout(20000),
   });
-  if (!res.ok) throw new Error(`Reader HTTP ${res.status}`);
+  if (!res.ok) throw new Error('Reader HTTP ' + res.status);
   return await res.text();
 }
 
@@ -70,7 +69,7 @@ function extractLinks(content, baseUrl, matchRe, excludeRe) {
     let fullUrl = '';
     try { fullUrl = new URL(href, baseUrl).href; } catch {}
     const title = String(rawTitle || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').replace(/^(?:【?瞭望评】?|社论[:：])\s*/, '').trim();
-    if (!fullUrl || (excludeRe && excludeRe.test(fullUrl)) || !matchRe.test(`${fullUrl} ${title}`)) return;
+    if (!fullUrl || (excludeRe && excludeRe.test(fullUrl)) || !matchRe.test(fullUrl + ' ' + title)) return;
     if (title.length < 8 || title.length > 100 || seen.has(fullUrl)) return;
     seen.add(fullUrl);
     found.push({ url: fullUrl, title });
@@ -117,11 +116,17 @@ async function scanSource(listUrl, sourceId, sourceName, column, author, matchRe
       const { paragraphs } = await fetchDetailParagraphs(lk.url, referer || listUrl);
       if (paragraphs.length >= 2) {
         items.push({
-          id: `${sourceId}-${items.length}-${Date.now()}`,
-          sourceId, sourceName, column, author, title: lk.title,
-          publishedAt: today, issueLabel: `${today} ${column}`,
+          id: sourceId + '-' + items.length + '-' + Date.now(),
+          sourceId,
+          sourceName,
+          column,
+          author,
+          title: lk.title,
+          publishedAt: today,
+          issueLabel: today + ' ' + column,
           summary: paragraphs.join(' ').slice(0, 120),
-          paragraphs, cleanHtml: paragraphs.map((p) => `<p>${p}</p>`).join(''),
+          paragraphs,
+          cleanHtml: paragraphs.map((p) => '<p>' + p + '</p>').join(''),
           sourceUrl: lk.url,
         });
       }
@@ -139,31 +144,43 @@ async function fetchLifeweek() {
   const items = [];
   for (const id of ids) {
     try {
-      const j = JSON.parse(await fetchDirect(`https://lifeweek.com.cnapi/article/${id}`, 'https://lifeweek.com.cn'));
+      const j = JSON.parse(await fetchDirect('https://lifeweek.com.cnapi/article/' + id, 'https://lifeweek.com.cn'));
       const mod = j.model || {};
       const paragraphs = cleanTextToParagraphs(mod.content || '', false);
       if (paragraphs.length >= 2 && mod.title) {
         items.push({
-          id: `lw-${id}`, sourceId: 'lifeweek', sourceName: '《三联生活周刊》',
-          column: mod.tagName || '卷首语 · 专栏', author: mod.aritcleAuthors || '三联生活周刊',
-          title: mod.title.trim(), publishedAt: today, issueLabel: `${today} 三联生活周刊`,
+          id: 'lw-' + id,
+          sourceId: 'lifeweek',
+          sourceName: '《三联生活周刊》',
+          column: mod.tagName || '卷首语 · 专栏',
+          author: mod.aritcleAuthors || '三联生活周刊',
+          title: mod.title.trim(),
+          publishedAt: today,
+          issueLabel: today + ' 三联生活周刊',
           summary: paragraphs.join(' ').slice(0, 120),
-          paragraphs, cleanHtml: paragraphs.map((p) => `<p>${p}</p>`).join(''),
-          sourceUrl: `https://lifeweek.com.cnarticle/${id}`,
+          paragraphs,
+          cleanHtml: paragraphs.map((p) => '<p>' + p + '</p>').join(''),
+          sourceUrl: 'https://lifeweek.com.cnarticle/' + id,
         });
         continue;
       }
     } catch {}
     try {
-      const url = `https://lifeweek.com.cnarticle/${id}`;
+      const url = 'https://lifeweek.com.cnarticle/' + id;
       const { paragraphs } = await fetchDetailParagraphs(url, 'https://lifeweek.com.cn');
       if (paragraphs.length >= 2) {
         items.push({
-          id: `lw-${id}`, sourceId: 'lifeweek', sourceName: '《三联生活周刊》',
-          column: '卷首语 · 专栏', author: '三联生活周刊',
-          title: paragraphs[0].slice(0, 40), publishedAt: today, issueLabel: `${today} 三联生活周刊`,
+          id: 'lw-' + id,
+          sourceId: 'lifeweek',
+          sourceName: '《三联生活周刊》',
+          column: '卷首语 · 专栏',
+          author: '三联生活周刊',
+          title: paragraphs[0].slice(0, 40),
+          publishedAt: today,
+          issueLabel: today + ' 三联生活周刊',
           summary: paragraphs.join(' ').slice(0, 120),
-          paragraphs, cleanHtml: paragraphs.map((p) => `<p>${p}</p>`).join(''),
+          paragraphs,
+          cleanHtml: paragraphs.map((p) => '<p>' + p + '</p>').join(''),
           sourceUrl: url,
         });
       }
@@ -177,26 +194,32 @@ async function fetchYicai() {
   let rows = [];
   try {
     const j1 = JSON.parse(await fetchDirect('https://yicai.com'));
-    rows = (j1.data?.data || []).map((r) => ({ id: r.newsid, title: r.newstitle, notes: r.newsnotes, author: r.creatername, url: `https://yicai.com{r.newsid}.html` }));
+    rows = (j1.data?.data || []).map((r) => ({ id: r.newsid, title: r.newstitle, notes: r.newsnotes, author: r.creatername, url: 'https://yicai.com' + r.newsid + '.html' }));
   } catch {}
   if (!rows.length) {
     try {
       const j2 = JSON.parse(await fetchDirect('https://yicai.com'));
-      rows = (Array.isArray(j2) ? j2 : j2.data || []).map((r) => ({ id: r.NewsID, title: r.NewsTitle, notes: r.NewsNotes, author: r.Author, url: (r.url || '').startsWith('http') ? r.url : `https://yicai.com${r.url || `/news/${r.NewsID}.html`}` }));
+      rows = (Array.isArray(j2) ? j2 : j2.data || []).map((r) => ({ id: r.NewsID, title: r.NewsTitle, notes: r.NewsNotes, author: r.Author, url: (r.url || '').startsWith('http') ? r.url : 'https://yicai.com' + (r.url || '/news/' + r.NewsID + '.html') }));
     } catch {}
   }
-  const picked = rows.filter((r) => /编者按|社论|评论/.test(`${r.title || ''} ${r.notes || ''}`));
+  const picked = rows.filter((r) => /编者按|社论|评论/.test((r.title || '') + ' ' + (r.notes || '')));
   const items = [];
   for (const r of (picked.length ? picked : rows).slice(0, 6)) {
     try {
       const { paragraphs } = await fetchDetailParagraphs(r.url);
       if (paragraphs.length >= 2) {
         items.push({
-          id: `yc-${r.id}`, sourceId: 'yicai', sourceName: '《第一财经》',
-          column: '编者按 · 评论', author: r.author || '第一财经', title: r.title,
-          publishedAt: today, issueLabel: `${today} 第一财经`,
+          id: 'yc-' + r.id,
+          sourceId: 'yicai',
+          sourceName: '《第一财经》',
+          column: '编者按 · 评论',
+          author: r.author || '第一财经',
+          title: r.title,
+          publishedAt: today,
+          issueLabel: today + ' 第一财经',
           summary: (r.notes || paragraphs.join(' ')).slice(0, 120),
-          paragraphs, cleanHtml: paragraphs.map((p) => `<p>${p}</p>`).join(''),
+          paragraphs,
+          cleanHtml: paragraphs.map((p) => '<p>' + p + '</p>').join(''),
           sourceUrl: r.url,
         });
       }
@@ -228,19 +251,19 @@ async function main() {
     try {
       const res = await fn();
       const fresh = Array.isArray(res?.items) ? res.items : [];
-      const finalItems = fresh.length ? fresh : prevArticles.filter((a) => a.sourceId === sid);
-      merged.push(...finalItems);
-      channelStatuses.push({ sourceId: sid, ok: finalItems.length > 0, count: finalItems.length, mode: res?.listMode || 'unknown', linksFound: res?.linkCount || 0 });
-console.log([${sid}] links=${res?.linkCount || 0}, fetched=${fresh.length}, mode=${res?.listMode});
+const finalItems = fresh.length ? fresh : prevArticles.filter((a) => a.sourceId === sid);
+merged.push(...finalItems);
+channelStatuses.push({ sourceId: sid, ok: finalItems.length > 0, count: finalItems.length, mode: res?.listMode || 'unknown', linksFound: res?.linkCount || 0 });
+console.log('[' + sid + '] links=' + (res?.linkCount || 0) + ', fetched=' + fresh.length + ', mode=' + res?.listMode);
 } catch (err) {
 const fallback = prevArticles.filter((a) => a.sourceId === sid);
 merged.push(...fallback);
 channelStatuses.push({ sourceId: sid, ok: fallback.length > 0, count: fallback.length, error: String(err?.message || err) });
-console.error([${sid}] failed:, err?.message || err);
+console.error('[' + sid + '] failed:', err?.message || err);
 }
 }
 fs.writeFileSync('opinions.json', JSON.stringify({ ok: merged.length > 0, syncedAt: Date.now(), channelStatuses, articles: merged }, null, 2));
-console.log(Total synced: ${merged.length});
+console.log('Total synced: ' + merged.length);
 }
 main().catch((e) => {
 console.error('Fatal error:', e);
