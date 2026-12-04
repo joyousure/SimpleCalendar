@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -28,15 +31,20 @@ jobs:
           rm -f capacitor.config.ts capacitor.config.js capacitor.config.json
           WEB_DIR="dist"
           [ -d "build" ] && WEB_DIR="build"
-          printf '{"appId":"com.calendarcontstd.app","appName":"Calendar","webDir":"%s","server":{"androidScheme":"https"}}\n' "$WEB_DIR" > capacitor.config.json
+          printf '{"appId":"com.calendarcontstd.app","appName":"Calendar","webDir":"%s","server":{"cleartext":true,"androidScheme":"https"},"plugins":{"CapacitorHttp":{"enabled":true}}}\n' "$WEB_DIR" > capacitor.config.json
           rm -rf android
           npx cap add android
           npx cap sync android
           sed -i 's/<string name="app_name">.*<\/string>/<string name="app_name">Calendar<\/string>/g' android/app/src/main/res/values/strings.xml
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          grep -q 'usesCleartextTraffic' "$MANIFEST" || sed -i 's/<application/<application android:usesCleartextTraffic="true"/g' "$MANIFEST"
+          grep -q 'android.permission.INTERNET' "$MANIFEST" || sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET" \/>\n    <application/g' "$MANIFEST"
+          grep -q 'android.permission.ACCESS_NETWORK_STATE' "$MANIFEST" || sed -i 's/<application/<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" \/>\n    <application/g' "$MANIFEST"
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
           cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/Calendar.apk
+          ls -lh app/build/outputs/apk/debug/Calendar.apk
 
       - uses: actions/upload-artifact@v5
         with:
