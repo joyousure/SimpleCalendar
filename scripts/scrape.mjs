@@ -36,8 +36,12 @@ function decodeHtmlEntities(str) {
   };
   return String(str || '')
     .replace(/&(?:nbsp|quot|amp|lt|gt|ldquo|rdquo|lsquo|rsquo|mdash|ndash|hellip|middot);/gi, (m) => map[m.toLowerCase()] || ' ')
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(Number(dec)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    .replace(/&#(\d+);/g, (_, dec) => {
+      try { return String.fromCodePoint(Number(dec)); } catch { return ''; }
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      try { return String.fromCodePoint(parseInt(hex, 16)); } catch { return ''; }
+    });
 }
 
 function decodeBuffer(buf, contentType) {
@@ -134,9 +138,10 @@ async function fetchZaobaoCloud(prevMap) {
   const seen = new Set();
   const links = [];
 
-  for (const pageUrl of pages) {
+  for (let pIdx = 0; pIdx < pages.length; pIdx++) {
+    if (pIdx > 0) await sleep(500);
     try {
-      const html = await fetchDirect(pageUrl, 'https://zaobao.com');
+      const html = await fetchDirect(pages[pIdx], 'https://zaobao.com');
       const re = /<a\b[^>]*href=["']([^"']*\/forum\/editorial\/story[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
       let m;
       while ((m = re.exec(html))) {
@@ -156,16 +161,21 @@ async function fetchZaobaoCloud(prevMap) {
   }
 
   const items = [];
-  let fetchedNew = 0;
-  const targets = links.slice(0, 24);
+  const needFetch = [];
+  for (const lk of links.slice(0, 30)) {
+    const existing = prevMap.get(lk.url);
+    if (existing && Array.isArray(existing.paragraphs) && existing.paragraphs.length >= 3) {
+      items.push(existing);
+    } else {
+      needFetch.push(lk);
+    }
+  }
 
-  for (let i = 0; i < targets.length; i += 3) {
-    const batch = targets.slice(i, i + 3);
+  let fetchedNew = 0;
+  for (let i = 0; i < needFetch.length; i += 3) {
+    const batch = needFetch.slice(i, i + 3);
     const batchResults = await Promise.all(
       batch.map(async (lk, idx) => {
-        if (prevMap.has(lk.url) && fetchedNew >= 8) {
-          return prevMap.get(lk.url);
-        }
         try {
           const detailHtml = await fetchDirect(lk.url, 'https://zaobao.com');
           const paragraphs = cleanTextToParagraphs(detailHtml, false);
@@ -225,11 +235,13 @@ async function fetchLifeweekCloud(prevMap) {
 
   const items = [];
   let fetchedNew = 0;
-  for (const lk of links.slice(0, 15)) {
-    if (prevMap.has(lk.url) && fetchedNew >= 6) {
-      items.push(prevMap.get(lk.url));
+  for (const lk of links.slice(0, 18)) {
+    const existing = prevMap.get(lk.url);
+    if (existing && Array.isArray(existing.paragraphs) && existing.paragraphs.length >= 2) {
+      items.push(existing);
       continue;
     }
+
     let success = false;
     try {
       const j = JSON.parse(await fetchDirect('https://lifeweek.com.cn' + lk.id, 'https://lifeweek.com.cn'));
@@ -262,17 +274,17 @@ async function fetchLifeweekCloud(prevMap) {
       try {
         const articleMd = await fetchViaReader(lk.url, 1);
         const paragraphs = cleanTextToParagraphs(articleMd, true);
-        const pubDate = extractPublishDate(articleMd, lk.url);
-        if (paragraphs.length >= 2) {
-          fetchedNew++;
-          items.push({
-            id: 'lw-' + lk.id,
-            sourceId: 'lifeweek',
-            sourceName: '《三联生活周刊》',
-            column: '卷首语 · 专栏',
-            author: '三联生活周刊',
-            title: lk.title,
-            publishedAt: pubDate,
+const pubDate = extractPublishDate(articleMd, lk.url);
+if (paragraphs.length >= 2) {
+fetchedNew++;
+items.push({
+id: 'lw-' + lk.id,
+sourceId: 'lifeweek',
+sourceName: '《三联生活周刊》',
+column: '卷首语 · 专栏',
+author: '三联生活周刊',
+title: lk.title,
+publishedAt: pubDate,
 issueLabel: pubDate + ' 三联生活周刊',
 summary: paragraphs.join(' ').slice(0, 120),
 paragraphs,
@@ -292,11 +304,13 @@ async function main() {
 let prevArticles = [];
 try {
 const parsed = JSON.parse(fs.readFileSync('opinions.json', 'utf8'));
-if (Array.isArray(parsed?.articles)) prevArticles = parsed.articles;
+if (Array.isArray(parsed?.articles)) {
+prevArticles = parsed.articles.filter((a) => Array.isArray(a?.paragraphs) && a.paragraphs.length >= 2);
+}
 } catch {}
 const tasks = [
-['zaobao', 120, fetchZaobaoCloud],
-['lifeweek', 80, fetchLifeweekCloud],
+['zaobao', 180, fetchZaobaoCloud],
+['lifeweek', 120, fetchLifeweekCloud],
 ];
 const merged = [];
 const channelStatuses = [];
@@ -309,7 +323,10 @@ const res = await fn(prevMap);
 const fresh = Array.isArray(res?.items) ? res.items : [];
 for (const item of fresh) prevMap.set(normalizeUrl(item.sourceUrl), item);
 const combined = Array.from(prevMap.values())
-.sort((a, b) => String(b.publishedAt || '').localeCompare(String(a.publishedAt || '')))
+.sort((a, b) => {
+const cmp = String(b.publishedAt || '').localeCompare(String(a.publishedAt || ''));
+return cmp !== 0 ? cmp : String(b.id || '').localeCompare(String(a.id || ''));
+})
 .slice(0, maxKeep);
 merged.push(...combined);
 channelStatuses.push({
