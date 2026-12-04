@@ -1,6 +1,7 @@
 export type OpinionSourceId =
   | 'qiushi'
   | 'zjxc'
+  | 'zaobao'
   | 'lifeweek'
   | 'liaowang'
   | 'yicai';
@@ -30,7 +31,7 @@ export interface OpinionArticle {
   summary: string;
   paragraphs: string[];
   cleanHtml?: string;
-  keyTakeaways: string[];
+  keyTakeaways?: string[];
   sourceUrl?: string;
   cachedAt?: number;
 }
@@ -85,6 +86,15 @@ export const OPINION_SOURCES: OpinionSourceMeta[] = [
     description: '立足公共治理与社会心态切口，以平实犀利笔触回应现实关切。',
   },
   {
+    id: 'zaobao',
+    name: '《联合早报》',
+    publisher: '新加坡新报业媒体',
+    columnLabel: '早报社论 · 言论专栏',
+    cadence: '每日社论与早报专评',
+    officialDomain: 'zaobao.com',
+    description: '立足亚太与全球视野，提供兼顾公共政策深度与理性审视的社论专评。',
+  },
+  {
     id: 'lifeweek',
     name: '《三联生活周刊》',
     publisher: '生活·读书·新知三联书店',
@@ -95,7 +105,7 @@ export const OPINION_SOURCES: OpinionSourceMeta[] = [
   },
   {
     id: 'liaowang',
-    name: '《瞭望》新闻周刊',
+    name: '《瞭望》',
     publisher: '新华社瞭望周刊社',
     columnLabel: '瞭望评',
     cadence: '周刊 · 瞭望评栏目',
@@ -122,8 +132,8 @@ export const OPINION_SOURCE_MAP: Record<OpinionSourceId, OpinionSourceMeta> = OP
 );
 
 /**
- * 已全面移除并清空所有内置离线备份文章：仅通过 5 大官方信源实时采集或用户手动导入个人离线备份。
+ * 纯静态 JSON 阅读器零内置预置文章：直接同步 6 大权威信源静态 JSON，并支持离线缓存与个人备份包导入导出。
  */
 export const OFFLINE_ARCHIVED_OPINIONS: OpinionArticle[] = [];
 
-export const OPINIONS_ARCHIVE_VERSION = '2026.12.3-zero-seed';
+export const OPINIONS_ARCHIVE_VERSION = '2026.12.4-static-6src';

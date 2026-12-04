@@ -425,20 +425,29 @@ export const HouseholdMonthlyChangeModal: React.FC<HouseholdMonthlyChangeModalPr
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="econ-modal-cq w-full max-w-2xl lg:max-w-4xl [@media(max-height:560px)]:max-w-5xl max-h-[calc(100dvh-0.8rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/90 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2.5 sm:p-4 [@media(max-height:560px)]:p-2.5 gap-1.5 sm:gap-2 animate-modal-sheet"
+        className="econ-modal-cq w-full max-w-2xl lg:max-w-4xl xl:max-w-5xl [@media(max-height:560px)]:max-w-5xl max-h-[calc(100dvh-0.8rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/90 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2.5 sm:p-4 [@media(max-height:560px)]:p-2.5 gap-1.5 sm:gap-2 animate-modal-sheet"
       >
         {/* Top Title + Unit + Close */}
         <div className="shrink-0 flex items-start justify-between gap-2">
           <div className="min-w-0 flex flex-col gap-0.5">
-            <div className="flex items-baseline gap-2.5 flex-wrap">
+            <div className="flex items-center gap-2 flex-wrap">
               <h2 className="econ-modal-title [@media(max-height:560px)]:text-sm font-bold tracking-tight text-neutral-900 dark:text-neutral-50 leading-tight truncate">
                 {title}
               </h2>
               {activeBar && (
-                <span className="text-[11px] font-mono tabular-nums font-bold text-indigo-600 dark:text-indigo-400">
-                  {activeBar.year}年{series.monthNumber}月：{activeBar.value > 0 ? '+' : ''}
-                  {activeBar.value}
-                </span>
+                <div className="inline-flex items-center gap-1.5">
+                  <span className="text-[11px] font-mono tabular-nums font-bold text-indigo-600 dark:text-indigo-400">
+                    {activeBar.year}年{series.monthNumber}月：{activeBar.value > 0 ? '+' : ''}
+                    {activeBar.value}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setHoveredYear(null)}
+                    className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-neutral-200/80 dark:bg-neutral-700/80 text-neutral-700 dark:text-neutral-200 cursor-pointer"
+                  >
+                    {isZh ? '还原' : 'Reset'}
+                  </button>
+                </div>
               )}
             </div>
             <p className="text-[10.5px] sm:text-[11px] font-medium text-neutral-500 dark:text-neutral-400 tabular-nums truncate">
@@ -447,7 +456,7 @@ export const HouseholdMonthlyChangeModal: React.FC<HouseholdMonthlyChangeModalPr
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <span className="text-[11px] sm:text-xs font-medium text-neutral-500 dark:text-neutral-400 tabular-nums">
+            <span className="hidden sm:inline text-[11px] sm:text-xs font-medium text-neutral-500 dark:text-neutral-400 tabular-nums">
               {unitText}
             </span>
             <button
@@ -456,14 +465,14 @@ export const HouseholdMonthlyChangeModal: React.FC<HouseholdMonthlyChangeModalPr
               disabled={isSyncing}
               title={isZh ? '实时同步数据' : 'Sync Live Data'}
               aria-label={isZh ? '实时同步数据' : 'Sync Live Data'}
-              className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-8 rounded-full flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
+              className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-8 rounded-xl flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
             >
               <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
             </button>
             <button
               type="button"
               onClick={onClose}
-              className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-8 rounded-full flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
+              className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-8 rounded-xl flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
               aria-label="Close"
             >
               <X className="w-4 h-4" />
@@ -472,13 +481,22 @@ export const HouseholdMonthlyChangeModal: React.FC<HouseholdMonthlyChangeModalPr
         </div>
 
         {/* Main Bar Chart Card */}
-        <div className="flex-1 min-h-0 rounded-2xl bg-neutral-50/90 dark:bg-neutral-800/70 [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/80 dark:border-neutral-700/70 [.amoled-mode_&]:border-white/12 p-2 sm:p-3 [@media(max-height:560px)]:p-2 flex flex-col justify-between gap-1 overflow-hidden">
-          <div className="econ-chart-cq flex-1 min-h-0 flex items-center justify-center overflow-hidden">
+        <div className="flex-1 min-h-0 rounded-2xl bg-neutral-50/90 dark:bg-neutral-800/70 [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/80 dark:border-neutral-700/70 [.amoled-mode_&]:border-white/12 p-2 sm:p-3 [@media(max-height:560px)]:p-2 flex flex-col justify-between gap-1 overflow-y-auto sm:overflow-hidden [@media(max-height:540px)]:overflow-y-auto overscroll-contain">
+          <div className="econ-chart-cq flex-1 min-h-[160px] [@media(max-height:540px)]:min-h-[140px] flex items-center justify-center overflow-hidden">
             <svg
               viewBox={`0 0 ${VB_W} ${VB_H}`}
               preserveAspectRatio="xMidYMid meet"
-              className="econ-svg-responsive econ-svg-tall touch-none"
+              className="econ-svg-responsive econ-svg-tall touch-none cursor-pointer"
               onMouseLeave={() => setHoveredYear(null)}
+              onTouchMove={(e) => {
+                if (!e.touches[0] || bars.length === 0) return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                const relX = ((e.touches[0].clientX - rect.left) / rect.width) * VB_W;
+                const idx = Math.floor((relX - PAD_L) / stepW);
+                if (idx >= 0 && idx < bars.length) {
+                  setHoveredYear(bars[idx].year);
+                }
+              }}
             >
               {/* Y-Axis Ticks & Dashed Horizontal Gridlines + Solid 0 Line */}
               {series.yTicks.map((tick) => {

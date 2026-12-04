@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { RefreshCw, X } from 'lucide-react';
+import { ArrowUpRight, RefreshCw, X } from 'lucide-react';
 import { Language } from '../types/calendar';
 import {
   DEFAULT_MACRO_INDICATORS,
@@ -132,6 +132,7 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
   );
   const [isSyncing, setIsSyncing] = useState(false);
   const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
+  const [selectedColIdx, setSelectedColIdx] = useState<number | null>(null);
   const [detailRowId, setDetailRowId] = useState<string | null>(null);
   const [matrixHouseholdOpen, setMatrixHouseholdOpen] = useState(false);
   const [matrixSubLoanIndicator, setMatrixSubLoanIndicator] = useState<MacroIndicator | null>(null);
@@ -151,6 +152,7 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
   useEffect(() => {
     if (!open) {
       setDetailRowId(null);
+      setSelectedColIdx(null);
       setMatrixHouseholdOpen(false);
       setMatrixSubLoanIndicator(null);
       setMatrixComparisonMode(null);
@@ -240,7 +242,7 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
     setDetailRowId(rowId);
   };
 
-  const handleRowClick = (rowId: string) => {
+  const handleRowClick = (rowId: string, colIdx?: number) => {
     const now = Date.now();
     if (lastTapRef.current.rowId === rowId && now - lastTapRef.current.ts <= 340) {
       lastTapRef.current = { rowId: '', ts: 0 };
@@ -248,6 +250,12 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
       return;
     }
     lastTapRef.current = { rowId, ts: now };
+    if (typeof colIdx === 'number') {
+      setSelectedRowId(rowId);
+      setSelectedColIdx(colIdx);
+      return;
+    }
+    setSelectedColIdx(null);
     setSelectedRowId((prev) => (prev === rowId ? null : rowId));
   };
 
@@ -260,7 +268,7 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
       className={
         embedded
           ? 'econ-modal-cq w-full min-h-0 flex flex-col overflow-hidden gap-1 sm:gap-1.5 [@media(max-height:560px)]:gap-1'
-          : 'econ-modal-cq w-full max-w-6xl max-h-[calc(100dvh-0.7rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] sm:max-h-[min(820px,calc(100dvh-1.5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom)))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/85 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2 sm:p-3.5 [@media(max-height:560px)]:p-2 gap-1 sm:gap-1.5 [@media(max-height:560px)]:gap-1 animate-modal-sheet'
+          : 'econ-modal-cq w-full max-w-6xl 2xl:max-w-7xl max-h-[calc(100dvh-0.7rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] sm:max-h-[min(860px,calc(100dvh-1.5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom)))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/85 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2 sm:p-3.5 lg:p-4 [@media(max-height:560px)]:p-2 gap-1 sm:gap-1.5 [@media(max-height:560px)]:gap-1 animate-modal-sheet'
       }
     >
       {/* Top Compact Header Band */}
@@ -294,21 +302,21 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={() => syncMatrix(true)}
             disabled={isSyncing}
             title={isZh ? '实时同步最新官方数据' : 'Sync Live Macro Data'}
             aria-label={isZh ? '实时同步最新官方数据' : 'Sync Live Macro Data'}
-            className="w-7 h-7 sm:w-8 sm:h-8 [@media(max-height:560px)]:w-7 [@media(max-height:560px)]:h-7 rounded-full flex items-center justify-center text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10 transition-colors cursor-pointer"
+            className="w-8 h-8 [@media(max-height:560px)]:w-7 [@media(max-height:560px)]:h-7 rounded-xl flex items-center justify-center text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10 transition-colors cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="w-7 h-7 sm:w-8 sm:h-8 [@media(max-height:560px)]:w-7 [@media(max-height:560px)]:h-7 rounded-full flex items-center justify-center text-neutral-500 dark:text-neutral-400 hover:text-neutral-950 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+            className="w-8 h-8 [@media(max-height:560px)]:w-7 [@media(max-height:560px)]:h-7 rounded-xl flex items-center justify-center text-neutral-500 dark:text-neutral-400 hover:text-neutral-950 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
             aria-label="Close"
           >
             <X className="w-4 h-4" />
@@ -318,7 +326,7 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
 
       {/* Height-Adaptive Single-Viewport Matrix Table */}
       <div className="econ-matrix-cq min-h-0 overflow-auto overscroll-contain rounded-xl border border-neutral-200/80 dark:border-neutral-800 [.amoled-mode_&]:border-white/12 bg-neutral-50/75 dark:bg-neutral-950/60 [.amoled-mode_&]:bg-black pb-3.5 sm:pb-4 [@media(max-height:560px)]:pb-1.5">
-        <table className="econ-matrix-table w-full min-w-[476px] sm:min-w-0 border-separate">
+        <table className="econ-matrix-table w-full min-w-[468px] sm:min-w-0 border-separate">
           <thead className="sticky top-0 z-20 bg-neutral-100/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-md">
             {/* Row 1: Year Grouping */}
             <tr>
@@ -383,7 +391,6 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
                 const hasMom = momDeltaVal !== null && Number.isFinite(momDeltaVal);
                 const momUp = hasMom && momDeltaVal > 0;
                 const momAbs = hasMom ? Math.abs(momDeltaVal).toFixed(row.decimals) : '';
-                const isLiveRow = dataset.liveSyncedRowIds.includes(row.id);
 
                 return (
                   <tr
@@ -433,15 +440,7 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
                           : ''
                       } ${isRowSelected ? 'text-indigo-700 dark:text-indigo-300 font-bold' : ''}`}
                     >
-                      <div className="flex items-center gap-1">
-                        <span className="truncate">{row.name}</span>
-                        {isLiveRow && (
-                          <span
-                            className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
-                            title={isZh ? '实时官方接口同步' : 'Live Synced'}
-                          />
-                        )}
-                      </div>
+                      <span className="block truncate">{row.name}</span>
                     </td>
 
                     {/* 12 Monthly Heatmap Value Cells */}
@@ -451,15 +450,28 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
                         val !== null && Number.isFinite(val) && binIdx !== null;
                       const bin = isPublishedCell ? palette[binIdx] || palette[4] : null;
                       const isHighlighted = colIdx === highlightIdx;
+                      const isCellSelected = isRowSelected && selectedColIdx === colIdx;
                       return (
                         <td
                           key={`${row.id}-${colIdx}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleRowClick(row.id, colIdx);
+                          }}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            openDetailForRow(row.id);
+                          }}
                           className={`econ-matrix-cell text-center font-mono font-semibold tabular-nums px-0.5 whitespace-nowrap ${
                             isHighlighted
                               ? `border-x-2 border-rose-500/80 ${
                                   isLastRowOverall ? 'border-b-2 rounded-b' : ''
                                 }`
                               : 'rounded-[3px]'
+                          } ${
+                            isCellSelected
+                              ? 'ring-1.5 ring-neutral-950 dark:ring-white relative z-[1]'
+                              : ''
                           }`}
                           style={
                             bin
@@ -530,6 +542,14 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
                 >
                   {selectedContext.group.title} · {selectedContext.row.name}
                 </span>
+                {selectedColIdx !== null &&
+                  selectedContext.row.values[selectedColIdx] !== null &&
+                  selectedContext.row.values[selectedColIdx] !== undefined && (
+                    <span className="font-mono tabular-nums font-bold text-indigo-600 dark:text-indigo-400 shrink-0">
+                      {dataset.columns[selectedColIdx]}:{' '}
+                      {formatMatrixCell(selectedContext.row.values[selectedColIdx], selectedContext.row)}
+                    </span>
+                  )}
                 <span className="font-mono tabular-nums text-[9.5px] sm:text-[10px] text-neutral-500 dark:text-neutral-400 shrink-0">
                   均值 {selectedContext.evalData.mean.toFixed(1)} · 高{' '}
                   {formatMatrixCell(selectedContext.evalData.high, selectedContext.row)} · 低{' '}
@@ -540,21 +560,34 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
                   {selectedContext.evalData.commentary}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedRowId(null)}
-                className="px-2 py-0.5 rounded-md bg-white dark:bg-neutral-700 text-neutral-700 dark:text-neutral-200 text-[10px] font-semibold border border-neutral-200 dark:border-neutral-600 shrink-0 cursor-pointer"
-              >
-                {isZh ? '总评' : 'All'}
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => openDetailForRow(selectedContext.row.id)}
+                  className="px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-bold inline-flex items-center gap-0.5 shrink-0 cursor-pointer transition-colors"
+                >
+                  <span>{isZh ? '分析详情' : 'Analyze'}</span>
+                  <ArrowUpRight className="w-3 h-3 shrink-0" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedRowId(null);
+                    setSelectedColIdx(null);
+                  }}
+                  className="px-2 py-1 rounded-lg bg-white dark:bg-neutral-700 text-neutral-700 dark:text-neutral-200 text-[10px] font-semibold border border-neutral-200 dark:border-neutral-600 shrink-0 cursor-pointer"
+                >
+                  {isZh ? '总评' : 'All'}
+                </button>
+              </div>
             </>
           ) : (
             <div className="min-w-0 flex-1 flex items-center justify-between gap-2 leading-snug">
               <span className="text-neutral-800 dark:text-neutral-100 font-medium truncate sm:whitespace-normal">
                 {dataset.regimeSummary}
               </span>
-              <span className="hidden md:inline text-[10px] text-neutral-500 dark:text-neutral-400 shrink-0">
-                {isZh ? '单击选中 · 双击指标弹出分析' : 'Click select · Double-click analyze'}
+              <span className="hidden sm:inline text-[10px] text-neutral-500 dark:text-neutral-400 shrink-0">
+                {isZh ? '点选看明细 · 双击开深度分析' : 'Tap to inspect · Double-tap to analyze'}
               </span>
             </div>
           )}
@@ -608,6 +641,7 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
             setMatrixHouseholdOpen(false);
             setMatrixSubLoanIndicator(null);
             setMatrixComparisonMode(null);
+            setSelectedColIdx(null);
             setSelectedRowId(rowId);
             setDetailRowId(rowId);
           }}

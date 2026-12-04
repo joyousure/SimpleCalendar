@@ -6,7 +6,6 @@ import {
   Bookmark,
   Copy,
   Check,
-  DownloadCloud,
   ExternalLink,
   ChevronLeft,
   ChevronRight,
@@ -16,7 +15,6 @@ import {
   Maximize2,
   Minimize2,
   SlidersHorizontal,
-  Link2,
   Download,
   Upload,
   Trash2,
@@ -36,8 +34,7 @@ import {
   loadOpinionsLiveCacheIdb,
   loadOpinionsFullTextsMapIdb,
   harvestLiveOpinionsIdb,
-  fetchAndCacheOpinionFullTextIdb,
-  extractCleanArticleByUrlIdb,
+  cleanHtmlToParagraphs,
   loadOpinionsUserStateIdb,
   saveOpinionsUserStateIdb,
   clearOpinionsCacheIdb,
@@ -74,6 +71,7 @@ const READER_PREFS_KEY = 'opinions_reader_prefs_v2';
 const SOURCE_ACCENT_CLASS: Record<OpinionSourceId, string> = {
   qiushi: 'text-[#991B1B] dark:text-[#FCA5A5]',
   zjxc: 'text-[#1E40AF] dark:text-[#93C5FD]',
+  zaobao: 'text-[#0E7490] dark:text-[#67E8F9]',
   lifeweek: 'text-[#9A3412] dark:text-[#FDBA74]',
   liaowang: 'text-[#0F766E] dark:text-[#5EEAD4]',
   yicai: 'text-[#1D4ED8] dark:text-[#93C5FD]',
@@ -82,6 +80,7 @@ const SOURCE_ACCENT_CLASS: Record<OpinionSourceId, string> = {
 const SOURCE_SHORT_LABEL: Record<OpinionSourceId, string> = {
   qiushi: '求是',
   zjxc: '浙江宣传',
+  zaobao: '联合早报',
   lifeweek: '三联生活周刊',
   liaowang: '瞭望',
   yicai: '第一财经',
@@ -279,18 +278,13 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
   const [bookmarkedIds, setBookmarkedIds] = useState<string[]>([]);
   const [readIds, setReadIds] = useState<string[]>([]);
   const [isSyncingLive, setIsSyncingLive] = useState(false);
-  const [isFetchingArticle, setIsFetchingArticle] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [showChannelBoard, setShowChannelBoard] = useState(false);
   const [confirmClearCache, setConfirmClearCache] = useState(false);
   const [isBackupBusy, setIsBackupBusy] = useState(false);
-  const [showUrlExtractor, setShowUrlExtractor] = useState(false);
-  const [extractUrlInput, setExtractUrlInput] = useState('');
-  const [isExtractingCustomUrl, setIsExtractingCustomUrl] = useState(false);
 
   const hydratedRef = useRef(false);
   const readerScrollRef = useRef<HTMLDivElement | null>(null);
-  const autoFetchedIdsRef = useRef<Set<string>>(new Set());
 
   // Persist reading typography preferences
   useEffect(() => {
@@ -404,6 +398,7 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
     const bySource: Record<OpinionSourceId, number> = {
       qiushi: 0,
       zjxc: 0,
+      zaobao: 0,
       lifeweek: 0,
       liaowang: 0,
       yicai: 0,
@@ -431,7 +426,8 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
       if (tierFilter === 'bookmarks' && !bookmarkedIds.includes(art.id)) return false;
       if (yearFilter !== 'all' && !art.publishedAt.startsWith(yearFilter)) return false;
       if (q) {
-        const hay = `${art.title} ${art.sourceName} ${art.column} ${art.summary} ${art.paragraphs.join(' ')}`.toLowerCase();
+        const plainHtml = art.cleanHtml ? art.cleanHtml.replace(/<[^>]+>/g, ' ') : '';
+        const hay = `${art.title} ${art.sourceName} ${art.column} ${art.summary} ${art.paragraphs.join(' ')} ${plainHtml}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -459,43 +455,13 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
     setReadIds((prev) => (prev.includes(art.id) ? prev : [...prev, art.id]));
   }, []);
 
-  // Reset scroll & automatically fetch full original article text when opening a live article without full body
+  // Reset scroll cleanly when switching articles (full body renders directly from static JSON cache)
   useEffect(() => {
     if (readerScrollRef.current) {
       readerScrollRef.current.scrollTop = 0;
     }
     setReadProgressPct(0);
     setShowBackToTop(false);
-
-    if (!activeArticle) return;
-    const hasShortOrEmptyBody = activeArticle.paragraphs.length < 4 && !activeArticle.cleanHtml;
-    const alreadyTried = autoFetchedIdsRef.current.has(activeArticle.id);
-    if (
-      hasShortOrEmptyBody &&
-      !alreadyTried &&
-      isSafeArticleUrl(activeArticle.sourceUrl)
-    ) {
-      autoFetchedIdsRef.current.add(activeArticle.id);
-      let cancelled = false;
-      setIsFetchingArticle(true);
-      fetchAndCacheOpinionFullTextIdb(activeArticle)
-        .then(async (res) => {
-          if (cancelled) return;
-          setFullTextsMap(res.fullTextMap);
-          const [updatedLive, report] = await Promise.all([
-            loadOpinionsLiveCacheIdb(),
-            getOfflineStorageReport(),
-          ]);
-          if (!cancelled && updatedLive) setLivePack(updatedLive);
-          if (!cancelled && report) setStorageReport(report);
-        })
-        .finally(() => {
-          if (!cancelled) setIsFetchingArticle(false);
-        });
-      return () => {
-        cancelled = true;
-      };
-    }
   }, [activeArticle?.id]);
 
   // Keyboard reading navigation (Esc exits Zen mode / popover; [ / ] steps prev/next article)
@@ -554,10 +520,14 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
       if (report) setStorageReport(report);
       if (res.ok) {
         onToast(
-          `已从 5 大权威信源同步最新评论（共 ${res.livePack?.articles?.length || 0} 篇实时缓存）`
+          `已刷新同步 6 大权威信源评论（共 ${res.livePack?.articles?.length || 0} 篇离线可读）`
+        );
+      } else if (res.livePack?.articles?.length) {
+        onToast(
+          `网络受限，已读取本地${res.usedFallback === 'localStorage' ? '备用' : '离线'}缓存（${res.livePack.articles.length} 篇）`
         );
       } else {
-        onToast('未能连接到远程信源，请检查网络后重试或导入本地离线备份');
+        onToast('未能连接到远程数据源，请检查网络后重试或导入本地离线备份');
       }
     } finally {
       setIsSyncingLive(false);
@@ -632,7 +602,6 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
       setLivePack(null);
       setFullTextsMap({});
       setSelectedArticleId('');
-      autoFetchedIdsRef.current.clear();
       const report = await getOfflineStorageReport();
       if (report) setStorageReport(report);
       onToast('已清空观点荟萃本地文章缓存');
@@ -641,69 +610,29 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
     }
   };
 
-  const handleFetchArticleFullText = async (art: OpinionArticle) => {
-    setIsFetchingArticle(true);
-    try {
-      const res = await fetchAndCacheOpinionFullTextIdb(art);
-      setFullTextsMap(res.fullTextMap);
-      const report = await getOfflineStorageReport();
-      if (report) setStorageReport(report);
-      if (res.ok) {
-        onToast(`已采集完整原文（${res.paragraphs.length} 段）并存入 IndexedDB 离线库`);
-      } else {
-        onToast('暂无法抓取远程正文（可能受目标站付费墙或离线限制），可点击底部原文链接前往阅读');
-      }
-    } finally {
-      setIsFetchingArticle(false);
-    }
-  };
-
-  const handleExtractCustomUrl = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const target = extractUrlInput.trim();
-    if (!target) return;
-    setIsExtractingCustomUrl(true);
-    try {
-      const res = await extractCleanArticleByUrlIdb(target);
-      if (res.ok && res.article) {
-        const [updatedLive, updatedFt, report] = await Promise.all([
-          loadOpinionsLiveCacheIdb(),
-          loadOpinionsFullTextsMapIdb(),
-          getOfflineStorageReport(),
-        ]);
-        if (updatedLive) setLivePack(updatedLive);
-        setFullTextsMap(updatedFt);
-        if (report) setStorageReport(report);
-        setSelectedArticleId(res.article.id);
-        setMobilePane('reader');
-        setShowUrlExtractor(false);
-        setExtractUrlInput('');
-        onToast(`已净化并归档《${res.article.title}》`);
-      } else {
-        onToast(res.error || '正文提取失败，请检查网址');
-      }
-    } finally {
-      setIsExtractingCustomUrl(false);
-    }
-  };
-
   const handleCopyArticle = async (art: OpinionArticle) => {
-    const cleanBody = art.paragraphs.map((p) => p.replace(/^##\s*/, '')).join('\n\n');
+    const htmlParas = art.cleanHtml ? cleanHtmlToParagraphs(art.cleanHtml) : [];
+    const paras = htmlParas.length > art.paragraphs.length ? htmlParas : art.paragraphs;
+    const cleanBody = paras.map((p) => p.replace(/^##\s*/, '')).join('\n\n');
     const content = [
       art.title,
       `${art.sourceName} · ${art.column} · ${art.author} · ${art.publishedAt}（${art.issueLabel}）`,
       '',
       cleanBody || art.summary,
-      '',
-      '— 导读摘要与核心评论要点 —',
-      art.summary,
+      ...(art.summary
+        ? [
+            '',
+            '— 导读摘要 —',
+            art.summary,
+          ]
+        : []),
       ...(art.keyTakeaways?.map((k, i) => `${i + 1}. ${k}`) || []),
     ].join('\n');
     try {
       await navigator.clipboard.writeText(content);
       setCopiedId(art.id);
       window.setTimeout(() => setCopiedId((prev) => (prev === art.id ? null : prev)), 2000);
-      onToast('完整原文与评论要点已复制');
+      onToast('完整原文已复制');
     } catch {
       onToast('复制失败，请直接在正文区长按拖选文本复制');
     }
@@ -779,19 +708,23 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
     return { renderedCleanHtml: null, sectionAnchors: anchors };
   }, [activeArticle?.cleanHtml, activeArticle?.paragraphs, readerPrefs.indentParagraphs]);
 
-  // Compute word count, reading time & whether article body is fully cached locally
+  // Compute word count, reading time & whether article body is available locally
   const activeArticleMetrics = useMemo(() => {
     if (!activeArticle) return { charCount: 0, readMinutes: 1, hasCachedFullText: false };
-    const text =
-      activeArticle.paragraphs.length > 0
-        ? activeArticle.paragraphs.join('')
-        : activeArticle.summary;
+    const htmlParas = activeArticle.cleanHtml
+      ? cleanHtmlToParagraphs(activeArticle.cleanHtml)
+      : [];
+    const paras =
+      htmlParas.length > activeArticle.paragraphs.length
+        ? htmlParas
+        : activeArticle.paragraphs;
+    const text = paras.length > 0 ? paras.join('') : activeArticle.summary;
     const charCount = text.replace(/\s+/g, '').length;
     const readMinutes = Math.max(1, Math.round(charCount / 420));
     const hasCachedFullText =
       Boolean(fullTextsMap[activeArticle.id]) ||
       Boolean(activeArticle.cleanHtml) ||
-      activeArticle.paragraphs.length >= 4;
+      paras.length >= 2;
     return { charCount, readMinutes, hasCachedFullText };
   }, [activeArticle, fullTextsMap]);
 
@@ -834,13 +767,13 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
       <div className="max-w-2xl mx-auto space-y-8">
         <div className="space-y-2.5 pb-6 border-b border-stone-200/80 dark:border-white/10">
           <div className="text-xs font-medium tracking-wide text-stone-500 dark:text-stone-400">
-            思想评论专刊 · 五大权威媒体原文同步
+            思想评论专刊 · 六大权威媒体纯静态原文同步
           </div>
           <h3 className="text-2xl sm:text-[28px] font-serif font-bold text-stone-950 dark:text-stone-50 leading-snug text-balance">
             欢迎使用观点荟萃
           </h3>
           <p className="text-sm text-stone-600 dark:text-stone-300 leading-relaxed">
-            已清空内置静态缓存，支持从《求是》《浙江宣传》《三联生活周刊》《瞭望》新闻周刊与《第一财经》五大刊源直接采集评论原文，并随时导出或恢复个人离线备份包。
+            支持从《求是》《浙江宣传》《联合早报》《三联生活周刊》《瞭望》与《第一财经》六大刊源直连同步去噪原文并缓存离线阅读，亦可随时导出或恢复个人离线备份包。
           </p>
           <div className="flex flex-wrap items-center gap-2.5 pt-2">
             <button
@@ -850,7 +783,7 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 hover:bg-stone-800 dark:hover:bg-white transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isSyncingLive ? 'animate-spin' : ''}`} />
-              <span>{isSyncingLive ? '正在采集五大信源...' : '立即采集最新评论'}</span>
+              <span>{isSyncingLive ? '正在同步六大信源...' : '立即同步最新评论'}</span>
             </button>
             <button
               type="button"
@@ -860,14 +793,6 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
             >
               <Upload className="w-3.5 h-3.5" />
               <span>恢复离线备份</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowUrlExtractor(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg border border-stone-300 dark:border-white/15 text-stone-800 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Link2 className="w-3.5 h-3.5" />
-              <span>链接采编文章</span>
             </button>
           </div>
         </div>
@@ -915,31 +840,16 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
               <span>观点荟萃</span>
             </h2>
             <span className="hidden lg:inline text-xs text-stone-500 dark:text-stone-400 truncate tabular-nums">
-              五刊原文专版 · 收录 {counts.total} 篇 · 已读 {readIds.length} 篇
+              六刊原文专版 · 收录 {counts.total} 篇 · 已读 {readIds.length} 篇
             </span>
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setShowUrlExtractor((v) => !v)}
-              aria-label="链接采编"
-              title="链接采编：粘贴任意评论网址净化采编"
-              className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 landscape:py-1.5 landscape:px-3 lg:py-1.5 lg:px-3 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                showUrlExtractor
-                  ? 'border-stone-900 dark:border-stone-100 bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900'
-                  : 'border-stone-200 dark:border-white/12 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10'
-              }`}
-            >
-              <Link2 className="w-4 h-4 landscape:w-3.5 landscape:h-3.5 lg:w-3.5 lg:h-3.5 shrink-0" />
-              <span className="hidden landscape:inline lg:inline">采编</span>
-            </button>
-
-            <button
-              type="button"
               onClick={() => setShowChannelBoard((v) => !v)}
               aria-label="离线备份"
-              title={`离线备份与信源状态（当前占用 ${formatBytesCompact(storageReport?.opinionsBytes || 0)}）`}
+              title={`离线备份与信源统计（当前占用 ${formatBytesCompact(storageReport?.opinionsBytes || 0)}）`}
               className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 landscape:py-1.5 landscape:px-3 lg:py-1.5 lg:px-3 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 showChannelBoard
                   ? 'border-stone-900 dark:border-stone-100 bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900'
@@ -955,7 +865,7 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
               onClick={handleManualSyncLive}
               disabled={isSyncingLive}
               aria-label="更新评论"
-              title={isSyncingLive ? '正在采集五大信源...' : '从五大权威媒体更新最新评论'}
+              title={isSyncingLive ? '正在同步六大信源...' : '从六大权威媒体同步最新评论'}
               className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 landscape:py-1.5 landscape:px-3 lg:py-1.5 lg:px-3 text-xs font-semibold rounded-lg bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 hover:bg-stone-800 dark:hover:bg-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
             >
               <RefreshCw
@@ -964,7 +874,7 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
                 }`}
               />
               <span className="hidden landscape:inline lg:inline">
-                {isSyncingLive ? '采集中...' : '更新'}
+                {isSyncingLive ? '更新中...' : '更新'}
               </span>
             </button>
 
@@ -973,49 +883,22 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
         </header>
       )}
 
-      {/* Expandable URL Extractor Bar */}
-      {showUrlExtractor && !isZenReading && (
-        <form
-          onSubmit={handleExtractCustomUrl}
-          className="shrink-0 flex flex-wrap items-center gap-2 py-2.5 border-b border-stone-200/80 dark:border-white/10 text-xs"
-        >
-          <input
-            type="url"
-            required
-            value={extractUrlInput}
-            onChange={(e) => setExtractUrlInput(e.target.value)}
-            placeholder="粘贴新闻或评论文章网址 (https://...)，自动剥离页面噪音并归档到本地阅读库"
-            className="flex-1 min-w-[220px] px-3 py-1.5 rounded-lg bg-stone-100/80 dark:bg-neutral-900 border border-stone-200 dark:border-white/12 text-stone-900 dark:text-stone-100 focus:outline-none focus:border-stone-500"
-          />
-          <button
-            type="submit"
-            disabled={isExtractingCustomUrl}
-            className="px-3.5 py-1.5 rounded-lg bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 font-semibold hover:bg-stone-800 dark:hover:bg-white transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
-          >
-            {isExtractingCustomUrl ? '净化提取中...' : '提取纯净正文'}
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowUrlExtractor(false)}
-            className="px-2.5 py-1.5 rounded-lg text-stone-500 hover:text-stone-900 dark:hover:text-stone-100 cursor-pointer whitespace-nowrap"
-          >
-            收起
-          </button>
-        </form>
-      )}
-
-      {/* Expandable Channel Diagnostics & Offline Backup Drawer */}
+      {/* Expandable 6-Source Overview & Offline Backup Drawer */}
       {showChannelBoard && !isZenReading && (
         <div className="shrink-0 py-3 border-b border-stone-200/85 dark:border-white/10 text-xs space-y-3">
-          {/* 5 Source Status Matrix */}
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+          {/* 6 Source Counts Matrix */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
             {OPINION_SOURCES.map((src) => {
-              const st = livePack?.channelStatuses?.find((c) => c.sourceId === src.id);
               const count = counts.bySource[src.id] || 0;
               return (
-                <div
+                <button
                   key={src.id}
-                  className="px-2.5 py-2 rounded-lg bg-stone-100/75 dark:bg-white/[0.04] border border-stone-200/60 dark:border-white/10 space-y-0.5"
+                  type="button"
+                  onClick={() => {
+                    setSelectedSource(src.id);
+                    setShowChannelBoard(false);
+                  }}
+                  className="px-2.5 py-2 rounded-lg bg-stone-100/75 dark:bg-white/[0.04] border border-stone-200/60 dark:border-white/10 hover:border-stone-400/70 text-left space-y-0.5 transition-colors cursor-pointer"
                 >
                   <div className="flex items-center justify-between gap-1">
                     <span className={`font-semibold truncate ${SOURCE_ACCENT_CLASS[src.id]}`}>
@@ -1025,14 +908,10 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
                       {count} 篇
                     </span>
                   </div>
-                  <div className="text-[11px] text-stone-500 dark:text-stone-400 tabular-nums truncate">
-                    {st
-                      ? st.ok
-                        ? `最新采回 ${st.fetchedCount} 篇 · ${st.latencyMs}ms`
-                        : '暂未联通'
-                      : '待在线同步'}
+                  <div className="text-[11px] text-stone-500 dark:text-stone-400 truncate">
+                    {src.columnLabel}
                   </div>
-                </div>
+                </button>
               );
             })}
           </div>
@@ -1245,7 +1124,7 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
                   重置筛选
                 </button>
               )}
-              <span>{livePack?.syncedAt ? liveSyncedAtLabel : '待采集'}</span>
+              <span>{livePack?.syncedAt ? liveSyncedAtLabel : '待同步'}</span>
             </div>
           </div>
 
@@ -1337,9 +1216,9 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
 
                       {/* Quiet Footnote Metadata */}
                       <div className="mt-2 flex items-center gap-2 text-[11px] text-stone-400 dark:text-stone-500 tabular-nums">
-                        <span>{isFullCached ? '全文已离线' : '实时摘要'}</span>
+                        <span>{isFullCached ? '全文已离线' : '摘要导读'}</span>
                         <span aria-hidden="true">·</span>
-                        <span>{art.tier === 'offline_archive' ? '存档' : '采编'}</span>
+                        <span>{art.tier === 'offline_archive' ? '存档' : '精选'}</span>
                         {isBookmarked && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -1373,7 +1252,7 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
             {/* Mobile Desktop/Fallback hint when 0 archived in desktop hidden state */}
             {counts.total === 0 && filteredArticles.length === 0 && (
               <div className="hidden md:block p-6 text-xs text-stone-500 dark:text-stone-400 leading-relaxed">
-                当前本地库已清空，请从右侧指引直接同步五大权威刊源或导入本地离线备份。
+                当前本地库为空，请从右侧直接同步六大权威刊源或导入本地离线备份。
               </div>
             )}
           </div>
@@ -1473,21 +1352,6 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
                       )}
                       <span>{isZenReading ? '退出全屏' : '专注'}</span>
                     </button>
-
-                    {isSafeArticleUrl(activeArticle.sourceUrl) && (
-                      <button
-                        type="button"
-                        onClick={() => handleFetchArticleFullText(activeArticle)}
-                        disabled={isFetchingArticle}
-                        title="在线同步完整正文并存入本地离线库"
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border border-stone-200 dark:border-white/15 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
-                      >
-                        <DownloadCloud className="w-3.5 h-3.5" />
-                        <span className="hidden lg:inline">
-                          {isFetchingArticle ? '加载原文...' : '刷新原文'}
-                        </span>
-                      </button>
-                    )}
 
                     <button
                       type="button"
@@ -1722,17 +1586,11 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
                       )}
                     </header>
 
-                    {/* 2. ORIGINAL FULL-TEXT ARTICLE BODY (ALWAYS FIRST, IMMEDIATELY UNDER TITLE) */}
+                    {/* 2. ORIGINAL FULL-TEXT ARTICLE BODY (DIRECTLY RENDERED FROM CLEAN JSON) */}
                     <div
                       style={{ fontSize: `${readerPrefs.fontSize}px` }}
                       className={`space-y-5 text-stone-800 dark:text-stone-200 leading-[1.88] tracking-[0.01em] font-normal select-text ${bodyFontClass}`}
                     >
-                      {isFetchingArticle && activeArticle.paragraphs.length < 4 && (
-                        <div className="text-xs text-[#9A3412] dark:text-[#FDBA74] py-2 font-sans">
-                          正在从官方信源自动抓取完整原文并写入本地离线库...
-                        </div>
-                      )}
-
                       {renderedCleanHtml ? (
                         renderedCleanHtml
                       ) : activeArticle.paragraphs.length > 0 ? (
@@ -1777,11 +1635,6 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
                       ) : (
                         <div className="space-y-4">
                           <p>{activeArticle.summary}</p>
-                          {isSafeArticleUrl(activeArticle.sourceUrl) && (
-                            <p className="text-xs text-stone-500 dark:text-stone-400 font-sans">
-                              提示：暂未拉取到完整远程正文（可能受目标站付费墙或网络限制），您可点击上方「刷新原文」或文末「查看原始发布页」阅读完整原文。
-                            </p>
-                          )}
                         </div>
                       )}
                     </div>

@@ -391,35 +391,30 @@ html.tv-mode textarea:focus-visible {
 }
 
 .econ-svg-area {
-  max-height: clamp(114px, 36cqi, 210px);
+  max-height: clamp(132px, 38cqi, 240px);
 }
 
 .econ-svg-compare {
-  max-height: clamp(134px, 40cqi, 236px);
+  max-height: clamp(148px, 42cqi, 275px);
 }
 
 .econ-svg-tsf {
-  max-height: clamp(164px, 48cqi, 315px);
+  max-height: clamp(176px, 48cqi, 360px);
 }
 
 .econ-svg-detail {
-  max-height: clamp(170px, 50cqi, 345px);
+  max-height: clamp(180px, 50cqi, 360px);
 }
 
 .econ-svg-tall {
-  max-height: clamp(184px, 54cqi, 415px);
+  max-height: clamp(200px, 54cqi, 460px);
 }
 
 .econ-svg-subcard {
   width: 100%;
   height: 100%;
-  max-height: clamp(84px, 34dvh, 220px);
-}
-
-@media (max-height: 560px) {
-  .econ-svg-subcard {
-    max-height: clamp(62px, 28dvh, 130px);
-  }
+  max-height: 100%;
+  display: block;
 }
 
 .econ-loans-grid {
@@ -429,11 +424,11 @@ html.tv-mode textarea:focus-visible {
 }
 
 .econ-modal-title {
-  font-size: clamp(0.875rem, 2.8cqi, 1.15rem);
+  font-size: clamp(0.9rem, 2.7cqi, 1.2rem);
 }
 
 .econ-hero-val {
-  font-size: clamp(1.3rem, 4.8cqi, 1.95rem);
+  font-size: clamp(1.35rem, 4.6cqi, 2.05rem);
 }
 
 .econ-matrix-cq {
@@ -442,41 +437,41 @@ html.tv-mode textarea:focus-visible {
   width: 100%;
   min-width: 0;
   min-height: 0;
-  --matrix-font: clamp(8px, 1.38dvh, 10.5px);
-  --matrix-head-font: clamp(7.5px, 1.24dvh, 10px);
-  --matrix-cell-py: clamp(0.5px, 0.24dvh, 3.5px);
-  --matrix-head-py: clamp(0.5px, 0.2dvh, 2.5px);
+  --matrix-font: clamp(8.5px, 1.42dvh, 11px);
+  --matrix-head-font: clamp(8px, 1.26dvh, 10.5px);
+  --matrix-cell-py: clamp(1px, 0.28dvh, 4px);
+  --matrix-head-py: clamp(1px, 0.24dvh, 3px);
   --matrix-spacing-x: 1px;
-  --matrix-spacing-y: clamp(0.5px, 0.12dvh, 1.5px);
-  --matrix-group-title: clamp(8px, 1.35dvh, 10.5px);
-  --matrix-group-cadence: clamp(6.5px, 1.05dvh, 8.5px);
+  --matrix-spacing-y: clamp(0.5px, 0.14dvh, 1.75px);
+  --matrix-group-title: clamp(8.5px, 1.38dvh, 11px);
+  --matrix-group-cadence: clamp(7px, 1.05dvh, 8.5px);
 }
 
 .econ-matrix-table {
   border-spacing: var(--matrix-spacing-x) var(--matrix-spacing-y);
   font-size: var(--matrix-font);
-  line-height: 1.08;
+  line-height: 1.1;
 }
 
 .econ-matrix-head-cell {
   padding-block: var(--matrix-head-py);
   font-size: var(--matrix-head-font);
-  line-height: 1.08;
+  line-height: 1.1;
 }
 
 .econ-matrix-cell {
   padding-block: var(--matrix-cell-py);
-  line-height: 1.08;
+  line-height: 1.1;
 }
 
 .econ-matrix-group-title {
   font-size: var(--matrix-group-title);
-  line-height: 1.05;
+  line-height: 1.08;
 }
 
 .econ-matrix-group-cadence {
   font-size: var(--matrix-group-cadence);
-  line-height: 1.02;
+  line-height: 1.04;
 }
 
 .econ-matrix-sticky-1 {
@@ -488,12 +483,18 @@ html.tv-mode textarea:focus-visible {
 .econ-matrix-sticky-2 {
   inset-inline-start: 52px;
   min-width: 82px;
+  box-shadow: 4px 0 10px -6px rgba(15, 23, 42, 0.14);
+}
+
+.dark .econ-matrix-sticky-2,
+.amoled-mode .econ-matrix-sticky-2 {
+  box-shadow: 4px 0 10px -6px rgba(0, 0, 0, 0.65);
 }
 
 @media (max-height: 650px) {
   .econ-matrix-cq {
-    --matrix-cell-py: 0.5px;
-    --matrix-head-py: 0.5px;
+    --matrix-cell-py: 0.75px;
+    --matrix-head-py: 0.75px;
     --matrix-spacing-y: 0.5px;
   }
 }
@@ -504,7 +505,7 @@ html.tv-mode textarea:focus-visible {
   }
 }
 
-@container econ-modal (max-width: 359px) {
+@container econ-modal (max-width: 379px) {
   .econ-action-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -515,8 +516,8 @@ html.tv-mode textarea:focus-visible {
     gap: 0.25rem;
   }
   .econ-matrix-cq {
-    --matrix-font: clamp(8px, 1.35dvh, 10px);
-    --matrix-head-font: clamp(7.5px, 1.2dvh, 9.5px);
+    --matrix-font: clamp(8.5px, 1.38dvh, 10.5px);
+    --matrix-head-font: clamp(7.5px, 1.22dvh, 9.5px);
     --matrix-group-title: clamp(8px, 1.32dvh, 10px);
   }
   .econ-matrix-sticky-1 {
@@ -526,13 +527,13 @@ html.tv-mode textarea:focus-visible {
   }
   .econ-matrix-sticky-2 {
     inset-inline-start: 46px;
-    min-width: 72px;
+    min-width: 74px;
   }
 }
 
 @container econ-modal (min-width: 580px) {
   .econ-matrix-cq {
-    --matrix-font: clamp(9px, 1.38dvh, 10.5px);
+    --matrix-font: clamp(9px, 1.42dvh, 11px);
     --matrix-spacing-x: 1.5px;
   }
   .econ-matrix-sticky-1 {
@@ -542,7 +543,7 @@ html.tv-mode textarea:focus-visible {
   }
   .econ-matrix-sticky-2 {
     inset-inline-start: 72px;
-    min-width: 106px;
+    min-width: 108px;
   }
 }
 
@@ -551,28 +552,48 @@ html.tv-mode textarea:focus-visible {
     min-width: 100%;
   }
   .econ-matrix-cq {
-    --matrix-font: clamp(9.5px, 1.4dvh, 11px);
+    --matrix-font: clamp(9.5px, 1.46dvh, 11.5px);
   }
 }
 
 @container econ-modal (min-width: 960px) {
   .econ-matrix-sticky-1 {
-    width: 82px;
-    min-width: 82px;
-    max-width: 82px;
+    width: 84px;
+    min-width: 84px;
+    max-width: 84px;
   }
   .econ-matrix-sticky-2 {
-    inset-inline-start: 82px;
-    min-width: 120px;
+    inset-inline-start: 84px;
+    min-width: 124px;
   }
   .econ-matrix-cq {
-    --matrix-font: clamp(10px, 1.42dvh, 11.5px);
+    --matrix-font: clamp(10px, 1.48dvh, 12px);
   }
 }
 
-/* Split chart + sidebar on wide tablets/desktops when height is constrained or in landscape */
+/* Split analysis layout for wide tablets & desktops regardless of viewport height */
+@container econ-modal (min-width: 720px) {
+  .econ-split-panel {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 0.875rem;
+    align-items: stretch;
+  }
+  .econ-split-main {
+    grid-column: span 7 / span 7;
+  }
+  .econ-split-side {
+    grid-column: span 5 / span 5;
+    border-inline-start: 1px solid rgba(163, 163, 163, 0.25);
+    padding-inline-start: 0.875rem;
+    border-top: 0;
+    padding-top: 0;
+  }
+}
+
+/* Compact landscape split for constrained-height phones/tablets */
 @media (max-height: 620px) {
-  @container econ-modal (min-width: 620px) {
+  @container econ-modal (min-width: 600px) {
     .econ-split-panel {
       display: grid;
       grid-template-columns: repeat(12, minmax(0, 1fr));
@@ -613,83 +634,72 @@ html.tv-mode textarea:focus-visible {
 
 @container econ-chart (max-width: 360px) {
   .econ-svg-area {
-    max-height: 128px;
+    max-height: 144px;
   }
   .econ-svg-compare {
-    max-height: 148px;
+    max-height: 162px;
   }
   .econ-svg-tsf {
-    max-height: 186px;
-  }
-  .econ-svg-detail {
     max-height: 196px;
   }
-  .econ-svg-tall {
-    max-height: 215px;
+  .econ-svg-detail {
+    max-height: 204px;
   }
-  .econ-svg-subcard {
-    max-height: 110px;
+  .econ-svg-tall {
+    max-height: 228px;
   }
 }
 
 @container econ-chart (min-width: 520px) {
   .econ-svg-area {
-    max-height: 215px;
+    max-height: 235px;
   }
   .econ-svg-compare {
-    max-height: 244px;
+    max-height: 268px;
   }
   .econ-svg-tsf {
-    max-height: 325px;
+    max-height: 350px;
   }
   .econ-svg-detail {
-    max-height: 355px;
+    max-height: 365px;
   }
   .econ-svg-tall {
-    max-height: 430px;
-  }
-  .econ-svg-subcard {
-    max-height: 182px;
+    max-height: 445px;
   }
 }
 
 @container econ-chart (min-width: 720px) {
   .econ-svg-area {
-    max-height: 245px;
-  }
-  .econ-svg-compare {
     max-height: 270px;
   }
-  .econ-svg-tsf {
-    max-height: 360px;
+  .econ-svg-compare {
+    max-height: 310px;
   }
-  .econ-svg-detail {
+  .econ-svg-tsf {
     max-height: 390px;
   }
+  .econ-svg-detail {
+    max-height: 410px;
+  }
   .econ-svg-tall {
-    max-height: 465px;
+    max-height: 485px;
   }
 }
 
 @media (max-height: 580px) {
   .econ-svg-area {
-    max-height: clamp(92px, 28dvh, 152px);
+    max-height: clamp(98px, 30dvh, 160px);
   }
   .econ-svg-compare {
-    max-height: clamp(106px, 32dvh, 178px);
+    max-height: clamp(112px, 34dvh, 188px);
   }
   .econ-svg-tsf {
-    max-height: clamp(124px, 38dvh, 196px);
+    max-height: clamp(132px, 40dvh, 210px);
   }
   .econ-svg-detail {
-    max-height: clamp(120px, 36dvh, 182px);
+    max-height: clamp(128px, 38dvh, 194px);
   }
   .econ-svg-tall {
-    max-height: clamp(128px, 40dvh, 212px);
-  }
-  .econ-svg-subcard {
-    max-height: clamp(88px, 26dvh, 130px);
+    max-height: clamp(136px, 42dvh, 224px);
   }
 }
-
-

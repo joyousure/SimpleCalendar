@@ -385,7 +385,7 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
   const VB_W = 540;
   const VB_H = 172;
   const PAD_L = 54;
-  const PAD_R = 84;
+  const PAD_R = isZh ? 84 : 96;
   const PAD_T = 16;
   const PAD_B = 22;
   const PLOT_W = VB_W - PAD_L - PAD_R;
@@ -458,10 +458,10 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={indicator.officialName}
-        className="econ-modal-cq w-full max-w-xl sm:max-w-2xl lg:max-w-3xl [@media(max-height:560px)]:max-w-5xl max-h-[calc(100dvh-0.8rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/90 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2.5 sm:p-3.5 [@media(max-height:560px)]:p-2 gap-1.5 sm:gap-2 [@media(max-height:560px)]:gap-1.5 animate-modal-sheet"
+        className="econ-modal-cq w-full max-w-xl sm:max-w-2xl lg:max-w-4xl xl:max-w-5xl [@media(max-height:560px)]:max-w-5xl max-h-[calc(100dvh-0.8rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/90 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2.5 sm:p-3.5 lg:p-4 [@media(max-height:560px)]:p-2 gap-1.5 sm:gap-2 [@media(max-height:560px)]:gap-1.5 animate-modal-sheet"
       >
         {/* Top Title Header */}
-        <div className="flex items-center justify-between gap-2">
+        <div className="shrink-0 flex items-center justify-between gap-2">
           <div className="min-w-0">
             <h2 className="econ-modal-title [@media(max-height:560px)]:text-sm font-bold tracking-tight text-neutral-900 dark:text-neutral-50 leading-tight truncate">
               {indicator.officialName}
@@ -478,7 +478,7 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
               type="button"
               onClick={() => void handleSyncLive()}
               disabled={isLoading}
-              className="w-9 h-9 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-8 rounded-full flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+              className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-8 rounded-xl flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
               title={ui.toolRefreshLive}
               aria-label={ui.toolRefreshLive}
             >
@@ -487,7 +487,7 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="w-9 h-9 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-8 rounded-full flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+              className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-8 rounded-xl flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
               aria-label="Close"
             >
               <X className="w-4 h-4" />
@@ -496,7 +496,7 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
         </div>
 
         {/* Main Compact Card Container (Single-Column Portrait / Container-Query Split Panel) */}
-        <div className="econ-split-panel flex-1 min-h-0 rounded-2xl bg-neutral-100/85 dark:bg-neutral-800/75 [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/75 dark:border-neutral-700/70 [.amoled-mode_&]:border-white/12 p-2 sm:p-3 [@media(max-height:560px)]:p-2 flex flex-col justify-between gap-1.5 sm:gap-2 [@media(max-height:560px)]:grid [@media(max-height:560px)]:grid-cols-12 [@media(max-height:560px)]:gap-2.5 [@media(max-height:560px)]:items-stretch overflow-hidden">
+        <div className="econ-split-panel flex-1 min-h-0 rounded-2xl bg-neutral-100/85 dark:bg-neutral-800/75 [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/75 dark:border-neutral-700/70 [.amoled-mode_&]:border-white/12 p-2 sm:p-3 lg:p-3.5 [@media(max-height:560px)]:p-2 flex flex-col justify-between gap-1.5 sm:gap-2 [@media(max-height:560px)]:grid [@media(max-height:560px)]:grid-cols-12 [@media(max-height:560px)]:gap-2.5 [@media(max-height:560px)]:items-stretch overflow-y-auto lg:overflow-hidden [@media(max-height:620px)]:overflow-y-auto overscroll-contain">
           {/* Left Pane: Hero Readout + Timeframe Switcher + Chart */}
           <div className="econ-split-main min-w-0 flex-1 min-h-0 flex flex-col justify-between gap-1.5 [@media(max-height:560px)]:col-span-7">
             {/* Hero Value + Period Delta + Release Date */}
@@ -523,6 +523,15 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
                           : activePoint.fullTimeLabel
                         : copy.periodContext[timeframe]}
                     </span>
+                  )}
+                  {activePoint && (
+                    <button
+                      type="button"
+                      onClick={() => setHoverIdx(null)}
+                      className="font-sans text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-neutral-200/80 dark:bg-neutral-700/80 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-300 dark:hover:bg-neutral-600 transition-colors cursor-pointer"
+                    >
+                      {isZh ? '还原' : 'Reset'}
+                    </button>
                   )}
                 </div>
               </div>
@@ -562,7 +571,7 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
             </div>
 
             {/* Timeframe Selector Row */}
-            <div className="grid grid-cols-5 gap-0.5 p-0.5 sm:p-1 rounded-full bg-neutral-200/75 dark:bg-white/[0.08] [.amoled-mode_&]:bg-neutral-900 border border-neutral-200/75 dark:border-white/10 w-full">
+            <div className="grid grid-cols-5 gap-1 p-1 rounded-xl bg-neutral-200/75 dark:bg-white/[0.08] [.amoled-mode_&]:bg-neutral-900 border border-neutral-200/75 dark:border-white/10 w-full">
               {MACRO_TIMEFRAMES.map((tf) => {
                 const isActive = timeframe === tf;
                 return (
@@ -573,7 +582,7 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
                       setTimeframe(tf);
                       setHoverIdx(null);
                     }}
-                    className={`px-2 py-1 [@media(max-height:560px)]:py-0.5 rounded-full text-[10.5px] sm:text-[11px] font-semibold whitespace-nowrap text-center truncate transition-colors cursor-pointer ${
+                    className={`px-2 py-1.5 sm:py-1.5 [@media(max-height:560px)]:py-1 rounded-lg text-[10.5px] sm:text-[11px] font-semibold whitespace-nowrap text-center truncate transition-colors cursor-pointer ${
                       isActive
                         ? 'bg-white dark:bg-neutral-800 text-neutral-950 dark:text-white font-bold shadow-sm'
                         : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white'
@@ -586,9 +595,9 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
             </div>
 
             {/* Interactive SVG Area Chart */}
-            <div className="econ-chart-cq relative w-full flex-1 min-h-[96px] sm:min-h-[124px] [@media(max-height:560px)]:min-h-[92px] flex items-center justify-center overflow-hidden">
+            <div className="econ-chart-cq relative w-full flex-1 min-h-[116px] sm:min-h-[144px] [@media(max-height:560px)]:min-h-[96px] flex items-center justify-center overflow-hidden">
               {isLoading && points.length === 0 ? (
-                <div className="w-full h-24 sm:h-32 [@media(max-height:560px)]:h-24 flex flex-col items-center justify-center gap-1.5 text-xs text-neutral-400">
+                <div className="w-full h-28 sm:h-36 [@media(max-height:560px)]:h-24 flex flex-col items-center justify-center gap-1.5 text-xs text-neutral-400">
                   <RefreshCw className="w-4 h-4 animate-spin text-blue-500" />
                   <span>{ui.gfSyncing}</span>
                 </div>
@@ -600,10 +609,12 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
                   className="econ-svg-responsive econ-svg-area touch-none cursor-crosshair"
                   onMouseMove={(e) => handlePointerMove(e.clientX)}
                   onMouseLeave={() => setHoverIdx(null)}
+                  onTouchStart={(e) => {
+                    if (e.touches[0]) handlePointerMove(e.touches[0].clientX);
+                  }}
                   onTouchMove={(e) => {
                     if (e.touches[0]) handlePointerMove(e.touches[0].clientX);
                   }}
-                  onTouchEnd={() => setHoverIdx(null)}
                 >
                   <defs>
                     <linearGradient id={`macroArea_${indicator.id}`} x1="0" y1="0" x2="0" y2="1">
@@ -858,7 +869,7 @@ export const MacroAnalysisModal: React.FC<MacroAnalysisModalProps> = ({
             </div>
 
             {/* Macro Interpretation Summary */}
-            <div className="pt-1.5 border-t border-neutral-200/80 dark:border-neutral-800 [.amoled-mode_&]:border-white/10 text-[10.5px] sm:text-[11px] text-neutral-600 dark:text-neutral-300 leading-snug line-clamp-2 [@media(max-height:560px)]:line-clamp-3">
+            <div className="pt-1.5 border-t border-neutral-200/80 dark:border-neutral-800 [.amoled-mode_&]:border-white/10 text-[10.5px] sm:text-[11px] text-neutral-600 dark:text-neutral-300 leading-relaxed line-clamp-3 lg:line-clamp-6 [@media(max-height:560px)]:line-clamp-3">
               {indicator.summary}
             </div>
 

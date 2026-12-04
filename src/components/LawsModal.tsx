@@ -16,6 +16,9 @@ import {
   Database,
   RefreshCw,
   HardDrive,
+  PanelLeftClose,
+  PanelLeftOpen,
+  ArrowUp,
 } from 'lucide-react';
 import { AppSettings } from '../types/calendar';
 import { isRtlLanguage } from '../utils/i18n';
@@ -86,10 +89,12 @@ interface LawsModalProps {
 }
 
 type LawsModeTab = 'statutes' | 'cases' | 'timeframes' | 'bookmarks';
+type LawFontScale = 14 | 16 | 18;
 
 const BOOKMARKS_KEY = 'laws_bookmarks_v1';
 const RECENT_STATUTES_KEY = 'laws_recent_statutes_v1';
 const FULL_TEXT_CACHE_KEY = 'laws_fulltext_cache_v1';
+const FONT_SCALE_KEY = 'laws_reader_font_scale_v1';
 
 interface SavedLawBookmarks {
   statuteIds: string[];
@@ -119,7 +124,7 @@ function highlightMatch(text: string, query: string): React.ReactNode {
     part.toLowerCase() === clean.toLowerCase() ? (
       <mark
         key={idx}
-        className="px-0.5 rounded bg-amber-300/60 dark:bg-amber-400/35 text-neutral-950 dark:text-amber-100 font-semibold"
+        className="px-0.5 rounded bg-amber-300/60 dark:bg-amber-400/35 text-stone-950 dark:text-amber-100 font-semibold"
       >
         {part}
       </mark>
@@ -152,7 +157,20 @@ export const LawsModal: React.FC<LawsModalProps> = ({
   const [selectedChapter, setSelectedChapter] = useState<string>('ALL');
   const [focusedArticleId, setFocusedArticleId] = useState<string | null>(null);
 
+  // Archival reading UX state
+  const [showVaultDrawer, setShowVaultDrawer] = useState(false);
+  const [isChapterRailOpen, setIsChapterRailOpen] = useState(true);
+  const [fontScale, setFontScale] = useState<LawFontScale>(() => {
+    try {
+      const raw = Number(localStorage.getItem(FONT_SCALE_KEY));
+      if (raw === 14 || raw === 16 || raw === 18) return raw;
+    } catch {}
+    return 16;
+  });
+  const [showBackToTop, setShowBackToTop] = useState(false);
+
   const focusedArticleRef = useRef<HTMLDivElement | null>(null);
+  const detailScrollRef = useRef<HTMLDivElement | null>(null);
 
   const [bookmarks, setBookmarks] = useState<SavedLawBookmarks>(() => {
     const saved = readStorageJson<SavedLawBookmarks>(
@@ -209,6 +227,12 @@ export const LawsModal: React.FC<LawsModalProps> = ({
 
   const idbLawsHydratedRef = useRef(false);
   const isZh = settings.language === 'zh-CN' || settings.language === 'zh-TW';
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(FONT_SCALE_KEY, String(fontScale));
+    } catch {}
+  }, [fontScale]);
 
   useEffect(() => {
     let cancelled = false;
@@ -369,8 +393,16 @@ export const LawsModal: React.FC<LawsModalProps> = ({
       setInStatuteQuery('');
       setSelectedChapter('ALL');
       setFocusedArticleId(null);
+      setShowBackToTop(false);
     }
   }, [isOpen]);
+
+  useEffect(() => {
+    if (detailScrollRef.current) {
+      detailScrollRef.current.scrollTop = 0;
+    }
+    setShowBackToTop(false);
+  }, [selectedLaw?.id, selectedCase?.id, showFullMarkdown]);
 
   useEffect(() => {
     if (!focusedArticleId || !selectedLaw) return;
@@ -556,22 +588,24 @@ export const LawsModal: React.FC<LawsModalProps> = ({
   const filteredSelectedArticles = useMemo(() => {
     if (!selectedLaw) return [];
     const activeFilter = inStatuteQuery.trim() || searchQuery.trim();
-    return selectedLaw.articles.filter((art) => {
-      if (selectedChapter !== 'ALL' && art.chapter !== selectedChapter) return false;
-      if (!inStatuteQuery.trim()) return true;
-      const q = inStatuteQuery.trim().toLowerCase();
-      return (
-        matchesArticleNumberQuery(art.number, q) ||
-        art.chapter.toLowerCase().includes(q) ||
-        art.summary.toLowerCase().includes(q) ||
-        art.content.toLowerCase().includes(q)
-      );
-    }).sort((a, b) => {
-      if (!activeFilter) return 0;
-      const aMatch = matchesArticleNumberQuery(a.number, activeFilter) ? 1 : 0;
-      const bMatch = matchesArticleNumberQuery(b.number, activeFilter) ? 1 : 0;
-      return bMatch - aMatch;
-    });
+    return selectedLaw.articles
+      .filter((art) => {
+        if (selectedChapter !== 'ALL' && art.chapter !== selectedChapter) return false;
+        if (!inStatuteQuery.trim()) return true;
+        const q = inStatuteQuery.trim().toLowerCase();
+        return (
+          matchesArticleNumberQuery(art.number, q) ||
+          art.chapter.toLowerCase().includes(q) ||
+          art.summary.toLowerCase().includes(q) ||
+          art.content.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        if (!activeFilter) return 0;
+        const aMatch = matchesArticleNumberQuery(a.number, activeFilter) ? 1 : 0;
+        const bMatch = matchesArticleNumberQuery(b.number, activeFilter) ? 1 : 0;
+        return bMatch - aMatch;
+      });
   }, [selectedLaw, selectedChapter, inStatuteQuery, searchQuery]);
 
   const parsedMarkdownBlocks = useMemo(() => {
@@ -580,6 +614,17 @@ export const LawsModal: React.FC<LawsModalProps> = ({
     if (!entry) return [];
     return parseLawMarkdownBlocks(entry.text, inStatuteQuery || searchQuery);
   }, [selectedLaw, showFullMarkdown, fullTextCache, inStatuteQuery, searchQuery]);
+
+  const markdownSectionLinks = useMemo(() => {
+    if (!showFullMarkdown || parsedMarkdownBlocks.length === 0) return [];
+    const out: Array<{ id: string; text: string }> = [];
+    parsedMarkdownBlocks.forEach((b, idx) => {
+      if (b.type === 'h2') {
+        out.push({ id: `law-md-h2-${idx}`, text: b.text });
+      }
+    });
+    return out;
+  }, [showFullMarkdown, parsedMarkdownBlocks]);
 
   if (!isOpen) return null;
 
@@ -646,7 +691,9 @@ export const LawsModal: React.FC<LawsModalProps> = ({
           targetTitle.includes(doc.shortTitle)
       ) || null;
     if (!lawDoc) return null;
-    const artMatch = citation.match(/第([0-9一二三四五六七八九十百千万]+条(?:之[一二三四五六七八九十]+)?)/);
+    const artMatch = citation.match(
+      /第([0-9一二三四五六七八九十百千万]+条(?:之[一二三四五六七八九十]+)?)/
+    );
     const articleNumberHint = artMatch ? `第${artMatch[1]}` : null;
     const article = articleNumberHint
       ? lawDoc.articles.find(
@@ -694,7 +741,11 @@ export const LawsModal: React.FC<LawsModalProps> = ({
     triggerHaptic('selection', hapticsEnabled);
     setIsBatchHarvesting(true);
     setHarvestBanner(null);
-    setHarvestProgress({ done: Object.keys(fullTextCache).length, total: allLawDocuments.length, title: '' });
+    setHarvestProgress({
+      done: Object.keys(fullTextCache).length,
+      total: allLawDocuments.length,
+      title: '',
+    });
     try {
       const res = await harvestAndCacheLawsIdb(
         idbLawsCorpus.laws,
@@ -714,7 +765,7 @@ export const LawsModal: React.FC<LawsModalProps> = ({
       triggerHaptic('success', hapticsEnabled);
       setHarvestBanner(
         isZh
-          ? `已完成法库离线采集并写入 IndexedDB：共缓存 ${res.cachedCount} 部完整法规全文（含 ${res.remotePack?.extraDocuments.length ?? 0} 部 LawRefBook 新增法规）`
+          ? `已完成法库离线同步并写入 IndexedDB：共缓存 ${res.cachedCount} 部完整法规全文（含 ${res.remotePack?.extraDocuments.length ?? 0} 部 LawRefBook 新增法规）`
           : `Harvested & cached ${res.cachedCount} full statute texts into IndexedDB`
       );
     } catch {
@@ -749,6 +800,28 @@ export const LawsModal: React.FC<LawsModalProps> = ({
     openStatute(doc, match?.id ?? null);
   };
 
+  const cycleFontScale = () => {
+    triggerHaptic('selection', hapticsEnabled);
+    setFontScale((prev) => (prev === 14 ? 16 : prev === 16 ? 18 : 14));
+  };
+
+  const handleDetailScroll = () => {
+    const el = detailScrollRef.current;
+    if (!el) return;
+    setShowBackToTop(el.scrollTop > 320);
+  };
+
+  const scrollDetailToTop = () => {
+    detailScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const scrollToMarkdownSection = (anchorId: string) => {
+    const el = document.getElementById(anchorId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
   const isStatuteSaved = (lawId: string) => bookmarks.statuteIds.includes(lawId);
   const isArticleSaved = (lawId: string, articleId: string) =>
     bookmarks.articleKeys.includes(`${lawId}:${articleId}`);
@@ -756,6 +829,9 @@ export const LawsModal: React.FC<LawsModalProps> = ({
 
   const totalBookmarkCount =
     bookmarks.statuteIds.length + bookmarks.articleKeys.length + bookmarks.caseIds.length;
+  const cachedFullTextCount = Object.keys(fullTextCache).length;
+  const isDetailView = Boolean(selectedLaw || selectedCase);
+  const hasActiveFilters = category !== 'all' || scenario !== 'all' || searchQuery.trim() !== '';
 
   return (
     <div
@@ -765,102 +841,241 @@ export const LawsModal: React.FC<LawsModalProps> = ({
       <div
         dir={isRtl ? 'rtl' : 'ltr'}
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-3xl h-[calc(100dvh-1rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] max-h-[calc(100dvh-1rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] sm:h-[90vh] sm:max-h-[calc(100dvh-2rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col bg-white dark:bg-neutral-900 rounded-t-3xl sm:rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-2xl overflow-hidden animate-modal-content"
+        className="w-full sm:max-w-5xl lg:max-w-6xl h-[calc(100dvh-1rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] max-h-[calc(100dvh-1rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] sm:h-[90vh] sm:max-h-[calc(100dvh-2rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col bg-[#FCFBF8] dark:bg-[#141312] text-stone-900 dark:text-stone-100 rounded-t-3xl sm:rounded-2xl border border-stone-200/90 dark:border-white/12 shadow-2xl overflow-hidden animate-modal-content"
       >
-        {/* Header */}
-        <div className="shrink-0 px-4 sm:px-5 py-3.5 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-2xl bg-gradient-to-br from-amber-600 to-rose-700 text-white flex items-center justify-center shrink-0 shadow-sm">
-              <Scale className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <h2 className="text-base font-bold text-neutral-900 dark:text-neutral-100 truncate">
-                {ui.title}
-              </h2>
-            </div>
+        {/* 1. Archival Institutional Top Header */}
+        <header className="shrink-0 px-4 sm:px-6 py-3 border-b border-stone-200/85 dark:border-white/10 flex items-center justify-between gap-3">
+          <div className="flex items-baseline gap-3 min-w-0">
+            <h2 className="text-base sm:text-lg font-serif font-bold tracking-tight text-stone-950 dark:text-stone-50 flex items-center gap-2 min-w-0 truncate">
+              <Scale className="w-4 h-4 text-[#991B1B] dark:text-[#FCA5A5] shrink-0" />
+              <span className="truncate">{ui.title}</span>
+            </h2>
+            <span className="hidden md:inline text-xs text-stone-500 dark:text-stone-400 tabular-nums shrink-0">
+              {allLawDocuments.length} {isZh ? '部法规' : 'statutes'} · {allJudicialCases.length}{' '}
+              {isZh ? '宗判例' : 'cases'}
+            </span>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-11 h-11 rounded-full flex items-center justify-center text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer shrink-0"
-            aria-label={ui.close}
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {!isDetailView && (
+              <button
+                type="button"
+                onClick={() => setShowVaultDrawer((v) => !v)}
+                aria-label={isZh ? '离线法库存储' : 'Offline Statute Vault'}
+                title={
+                  isZh
+                    ? `IndexedDB 离线法库 (${cachedFullTextCount}/${allLawDocuments.length})`
+                    : `Offline Vault (${cachedFullTextCount}/${allLawDocuments.length})`
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer tabular-nums whitespace-nowrap ${
+                  showVaultDrawer || isBatchHarvesting
+                    ? 'border-stone-900 dark:border-stone-100 bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900'
+                    : 'border-stone-200/90 dark:border-white/12 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10'
+                }`}
+              >
+                <Database
+                  className={`w-3.5 h-3.5 shrink-0 ${isBatchHarvesting ? 'animate-pulse' : ''}`}
+                />
+                <span className="hidden sm:inline">{isZh ? '离线法库' : 'Vault'}</span>
+                <span className="text-[11px] opacity-80">
+                  {cachedFullTextCount}/{allLawDocuments.length}
+                </span>
+              </button>
+            )}
 
-        {/* Mode Switcher Tabs + Search + Filters (shown when browsing index) */}
-        {!selectedLaw && !selectedCase && (
-          <div className="shrink-0 px-4 sm:px-5 pt-3 pb-2.5 space-y-2.5 border-b border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-neutral-950/30">
-            {/* Uniform 4-Segment Bar */}
-            <div className="grid grid-cols-4 gap-1 p-1 rounded-full bg-neutral-100/95 dark:bg-white/[0.08] border border-neutral-200/75 dark:border-white/10">
-              {(
-                [
-                  { id: 'statutes', label: ui.modes.statutes, icon: BookOpen },
-                  { id: 'cases', label: ui.modes.cases, icon: Gavel },
-                  { id: 'timeframes', label: extra.timeframesTab, icon: Clock },
-                  { id: 'bookmarks', label: ui.modes.bookmarks, icon: Bookmark },
-                ] as const
-              ).map((tab) => {
-                const Icon = tab.icon;
-                const active = modeTab === tab.id;
-                return (
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-9 h-9 rounded-lg flex items-center justify-center text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 hover:bg-stone-100 dark:hover:bg-white/10 cursor-pointer shrink-0 transition-colors"
+              aria-label={ui.close}
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* Expandable IndexedDB Offline Vault & LawRefBook Sync Drawer */}
+        {!isDetailView && (showVaultDrawer || isBatchHarvesting || Boolean(harvestBanner)) && (
+          <div className="shrink-0 px-4 sm:px-6 py-3 border-b border-stone-200/80 dark:border-white/10 bg-stone-100/60 dark:bg-white/[0.03] text-xs space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-stone-600 dark:text-stone-300 tabular-nums">
+                <span className="font-semibold text-stone-900 dark:text-stone-100">
+                  {isZh
+                    ? 'IndexedDB 离线法库与 LawRefBook 全文存储'
+                    : 'IndexedDB Offline Statute Vault'}
+                </span>
+                <span>
+                  {isZh ? '已缓存全文' : 'Full Texts'}:{' '}
+                  <strong className="text-stone-900 dark:text-stone-100">
+                    {cachedFullTextCount} / {allLawDocuments.length}
+                  </strong>
+                </span>
+                <span>
+                  {isZh ? '法库容量' : 'IDB Size'}:{' '}
+                  <strong className="text-stone-900 dark:text-stone-100">
+                    {formatLawBytes(
+                      (storageReport?.lawsPackBytes ?? 0) + (storageReport?.lawsFullTextBytes ?? 0)
+                    )}
+                  </strong>
+                </span>
+                {remoteLawsPack && remoteLawsPack.catalogCount > 0 && (
+                  <span>
+                    LawRefBook {remoteLawsPack.catalogCount} {isZh ? '部索引' : 'indexed'}
+                  </span>
+                )}
+                {storageReport?.persisted && (
+                  <span className="text-emerald-700 dark:text-emerald-400 font-medium inline-flex items-center gap-1">
+                    <HardDrive className="w-3 h-3" />
+                    {isZh ? '持久化已保护' : 'Persistent'}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleBatchHarvestAllLaws}
+                  disabled={isBatchHarvesting}
+                  className="px-3 py-1.5 rounded-lg bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 hover:bg-stone-800 dark:hover:bg-white disabled:opacity-60 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isBatchHarvesting ? 'animate-spin' : ''}`} />
+                  <span>
+                    {isBatchHarvesting
+                      ? isZh
+                        ? `采集中 ${harvestProgress?.done ?? 0}/${harvestProgress?.total ?? allLawDocuments.length}`
+                        : `Syncing ${harvestProgress?.done ?? 0}/${harvestProgress?.total ?? allLawDocuments.length}`
+                      : isZh
+                      ? '全量采集法规全文入本地'
+                      : 'Cache All Full Texts Offline'}
+                  </span>
+                </button>
+                {!isBatchHarvesting && (
                   <button
-                    key={tab.id}
                     type="button"
                     onClick={() => {
-                      triggerHaptic('selection', hapticsEnabled);
-                      setModeTab(tab.id);
+                      setShowVaultDrawer(false);
+                      setHarvestBanner(null);
                     }}
-                    className={`min-h-[38px] py-1.5 px-1.5 rounded-full text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 transition-all cursor-pointer tabular-nums ${
-                      active
-                        ? 'bg-white dark:bg-neutral-800 text-neutral-950 dark:text-white font-bold shadow-sm'
-                        : 'text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white'
-                    }`}
+                    className="px-2 py-1.5 text-stone-500 hover:text-stone-900 dark:hover:text-stone-100 cursor-pointer"
                   >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{tab.label}</span>
-                    {tab.id === 'bookmarks' && totalBookmarkCount > 0 && (
-                      <span className="text-[10px] opacity-75">({totalBookmarkCount})</span>
-                    )}
+                    {isZh ? '收起' : 'Hide'}
                   </button>
-                );
-              })}
+                )}
+              </div>
             </div>
 
-            {modeTab !== 'bookmarks' && (
-              <>
-                {/* Search Input */}
+            {isBatchHarvesting && harvestProgress && (
+              <div className="space-y-1">
+                <div className="h-1 w-full rounded-full bg-stone-200 dark:bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full bg-[#9A3412] dark:bg-[#FDBA74] transition-all duration-200"
+                    style={{
+                      width: `${
+                        harvestProgress.total > 0
+                          ? Math.min(
+                              100,
+                              Math.round((harvestProgress.done / harvestProgress.total) * 100)
+                            )
+                          : 0
+                      }%`,
+                    }}
+                  />
+                </div>
+                {harvestProgress.title && (
+                  <div className="text-[11px] text-stone-500 dark:text-stone-400 truncate tabular-nums">
+                    {isZh
+                      ? `正在解析写入：${harvestProgress.title}`
+                      : `Parsing: ${harvestProgress.title}`}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {harvestBanner && (
+              <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                {harvestBanner}
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* 2. Streamlined Underline Navigation + Search + Archival Filter Strip (Index Mode) */}
+        {!isDetailView && (
+          <div className="shrink-0 px-4 sm:px-6 border-b border-stone-200/80 dark:border-white/10 bg-[#FCFBF8] dark:bg-[#141312]">
+            {/* Row 1: Underline Mode Tabs + Search Input */}
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2 pt-1.5 pb-2">
+              <nav
+                aria-label={ui.title}
+                className="flex items-center gap-5 sm:gap-6 overflow-x-auto scrollbar-none border-b lg:border-b-0 border-stone-200/60 dark:border-white/[0.06] pb-1 lg:pb-0"
+              >
+                {(
+                  [
+                    { id: 'statutes', label: ui.modes.statutes, icon: BookOpen },
+                    { id: 'cases', label: ui.modes.cases, icon: Gavel },
+                    { id: 'timeframes', label: extra.timeframesTab, icon: Clock },
+                    { id: 'bookmarks', label: ui.modes.bookmarks, icon: Bookmark },
+                  ] as const
+                ).map((tab) => {
+                  const Icon = tab.icon;
+                  const active = modeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('selection', hapticsEnabled);
+                        setModeTab(tab.id);
+                      }}
+                      className={`relative py-1.5 text-xs sm:text-[13px] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer tabular-nums transition-colors ${
+                        active
+                          ? 'font-bold text-stone-950 dark:text-white border-b-2 border-stone-900 dark:border-stone-100'
+                          : 'font-medium text-stone-500 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      <span>{tab.label}</span>
+                      {tab.id === 'bookmarks' && totalBookmarkCount > 0 && (
+                        <span className="text-[11px] opacity-75">({totalBookmarkCount})</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </nav>
+
+              {modeTab !== 'bookmarks' && (
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
                     recordSearchQuery(searchQuery);
                   }}
-                  className="flex items-center gap-2 bg-white dark:bg-neutral-900 rounded-xl px-3 min-h-[44px] border border-neutral-200/80 dark:border-neutral-700/80 focus-within:ring-2 focus-within:ring-amber-500/35"
+                  className="flex items-center gap-2 bg-stone-100/85 dark:bg-white/[0.06] rounded-lg px-3 min-h-[36px] lg:w-80 border border-stone-200/75 dark:border-white/10 focus-within:border-stone-400 dark:focus-within:border-white/30"
                 >
-                  <Search className="w-4 h-4 text-neutral-400 shrink-0" />
+                  <Search className="w-3.5 h-3.5 text-stone-400 shrink-0" />
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     onBlur={() => recordSearchQuery(searchQuery)}
                     placeholder={ui.searchPlaceholder}
-                    className="flex-1 bg-transparent text-xs text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 focus:outline-none"
+                    className="flex-1 bg-transparent text-xs text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none"
                   />
                   {searchQuery && (
                     <button
                       type="button"
                       onClick={() => setSearchQuery('')}
                       aria-label={ui.clearSearch}
-                      className="p-1.5 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 cursor-pointer"
+                      className="p-1 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
                   )}
                 </form>
+              )}
+            </div>
 
-                {/* Shared Recent Search History */}
+            {/* Row 2: Legal Branch Categories + Compact Scenarios / Hot Keywords / History */}
+            {modeTab !== 'bookmarks' && (
+              <div className="pb-2 space-y-1.5">
                 <SearchHistoryBar
                   history={lawsSearchHistory.history}
                   language={settings.language}
@@ -873,58 +1088,8 @@ export const LawsModal: React.FC<LawsModalProps> = ({
                   compact
                 />
 
-                {/* Life Scenario Quick Filter Row */}
-                <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5">
-                  <span className="text-[10px] font-bold text-neutral-400 shrink-0 me-0.5">
-                    {extra.scenariosLabel}:
-                  </span>
-                  {(['all', ...LEGAL_SCENARIOS.map((s) => s.id)] as LawScenarioId[]).map((sid) => {
-                    const active = scenario === sid;
-                    return (
-                      <button
-                        key={sid}
-                        type="button"
-                        onClick={() => {
-                          triggerHaptic('selection', hapticsEnabled);
-                          setScenario(sid);
-                        }}
-                        className={`px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-all ${
-                          active
-                            ? 'bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 shadow-sm'
-                            : 'bg-white dark:bg-neutral-800/80 text-neutral-600 dark:text-neutral-300 border border-neutral-200/80 dark:border-neutral-700/70'
-                        }`}
-                      >
-                        {extra.scenarios[sid]}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Hot Keywords */}
-                {!searchQuery && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[10px] font-bold text-neutral-400">
-                      {ui.hotKeywordsLabel}:
-                    </span>
-                    {ui.hotKeywords.map((kw) => (
-                      <button
-                        key={kw}
-                        type="button"
-                        onClick={() => {
-                          setSearchQuery(kw);
-                          recordSearchQuery(kw);
-                        }}
-                        className="px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/25 text-[11px] font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-500/20 cursor-pointer transition-colors"
-                      >
-                        {kw}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {/* Legal Branch Category Grid (for Statutes) */}
                 {modeTab === 'statutes' && (
-                  <div className="grid grid-cols-4 sm:grid-cols-7 gap-1 p-1 rounded-2xl bg-neutral-100/95 dark:bg-white/[0.06] border border-neutral-200/75 dark:border-white/10">
+                  <div className="flex items-center gap-3 sm:gap-4 overflow-x-auto scrollbar-none text-xs pt-0.5 border-t border-stone-200/55 dark:border-white/[0.06]">
                     {(
                       [
                         'all',
@@ -935,33 +1100,90 @@ export const LawsModal: React.FC<LawsModalProps> = ({
                         'economic_social',
                         'procedural',
                       ] as const
-                    ).map((cat) => (
-                      <button
-                        key={cat}
-                        type="button"
-                        onClick={() => setCategory(cat)}
-                        className={`px-1.5 py-1.5 rounded-xl text-[10px] sm:text-[11px] font-semibold text-center truncate cursor-pointer transition-all ${
-                          category === cat
-                            ? 'bg-amber-600 text-white shadow-sm'
-                            : 'text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white'
-                        }`}
-                      >
-                        {ui.categories[cat]}
-                      </button>
-                    ))}
+                    ).map((cat) => {
+                      const active = category === cat;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic('selection', hapticsEnabled);
+                            setCategory(cat);
+                          }}
+                          className={`py-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                            active
+                              ? 'font-bold text-[#991B1B] dark:text-[#FCA5A5] border-b-2 border-[#991B1B] dark:border-[#FCA5A5]'
+                              : 'font-medium text-stone-500 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100'
+                          }`}
+                        >
+                          {ui.categories[cat]}
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
-              </>
+
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+                  <div className="flex items-center gap-2 overflow-x-auto scrollbar-none max-w-full">
+                    <span className="font-semibold text-stone-400 dark:text-stone-500 shrink-0">
+                      {extra.scenariosLabel}:
+                    </span>
+                    {(['all', ...LEGAL_SCENARIOS.map((s) => s.id)] as LawScenarioId[]).map(
+                      (sid) => {
+                        const active = scenario === sid;
+                        return (
+                          <button
+                            key={sid}
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic('selection', hapticsEnabled);
+                              setScenario(sid);
+                            }}
+                            className={`px-2 py-0.5 rounded-md whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                              active
+                                ? 'bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 font-semibold'
+                                : 'text-stone-600 dark:text-stone-300 hover:bg-stone-200/60 dark:hover:bg-white/10'
+                            }`}
+                          >
+                            {extra.scenarios[sid]}
+                          </button>
+                        );
+                      }
+                    )}
+                  </div>
+
+                  {!searchQuery && (
+                    <div className="hidden sm:flex items-center gap-1.5 text-stone-500 dark:text-stone-400 flex-wrap">
+                      <span className="text-stone-300 dark:text-stone-700">|</span>
+                      <span className="text-stone-400 font-medium">{ui.hotKeywordsLabel}:</span>
+                      {ui.hotKeywords.map((kw) => (
+                        <button
+                          key={kw}
+                          type="button"
+                          onClick={() => {
+                            setSearchQuery(kw);
+                            recordSearchQuery(kw);
+                          }}
+                          className="text-[#9A3412] dark:text-[#FDBA74] hover:underline cursor-pointer font-medium"
+                        >
+                          {kw}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
             )}
           </div>
         )}
 
-        {/* Body Content */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
-          {/* STATUTE DETAIL VIEW */}
-          {selectedLaw ? (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+        {/* 3. Main Content Body: Split Archival Detail OR Clean Broadsheet Index */}
+        {selectedLaw ? (
+          /* STATUTE DETAIL VIEW — 2-Pane Split on Desktop, Focused Canvas on Mobile */
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden relative">
+            {/* Sticky Compact Statute Action Bar */}
+            <div className="shrink-0 px-3 sm:px-6 py-2 border-b border-stone-200/80 dark:border-white/10 flex items-center justify-between gap-2 bg-white/75 dark:bg-black/30 backdrop-blur-md">
+              <div className="flex items-center gap-2 min-w-0">
                 <button
                   type="button"
                   onClick={() => {
@@ -970,948 +1192,1082 @@ export const LawsModal: React.FC<LawsModalProps> = ({
                     setFullLoadNotice(null);
                     setFocusedArticleId(null);
                   }}
-                  className="min-h-[40px] px-3 py-1.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-xs font-semibold text-neutral-700 dark:text-neutral-200 inline-flex items-center gap-1 cursor-pointer hover:bg-neutral-200 dark:hover:bg-neutral-700"
+                  className="px-2.5 py-1.5 rounded-lg border border-stone-200/90 dark:border-white/12 text-xs font-semibold text-stone-800 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10 inline-flex items-center gap-1 cursor-pointer shrink-0"
                 >
                   <ChevronLeft className="w-4 h-4 rtl:rotate-180" />
                   <span>{ui.backToList}</span>
                 </button>
 
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      copyText(
-                        `law-${selectedLaw.id}`,
-                        `《${selectedLaw.title}》（${selectedLaw.effectiveDate}，${selectedLaw.authority}）\n\n${selectedLaw.articles
-                          .map((a) => `${a.number} ${a.content}`)
-                          .join('\n\n')}`
-                      )
-                    }
-                    className="min-h-[38px] px-3 py-1.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-xs font-semibold text-neutral-700 dark:text-neutral-200 inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    {copiedId === `law-${selectedLaw.id}` ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-500" />
-                    ) : (
-                      <Copy className="w-3.5 h-3.5" />
-                    )}
-                    <span>
-                      {copiedId === `law-${selectedLaw.id}` ? ui.copiedToast : ui.copyCitation}
-                    </span>
-                  </button>
+                <button
+                  type="button"
+                  onClick={() => setIsChapterRailOpen((v) => !v)}
+                  title={isZh ? '切换编章目录侧栏' : 'Toggle Chapter Outline'}
+                  className="hidden lg:inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-stone-200/90 dark:border-white/12 text-xs font-medium text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                >
+                  {isChapterRailOpen ? (
+                    <PanelLeftClose className="w-3.5 h-3.5" />
+                  ) : (
+                    <PanelLeftOpen className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isZh ? (isChapterRailOpen ? '收起目录' : '展开目录') : 'Outline'}</span>
+                </button>
 
-                  <button
-                    type="button"
-                    onClick={() => toggleStatuteBookmark(selectedLaw.id)}
-                    className={`min-h-[38px] px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer border transition-colors ${
-                      isStatuteSaved(selectedLaw.id)
-                        ? 'bg-amber-500 border-amber-500 text-white'
-                        : 'bg-white dark:bg-neutral-800 border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200'
+                <span className="hidden sm:inline text-xs font-serif font-semibold text-stone-700 dark:text-stone-300 truncate">
+                  《{selectedLaw.shortTitle}》
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                <button
+                  type="button"
+                  onClick={cycleFontScale}
+                  title={isZh ? '调节条文字号' : 'Adjust Font Size'}
+                  className="px-2 py-1.5 rounded-lg border border-stone-200/90 dark:border-white/12 text-xs font-semibold tabular-nums text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  A {fontScale}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    copyText(
+                      `law-${selectedLaw.id}`,
+                      `《${selectedLaw.title}》（${selectedLaw.effectiveDate}，${selectedLaw.authority}）\n\n${selectedLaw.articles
+                        .map((a) => `${a.number} ${a.content}`)
+                        .join('\n\n')}`
+                    )
+                  }
+                  className="px-2.5 py-1.5 rounded-lg border border-stone-200/90 dark:border-white/12 text-xs font-medium text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  {copiedId === `law-${selectedLaw.id}` ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {copiedId === `law-${selectedLaw.id}` ? ui.copiedToast : ui.copyCitation}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => toggleStatuteBookmark(selectedLaw.id)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 cursor-pointer border transition-colors ${
+                    isStatuteSaved(selectedLaw.id)
+                      ? 'bg-amber-600 border-amber-600 text-white'
+                      : 'border-stone-200/90 dark:border-white/12 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10'
+                  }`}
+                >
+                  <Bookmark
+                    className={`w-3.5 h-3.5 ${
+                      isStatuteSaved(selectedLaw.id) ? 'fill-current' : ''
                     }`}
-                  >
-                    <Bookmark className="w-3.5 h-3.5" />
-                    <span>
-                      {isStatuteSaved(selectedLaw.id) ? ui.bookmarkRemove : ui.bookmarkAdd}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      showFullMarkdown
-                        ? setShowFullMarkdown(false)
-                        : handleLoadFullLawRef(selectedLaw)
-                    }
-                    disabled={isLoadingFull}
-                    className="min-h-[38px] px-3 py-1.5 rounded-full bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <DownloadCloud className="w-3.5 h-3.5" />
-                    <span>
-                      {isLoadingFull
-                        ? ui.loadingFullText
-                        : showFullMarkdown
-                        ? ui.showCoreOnlyBtn
-                        : ui.loadFullLawRefBtn}
-                    </span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Statute Metadata Header Card */}
-              <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200 dark:border-neutral-800 space-y-2">
-                <div className="flex items-start justify-between gap-2">
-                  <h3 className="text-base sm:text-lg font-extrabold text-neutral-900 dark:text-neutral-100">
-                    {selectedLaw.title}
-                  </h3>
-                  {fullTextCache[selectedLaw.id] && (
-                    <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 shrink-0">
-                      {extra.offlineCachedBadge}
-                    </span>
-                  )}
-                </div>
-                <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-neutral-600 dark:text-neutral-300">
-                  <span>
-                    <strong className="font-semibold">{ui.authorityLabel}:</strong>{' '}
-                    {selectedLaw.authority}
-                  </span>
-                  <span>·</span>
-                  <span className="tabular-nums">
-                    <strong className="font-semibold">{ui.effectiveLabel}:</strong>{' '}
-                    {selectedLaw.effectiveDate}
-                  </span>
-                  <span>·</span>
-                  <span className="tabular-nums">
-                    <strong className="font-semibold">{ui.articlesHintLabel}:</strong>{' '}
-                    {selectedLaw.articlesCountHint}
-                  </span>
-                </div>
-                {fullLoadNotice && (
-                  <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                    {fullLoadNotice}
-                  </p>
-                )}
-              </div>
-
-              {/* In-Statute Quick Filter + Chapter Chips */}
-              <div className="space-y-2">
-                <div className="flex items-center gap-2 bg-neutral-100 dark:bg-neutral-800/80 rounded-xl px-3 min-h-[42px] border border-neutral-200/70 dark:border-neutral-700/70">
-                  <Search className="w-4 h-4 text-neutral-400 shrink-0" />
-                  <input
-                    type="text"
-                    value={inStatuteQuery}
-                    onChange={(e) => setInStatuteQuery(e.target.value)}
-                    placeholder={extra.inStatuteSearchPlaceholder}
-                    className="flex-1 bg-transparent text-xs text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 focus:outline-none"
                   />
-                  {inStatuteQuery && (
-                    <button
-                      type="button"
-                      onClick={() => setInStatuteQuery('')}
-                      className="p-1 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 cursor-pointer"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
+                  <span className="hidden sm:inline">
+                    {isStatuteSaved(selectedLaw.id) ? ui.bookmarkRemove : ui.bookmarkAdd}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    showFullMarkdown
+                      ? setShowFullMarkdown(false)
+                      : handleLoadFullLawRef(selectedLaw)
+                  }
+                  disabled={isLoadingFull}
+                  className="px-3 py-1.5 rounded-lg bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 hover:bg-stone-800 dark:hover:bg-white disabled:opacity-60 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <DownloadCloud className="w-3.5 h-3.5" />
+                  <span>
+                    {isLoadingFull
+                      ? ui.loadingFullText
+                      : showFullMarkdown
+                      ? ui.showCoreOnlyBtn
+                      : ui.loadFullLawRefBtn}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 min-h-0 flex lg:divide-x divide-stone-200/80 dark:divide-white/10 overflow-hidden">
+              {/* Desktop Left Chapter Navigator & In-Statute Search Rail */}
+              {isChapterRailOpen && (
+                <aside className="hidden lg:flex lg:w-72 xl:w-80 shrink-0 flex-col min-h-0 bg-stone-100/45 dark:bg-white/[0.02]">
+                  <div className="p-3.5 border-b border-stone-200/75 dark:border-white/10 space-y-2.5 shrink-0">
+                    <div className="flex items-center gap-2 bg-white dark:bg-neutral-900 rounded-lg px-2.5 min-h-[36px] border border-stone-200/80 dark:border-white/12">
+                      <Search className="w-3.5 h-3.5 text-stone-400 shrink-0" />
+                      <input
+                        type="text"
+                        value={inStatuteQuery}
+                        onChange={(e) => setInStatuteQuery(e.target.value)}
+                        placeholder={extra.inStatuteSearchPlaceholder}
+                        className="flex-1 bg-transparent text-xs text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none"
+                      />
+                      {inStatuteQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setInStatuteQuery('')}
+                          className="p-1 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="text-[11px] text-stone-500 dark:text-stone-400 space-y-1 tabular-nums">
+                      <div>
+                        <span className="font-semibold text-stone-700 dark:text-stone-300">
+                          {ui.authorityLabel}:
+                        </span>{' '}
+                        {selectedLaw.authority}
+                      </div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span>
+                          {ui.effectiveLabel}: {selectedLaw.effectiveDate}
+                        </span>
+                        <span>·</span>
+                        <span>{selectedLaw.articlesCountHint}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-0.5">
+                    {showFullMarkdown && markdownSectionLinks.length > 0 ? (
+                      <>
+                        <div className="px-2.5 py-1 text-[11px] font-semibold text-stone-400 uppercase tracking-wider">
+                          {isZh ? '全文章节索引' : 'Full-Text Sections'}
+                        </div>
+                        {markdownSectionLinks.map((sec) => (
+                          <button
+                            key={sec.id}
+                            type="button"
+                            onClick={() => scrollToMarkdownSection(sec.id)}
+                            className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-stone-700 dark:text-stone-300 hover:bg-stone-200/70 dark:hover:bg-white/10 truncate cursor-pointer transition-colors"
+                          >
+                            {sec.text}
+                          </button>
+                        ))}
+                      </>
+                    ) : (
+                      <>
+                        <div className="px-2.5 py-1 text-[11px] font-semibold text-stone-400 uppercase tracking-wider">
+                          {isZh ? '编章目录' : 'Chapters'}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedChapter('ALL')}
+                          className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition-colors ${
+                            selectedChapter === 'ALL'
+                              ? 'bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 font-semibold'
+                              : 'text-stone-700 dark:text-stone-300 hover:bg-stone-200/70 dark:hover:bg-white/10'
+                          }`}
+                        >
+                          {extra.allChapters} ({selectedLaw.articles.length})
+                        </button>
+                        {selectedLawChapters.map((ch) => (
+                          <button
+                            key={ch}
+                            type="button"
+                            onClick={() => setSelectedChapter(ch)}
+                            className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs truncate cursor-pointer transition-colors ${
+                              selectedChapter === ch
+                                ? 'bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 font-semibold'
+                                : 'text-stone-700 dark:text-stone-300 hover:bg-stone-200/70 dark:hover:bg-white/10'
+                            }`}
+                          >
+                            {ch}
+                          </button>
+                        ))}
+                      </>
+                    )}
+                  </div>
+                </aside>
+              )}
+
+              {/* Primary Statute Archival Reading Viewport */}
+              <div
+                ref={detailScrollRef}
+                onScroll={handleDetailScroll}
+                className="flex-1 min-w-0 min-h-0 overflow-y-auto px-4 sm:px-8 md:px-12 py-5 sm:py-8 select-text"
+              >
+                <div className="max-w-[70ch] mx-auto space-y-6">
+                  {/* Statute Masthead */}
+                  <header className="space-y-2.5 pb-5 border-b border-stone-300/75 dark:border-white/12">
+                    <div className="flex items-start justify-between gap-3">
+                      <h3 className="text-xl sm:text-2xl font-serif font-bold text-stone-950 dark:text-stone-50 leading-snug text-balance">
+                        {selectedLaw.title}
+                      </h3>
+                      {fullTextCache[selectedLaw.id] && (
+                        <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 shrink-0 pt-1">
+                          {extra.offlineCachedBadge}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-stone-500 dark:text-stone-400 tabular-nums">
+                      <span>
+                        {ui.authorityLabel}: {selectedLaw.authority}
+                      </span>
+                      <span>·</span>
+                      <span>
+                        {ui.effectiveLabel}: {selectedLaw.effectiveDate}
+                      </span>
+                      <span>·</span>
+                      <span>{selectedLaw.articlesCountHint}</span>
+                    </div>
+
+                    {fullLoadNotice && (
+                      <p className="text-xs font-medium text-[#9A3412] dark:text-[#FDBA74]">
+                        {fullLoadNotice}
+                      </p>
+                    )}
+
+                    {/* Mobile / Tablet Compact In-Statute Filter + Chapters */}
+                    <div className="lg:hidden pt-2 space-y-2">
+                      <div className="flex items-center gap-2 bg-stone-100/90 dark:bg-white/[0.06] rounded-lg px-3 min-h-[38px] border border-stone-200/75 dark:border-white/10">
+                        <Search className="w-3.5 h-3.5 text-stone-400 shrink-0" />
+                        <input
+                          type="text"
+                          value={inStatuteQuery}
+                          onChange={(e) => setInStatuteQuery(e.target.value)}
+                          placeholder={extra.inStatuteSearchPlaceholder}
+                          className="flex-1 bg-transparent text-xs text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none"
+                        />
+                        {inStatuteQuery && (
+                          <button
+                            type="button"
+                            onClick={() => setInStatuteQuery('')}
+                            className="p-1 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+
+                      {!showFullMarkdown && selectedLawChapters.length > 1 && (
+                        <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedChapter('ALL')}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                              selectedChapter === 'ALL'
+                                ? 'bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900'
+                                : 'bg-stone-100 dark:bg-white/[0.06] text-stone-600 dark:text-stone-300'
+                            }`}
+                          >
+                            {extra.allChapters}
+                          </button>
+                          {selectedLawChapters.map((ch) => (
+                            <button
+                              key={ch}
+                              type="button"
+                              onClick={() => setSelectedChapter(ch)}
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                                selectedChapter === ch
+                                  ? 'bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900'
+                                  : 'bg-stone-100 dark:bg-white/[0.06] text-stone-600 dark:text-stone-300'
+                              }`}
+                            >
+                              {ch}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </header>
+
+                  {/* Full Markdown LawRefBook Text OR Curated Core Articles */}
+                  {showFullMarkdown && fullTextCache[selectedLaw.id] ? (
+                    <div className="space-y-4">
+                      <div className="flex items-center justify-between text-xs text-stone-500 dark:text-stone-400 tabular-nums">
+                        <span>{ui.fullTextLoadedLabel}</span>
+                        <span>{extra.matchedMarkdownCount(parsedMarkdownBlocks.length)}</span>
+                      </div>
+
+                      <div
+                        style={{ fontSize: `${fontScale}px` }}
+                        className="space-y-3 leading-[1.85]"
+                      >
+                        {parsedMarkdownBlocks.map((block, idx) => {
+                          const activeFilter = inStatuteQuery.trim() || searchQuery.trim();
+                          if (block.type === 'h1') {
+                            return (
+                              <h4
+                                key={idx}
+                                className="text-[1.12em] font-serif font-bold text-stone-950 dark:text-stone-50 pt-2"
+                              >
+                                {highlightMatch(block.text, activeFilter)}
+                              </h4>
+                            );
+                          }
+                          if (block.type === 'h2') {
+                            return (
+                              <h5
+                                key={idx}
+                                id={`law-md-h2-${idx}`}
+                                className="text-[1.02em] font-serif font-bold text-[#9A3412] dark:text-[#FDBA74] pt-4 pb-1 border-t border-stone-200/80 dark:border-white/10 scroll-mt-4"
+                              >
+                                {highlightMatch(block.text, activeFilter)}
+                              </h5>
+                            );
+                          }
+                          if (block.type === 'h3') {
+                            return (
+                              <div
+                                key={idx}
+                                className="text-[0.94em] font-bold text-stone-700 dark:text-stone-300 pt-2"
+                              >
+                                {highlightMatch(block.text, activeFilter)}
+                              </div>
+                            );
+                          }
+                          if (block.type === 'article') {
+                            return (
+                              <p
+                                key={idx}
+                                className="py-2 border-b border-stone-200/50 dark:border-white/[0.06] text-stone-900 dark:text-stone-100"
+                              >
+                                {highlightMatch(block.text, activeFilter)}
+                              </p>
+                            );
+                          }
+                          return (
+                            <p key={idx} className="text-stone-700 dark:text-stone-300">
+                              {highlightMatch(block.text, activeFilter)}
+                            </p>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="text-xs font-semibold tracking-wider text-stone-400 dark:text-stone-500 pb-1">
+                        {ui.coreArticlesHeading}
+                      </div>
+                      <div className="divide-y divide-stone-200/75 dark:divide-white/10">
+                        {filteredSelectedArticles.map((art) => {
+                          const activeFilter = inStatuteQuery.trim() || searchQuery.trim();
+                          const isMatched =
+                            Boolean(activeFilter) &&
+                            (matchesArticleNumberQuery(art.number, activeFilter) ||
+                              art.content.toLowerCase().includes(activeFilter.toLowerCase()));
+                          const isFocused = focusedArticleId === art.id;
+                          const saved = isArticleSaved(selectedLaw.id, art.id);
+
+                          return (
+                            <article
+                              key={art.id}
+                              ref={isFocused ? focusedArticleRef : undefined}
+                              className={`py-4 px-2 sm:px-3 -mx-2 sm:-mx-3 rounded-lg space-y-2 transition-colors ${
+                                isFocused
+                                  ? 'bg-amber-50/90 dark:bg-amber-500/15'
+                                  : isMatched
+                                  ? 'bg-amber-50/45 dark:bg-amber-500/[0.08]'
+                                  : ''
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-baseline gap-2.5 min-w-0">
+                                  <span className="font-serif font-bold text-sm text-[#9A3412] dark:text-[#FDBA74] shrink-0 tabular-nums">
+                                    {art.number}
+                                  </span>
+                                  <span className="text-xs text-stone-500 dark:text-stone-400 truncate">
+                                    {art.chapter}
+                                  </span>
+                                </div>
+
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      copyText(
+                                        art.id,
+                                        `《${selectedLaw.title}》${art.number}：${art.content}`
+                                      )
+                                    }
+                                    className="p-1.5 rounded-lg text-stone-400 hover:text-stone-800 dark:hover:text-stone-100 cursor-pointer"
+                                    title={ui.copyCitation}
+                                  >
+                                    {copiedId === art.id ? (
+                                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                    ) : (
+                                      <Copy className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleArticleBookmark(selectedLaw.id, art.id)}
+                                    className={`p-1.5 rounded-lg cursor-pointer ${
+                                      saved
+                                        ? 'text-amber-600 dark:text-amber-400'
+                                        : 'text-stone-400 hover:text-stone-700 dark:hover:text-stone-200'
+                                    }`}
+                                    title={saved ? ui.bookmarkRemove : ui.bookmarkAdd}
+                                  >
+                                    <Bookmark
+                                      className={`w-3.5 h-3.5 ${saved ? 'fill-current' : ''}`}
+                                    />
+                                  </button>
+                                </div>
+                              </div>
+
+                              <p
+                                style={{ fontSize: `${fontScale}px` }}
+                                className="text-stone-900 dark:text-stone-100 leading-[1.85]"
+                              >
+                                {highlightMatch(art.content, activeFilter)}
+                              </p>
+                              <p className="text-xs text-stone-500 dark:text-stone-400 leading-relaxed">
+                                {art.summary}
+                              </p>
+                            </article>
+                          );
+                        })}
+                      </div>
+                    </div>
                   )}
                 </div>
-
-                {!showFullMarkdown && selectedLawChapters.length > 1 && (
-                  <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedChapter('ALL')}
-                      className={`px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-                        selectedChapter === 'ALL'
-                          ? 'bg-amber-600 text-white'
-                          : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300'
-                      }`}
-                    >
-                      {extra.allChapters}
-                    </button>
-                    {selectedLawChapters.map((ch) => (
-                      <button
-                        key={ch}
-                        type="button"
-                        onClick={() => setSelectedChapter(ch)}
-                        className={`px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-                          selectedChapter === ch
-                            ? 'bg-amber-600 text-white'
-                            : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300'
-                        }`}
-                      >
-                        {ch}
-                      </button>
-                    ))}
-                  </div>
-                )}
               </div>
+            </div>
 
-              {/* Clean Structured Statute Markdown View OR Curated Articles */}
-              {showFullMarkdown && fullTextCache[selectedLaw.id] ? (
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between text-xs text-neutral-500">
-                    <span>{ui.fullTextLoadedLabel}</span>
-                    <span className="tabular-nums">
-                      {extra.matchedMarkdownCount(parsedMarkdownBlocks.length)}
+            {showBackToTop && (
+              <button
+                type="button"
+                onClick={scrollDetailToTop}
+                aria-label={isZh ? '回到顶部' : 'Back to top'}
+                className="absolute right-5 bottom-5 z-20 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/95 dark:bg-neutral-900/95 border border-stone-200/90 dark:border-white/15 text-xs font-medium text-stone-700 dark:text-stone-200 shadow-sm cursor-pointer"
+              >
+                <ArrowUp className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{isZh ? '顶部' : 'Top'}</span>
+              </button>
+            )}
+          </div>
+        ) : selectedCase ? (
+          /* JUDICIAL CASE DETAIL VIEW — Archival Legal Dossier */
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden relative">
+            <div className="shrink-0 px-3 sm:px-6 py-2 border-b border-stone-200/80 dark:border-white/10 flex items-center justify-between gap-2 bg-white/75 dark:bg-black/30 backdrop-blur-md">
+              <button
+                type="button"
+                onClick={() => setSelectedCase(null)}
+                className="px-2.5 py-1.5 rounded-lg border border-stone-200/90 dark:border-white/12 text-xs font-semibold text-stone-800 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4 rtl:rotate-180" />
+                <span>{ui.backToList}</span>
+              </button>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={cycleFontScale}
+                  title={isZh ? '调节字号' : 'Font Size'}
+                  className="px-2 py-1.5 rounded-lg border border-stone-200/90 dark:border-white/12 text-xs font-semibold tabular-nums text-stone-700 dark:text-stone-200 cursor-pointer"
+                >
+                  A {fontScale}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    copyText(
+                      `case-${selectedCase.id}`,
+                      `${selectedCase.title}（${selectedCase.caseNumber}）\n【裁判要旨】${selectedCase.holding}\n【关联法条】${selectedCase.relatedArticles.join('、')}`
+                    )
+                  }
+                  className="px-2.5 py-1.5 rounded-lg border border-stone-200/90 dark:border-white/12 text-xs font-medium text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  {copiedId === `case-${selectedCase.id}` ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {copiedId === `case-${selectedCase.id}` ? ui.copiedToast : ui.copyCitation}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleCaseBookmark(selectedCase.id)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 cursor-pointer border ${
+                    isCaseSaved(selectedCase.id)
+                      ? 'bg-amber-600 border-amber-600 text-white'
+                      : 'border-stone-200/90 dark:border-white/12 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10'
+                  }`}
+                >
+                  <Bookmark
+                    className={`w-3.5 h-3.5 ${isCaseSaved(selectedCase.id) ? 'fill-current' : ''}`}
+                  />
+                  <span className="hidden sm:inline">
+                    {isCaseSaved(selectedCase.id) ? ui.bookmarkRemove : ui.bookmarkAdd}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div
+              ref={detailScrollRef}
+              onScroll={handleDetailScroll}
+              className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-9 py-6 sm:py-9 select-text"
+            >
+              <article className="max-w-[70ch] mx-auto space-y-6">
+                <header className="space-y-2.5 pb-5 border-b border-stone-300/75 dark:border-white/12">
+                  <div className="text-xs font-semibold text-[#991B1B] dark:text-[#FCA5A5] tabular-nums">
+                    {selectedCase.category} · {selectedCase.caseNumber}
+                  </div>
+                  <h3 className="text-xl sm:text-2xl font-serif font-bold text-stone-950 dark:text-stone-50 leading-snug text-balance">
+                    {selectedCase.title}
+                  </h3>
+                  <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-stone-500 dark:text-stone-400 tabular-nums">
+                    <span>
+                      {ui.caseCourtLabel}: {selectedCase.court}
+                    </span>
+                    <span>·</span>
+                    <span>
+                      {ui.caseDateLabel}: {selectedCase.decisionDate}
                     </span>
                   </div>
-                  <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-950/50 border border-neutral-200 dark:border-neutral-800 space-y-2.5">
-                    {parsedMarkdownBlocks.map((block, idx) => {
-                      const activeFilter = inStatuteQuery.trim() || searchQuery.trim();
-                      if (block.type === 'h1') {
-                        return (
-                          <h4
-                            key={idx}
-                            className="text-base font-extrabold text-neutral-900 dark:text-neutral-100 pt-1"
-                          >
-                            {highlightMatch(block.text, activeFilter)}
-                          </h4>
-                        );
-                      }
-                      if (block.type === 'h2') {
-                        return (
-                          <h5
-                            key={idx}
-                            className="text-sm font-bold text-amber-700 dark:text-amber-300 pt-2 border-t border-neutral-200/70 dark:border-neutral-800"
-                          >
-                            {highlightMatch(block.text, activeFilter)}
-                          </h5>
-                        );
-                      }
-                      if (block.type === 'h3') {
-                        return (
-                          <div
-                            key={idx}
-                            className="text-xs font-bold text-neutral-700 dark:text-neutral-300 pt-1"
-                          >
-                            {highlightMatch(block.text, activeFilter)}
-                          </div>
-                        );
-                      }
-                      if (block.type === 'article') {
-                        return (
-                          <p
-                            key={idx}
-                            className="text-xs sm:text-[13px] text-neutral-900 dark:text-neutral-100 leading-relaxed bg-white dark:bg-neutral-900/70 p-2.5 rounded-xl border border-neutral-200/70 dark:border-neutral-800"
-                          >
-                            {highlightMatch(block.text, activeFilter)}
-                          </p>
-                        );
-                      }
-                      return (
-                        <p
-                          key={idx}
-                          className="text-xs text-neutral-700 dark:text-neutral-300 leading-relaxed"
+                </header>
+
+                <section className="space-y-2">
+                  <div className="text-xs font-bold text-stone-500 dark:text-stone-400">
+                    {ui.caseFactsLabel}
+                  </div>
+                  <p
+                    style={{ fontSize: `${fontScale}px` }}
+                    className="text-stone-800 dark:text-stone-200 leading-[1.85]"
+                  >
+                    {selectedCase.facts}
+                  </p>
+                </section>
+
+                <section className="p-4 sm:p-5 rounded-xl border border-stone-300/80 dark:border-white/15 bg-amber-50/45 dark:bg-amber-500/[0.06] space-y-2">
+                  <div className="text-xs font-bold text-[#9A3412] dark:text-[#FDBA74]">
+                    {ui.caseHoldingLabel}
+                  </div>
+                  <p
+                    style={{ fontSize: `${fontScale}px` }}
+                    className="text-stone-950 dark:text-stone-50 leading-[1.85] font-medium"
+                  >
+                    {selectedCase.holding}
+                  </p>
+                </section>
+
+                <section className="pt-2 border-t border-stone-200/80 dark:border-white/10 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-bold text-stone-600 dark:text-stone-300">
+                      {ui.caseRelatedLabel}
+                    </div>
+                    <div className="text-[11px] text-stone-400">{extra.caseRelatedClickHint}</div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {selectedCase.relatedArticles.map((art) => {
+                      const resolved = resolveCitationDynamic(art);
+                      return resolved ? (
+                        <button
+                          key={art}
+                          type="button"
+                          onClick={() => handleCitationJump(art)}
+                          className="px-3 py-1.5 rounded-lg border border-stone-300/85 dark:border-white/15 bg-white dark:bg-white/[0.04] hover:border-stone-500 text-xs font-semibold text-[#9A3412] dark:text-[#FDBA74] inline-flex items-center gap-1 cursor-pointer transition-colors"
                         >
-                          {highlightMatch(block.text, activeFilter)}
-                        </p>
+                          <span>{art}</span>
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                        </button>
+                      ) : (
+                        <span
+                          key={art}
+                          className="px-2.5 py-1.5 rounded-lg bg-stone-100 dark:bg-white/[0.05] text-xs font-medium text-stone-700 dark:text-stone-300"
+                        >
+                          {art}
+                        </span>
                       );
                     })}
                   </div>
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-neutral-400">
-                    {ui.coreArticlesHeading}
-                  </h4>
-                  {filteredSelectedArticles.map((art) => {
-                    const activeFilter = inStatuteQuery.trim() || searchQuery.trim();
-                    const isMatched =
-                      Boolean(activeFilter) &&
-                      (matchesArticleNumberQuery(art.number, activeFilter) ||
-                        art.content.toLowerCase().includes(activeFilter.toLowerCase()));
-                    const isFocused = focusedArticleId === art.id;
-                    const saved = isArticleSaved(selectedLaw.id, art.id);
-
-                    return (
-                      <div
-                        key={art.id}
-                        ref={isFocused ? focusedArticleRef : undefined}
-                        className={`p-4 rounded-2xl border space-y-2 transition-colors ${
-                          isFocused
-                            ? 'bg-amber-50 dark:bg-amber-500/15 border-amber-500 ring-2 ring-amber-400/40'
-                            : isMatched
-                            ? 'bg-amber-50/70 dark:bg-amber-500/10 border-amber-300 dark:border-amber-500/40'
-                            : 'bg-neutral-50 dark:bg-neutral-800/50 border-neutral-200 dark:border-neutral-800'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 shrink-0 tabular-nums">
-                              {art.number}
-                            </span>
-                            <span className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400 truncate">
-                              {art.chapter}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                copyText(
-                                  art.id,
-                                  `《${selectedLaw.title}》${art.number}：${art.content}`
-                                )
-                              }
-                              className="p-2 rounded-lg text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 cursor-pointer"
-                              title={ui.copyCitation}
-                            >
-                              {copiedId === art.id ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-500" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => toggleArticleBookmark(selectedLaw.id, art.id)}
-                              className={`p-2 rounded-lg cursor-pointer ${
-                                saved
-                                  ? 'text-amber-500'
-                                  : 'text-neutral-400 hover:text-neutral-600'
-                              }`}
-                              title={saved ? ui.bookmarkRemove : ui.bookmarkAdd}
-                            >
-                              <Bookmark className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-
-                        <p className="text-xs sm:text-sm text-neutral-800 dark:text-neutral-200 leading-relaxed">
-                          {highlightMatch(art.content, activeFilter)}
-                        </p>
-                        <p className="text-[11px] text-amber-700 dark:text-amber-300 font-medium">
-                          {art.summary}
-                        </p>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+                </section>
+              </article>
             </div>
-          ) : selectedCase ? (
-            /* JUDICIAL CASE DETAIL VIEW */
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSelectedCase(null)}
-                  className="min-h-[40px] px-3 py-1.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-xs font-semibold text-neutral-700 dark:text-neutral-200 inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <ChevronLeft className="w-4 h-4 rtl:rotate-180" />
-                  <span>{ui.backToList}</span>
-                </button>
-
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      copyText(
-                        `case-${selectedCase.id}`,
-                        `${selectedCase.title}（${selectedCase.caseNumber}）\n【裁判要旨】${selectedCase.holding}\n【关联法条】${selectedCase.relatedArticles.join('、')}`
-                      )
-                    }
-                    className="min-h-[38px] px-3 py-1.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-xs font-semibold text-neutral-700 dark:text-neutral-200 inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    {copiedId === `case-${selectedCase.id}` ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-500" />
-                    ) : (
-                      <Copy className="w-3.5 h-3.5" />
-                    )}
-                    <span>
-                      {copiedId === `case-${selectedCase.id}` ? ui.copiedToast : ui.copyCitation}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => toggleCaseBookmark(selectedCase.id)}
-                    className={`min-h-[38px] px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 cursor-pointer border ${
-                      isCaseSaved(selectedCase.id)
-                        ? 'bg-amber-500 border-amber-500 text-white'
-                        : 'bg-white dark:bg-neutral-800 border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200'
-                    }`}
-                  >
-                    <Bookmark className="w-3.5 h-3.5" />
-                    <span>
-                      {isCaseSaved(selectedCase.id) ? ui.bookmarkRemove : ui.bookmarkAdd}
-                    </span>
-                  </button>
-                </div>
-              </div>
-
-              <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200 dark:border-neutral-800 space-y-2">
-                <span className="text-[11px] font-bold text-rose-700 dark:text-rose-300">
-                  {selectedCase.category} · {selectedCase.caseNumber}
-                </span>
-                <h3 className="text-base sm:text-lg font-extrabold text-neutral-900 dark:text-neutral-100">
-                  {selectedCase.title}
-                </h3>
-                <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-neutral-500 dark:text-neutral-400">
-                  <span>
-                    {ui.caseCourtLabel}: {selectedCase.court}
-                  </span>
-                  <span>·</span>
-                  <span className="tabular-nums">
-                    {ui.caseDateLabel}: {selectedCase.decisionDate}
-                  </span>
-                </div>
-              </div>
-
-              <div className="p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 space-y-2">
-                <div className="text-xs font-bold text-neutral-500">{ui.caseFactsLabel}</div>
-                <p className="text-xs sm:text-sm text-neutral-800 dark:text-neutral-200 leading-relaxed">
-                  {selectedCase.facts}
-                </p>
-              </div>
-
-              <div className="p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/30 space-y-2">
-                <div className="text-xs font-bold text-amber-800 dark:text-amber-300">
-                  {ui.caseHoldingLabel}
-                </div>
-                <p className="text-xs sm:text-sm text-neutral-900 dark:text-neutral-100 leading-relaxed font-medium">
-                  {selectedCase.holding}
-                </p>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-xs font-bold text-neutral-500">{ui.caseRelatedLabel}</div>
-                  <div className="text-[10px] text-neutral-400">{extra.caseRelatedClickHint}</div>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {selectedCase.relatedArticles.map((art) => {
-                    const resolved = resolveCitationDynamic(art);
-                    return resolved ? (
-                      <button
-                        key={art}
-                        type="button"
-                        onClick={() => handleCitationJump(art)}
-                        className="px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 text-xs font-semibold text-amber-800 dark:text-amber-200 inline-flex items-center gap-1 cursor-pointer hover:bg-amber-100 dark:hover:bg-amber-500/25"
-                      >
-                        <span>{art}</span>
-                        <ArrowUpRight className="w-3.5 h-3.5" />
-                      </button>
-                    ) : (
-                      <span
-                        key={art}
-                        className="px-2.5 py-1 rounded-lg bg-neutral-100 dark:bg-neutral-800 text-xs font-semibold text-neutral-700 dark:text-neutral-200"
-                      >
-                        {art}
-                      </span>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          ) : modeTab === 'timeframes' ? (
-            /* STATUTORY TIMEFRAMES & DEADLINES VIEW */
-            <div className="space-y-3">
-              <div className="p-3.5 rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200 dark:border-neutral-800">
-                <h3 className="text-sm font-bold text-neutral-900 dark:text-neutral-100">
-                  {extra.timeframesHeading}
-                </h3>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
-                  {extra.timeframesSubtitle}
-                </p>
-              </div>
-
-              {matchedTimeframes.length === 0 ? (
-                <div className="text-center py-10 space-y-1.5">
-                  <p className="text-sm font-bold text-neutral-700 dark:text-neutral-200">
-                    {ui.emptyTitle}
-                  </p>
-                  <p className="text-xs text-neutral-500 dark:text-neutral-400">{ui.emptyDesc}</p>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {matchedTimeframes.map((tf) => {
-                    const basisDoc = allLawDocuments.find((d) => d.id === tf.basisLawId);
-                    return (
-                      <div
-                        key={tf.id}
-                        className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200 dark:border-neutral-800 flex flex-col justify-between gap-2.5"
-                      >
-                        <div className="space-y-1.5">
-                          <div className="flex items-start justify-between gap-2">
-                            <h4 className="text-xs sm:text-sm font-bold text-neutral-900 dark:text-neutral-100">
-                              {tf.title}
-                            </h4>
-                            <span className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-xs font-extrabold shrink-0 tabular-nums">
-                              {tf.duration}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-neutral-600 dark:text-neutral-300 leading-relaxed">
-                            {tf.detail}
-                          </p>
-                        </div>
-
-                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-neutral-200/70 dark:border-neutral-700/70">
-                          <span className="text-[11px] font-medium text-neutral-500 truncate">
-                            {basisDoc ? `《${basisDoc.shortTitle}》` : ''}
-                            {tf.basisArticle}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleTimeframeJump(tf.basisLawId, tf.basisArticle)}
-                            className="px-2.5 py-1 rounded-full bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-[11px] font-semibold text-amber-700 dark:text-amber-300 inline-flex items-center gap-1 cursor-pointer hover:border-amber-400 shrink-0"
-                          >
-                            <span>{extra.openBasisStatute}</span>
-                            <ArrowUpRight className="w-3 h-3" />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          ) : modeTab === 'bookmarks' ? (
-            /* BOOKMARKS TAB */
-            <div className="space-y-5">
-              {totalBookmarkCount === 0 ? (
-                <div className="text-center py-12 space-y-1.5">
-                  <p className="text-sm font-bold text-neutral-700 dark:text-neutral-200">
-                    {ui.bookmarksEmptyTitle}
-                  </p>
-                  <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                    {ui.bookmarksEmptyDesc}
+          </div>
+        ) : (
+          /* ARCHIVAL DIRECTORY LISTS (Statutes / Cases / Timeframes / Bookmarks) */
+          <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-4 sm:py-5">
+            {modeTab === 'timeframes' ? (
+              <div className="space-y-4">
+                <div className="pb-3 border-b border-stone-200/80 dark:border-white/10">
+                  <h3 className="text-sm sm:text-base font-serif font-bold text-stone-950 dark:text-stone-50">
+                    {extra.timeframesHeading}
+                  </h3>
+                  <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
+                    {extra.timeframesSubtitle}
                   </p>
                 </div>
-              ) : (
-                <>
-                  {bookmarks.statuteIds.length > 0 && (
-                    <div className="space-y-2">
-                      <h4 className="text-xs font-bold uppercase tracking-wider text-neutral-400">
-                        {extra.bookmarkedStatutesSection}
-                      </h4>
-                      {allLawDocuments.filter((d) => bookmarks.statuteIds.includes(d.id)).map(
-                        (doc) => (
-                          <div
-                            key={doc.id}
-                            onClick={() => openStatute(doc)}
-                            role="button"
-                            tabIndex={0}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                openStatute(doc);
-                              }
-                            }}
-                            className="w-full p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200 dark:border-neutral-800 hover:border-amber-400 flex items-center justify-between gap-3 text-start cursor-pointer"
-                          >
-                            <div className="min-w-0 space-y-0.5">
-                              <div className="text-sm font-bold text-neutral-900 dark:text-neutral-100 truncate">
-                                {doc.title}
-                              </div>
-                              <div className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                                {ui.categories[doc.category]} · {doc.articlesCountHint}
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  toggleStatuteBookmark(doc.id);
-                                }}
-                                title={ui.bookmarkRemove}
-                                className="p-1.5 rounded-lg text-amber-500 hover:bg-amber-500/10 cursor-pointer"
-                              >
-                                <Bookmark className="w-4 h-4 fill-current" />
-                              </button>
-                              <ChevronRight className="w-4 h-4 text-neutral-400 shrink-0 rtl:rotate-180" />
-                            </div>
-                          </div>
-                        )
-                      )}
-                    </div>
-                  )}
 
-                  {bookmarkedArticleEntries.length > 0 && (
-                    <div className="space-y-2">
-                      <h4 className="text-xs font-bold uppercase tracking-wider text-neutral-400">
-                        {extra.bookmarkedArticlesSection}
-                      </h4>
-                      {bookmarkedArticleEntries.map(({ key, law, article }) => (
+                {matchedTimeframes.length === 0 ? (
+                  <div className="text-center py-12 space-y-1.5">
+                    <p className="text-sm font-bold text-stone-700 dark:text-stone-200">
+                      {ui.emptyTitle}
+                    </p>
+                    <p className="text-xs text-stone-500 dark:text-stone-400">{ui.emptyDesc}</p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-1">
+                    {matchedTimeframes.map((tf) => {
+                      const basisDoc = allLawDocuments.find((d) => d.id === tf.basisLawId);
+                      return (
                         <div
-                          key={key}
-                          className="p-3.5 rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200 dark:border-neutral-800 space-y-2"
+                          key={tf.id}
+                          className="py-3.5 border-b border-stone-200/75 dark:border-white/10 flex flex-col justify-between gap-2"
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-bold text-amber-700 dark:text-amber-300">
-                              《{law.shortTitle}》{article.number}
-                            </span>
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => openStatute(law, article.id)}
-                                className="px-2.5 py-1 rounded-full bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-[11px] font-semibold text-neutral-700 dark:text-neutral-200 inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <span>{extra.jumpToArticleBtn}</span>
-                                <ArrowUpRight className="w-3 h-3" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  copyText(key, `《${law.title}》${article.number}：${article.content}`)
-                                }
-                                className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-700 cursor-pointer"
-                                title={ui.copyCitation}
-                              >
-                                {copiedId === key ? (
-                                  <Check className="w-3.5 h-3.5 text-emerald-500" />
-                                ) : (
-                                  <Copy className="w-3.5 h-3.5" />
-                                )}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => toggleArticleBookmark(law.id, article.id)}
-                                className="p-1.5 rounded-lg text-amber-500 cursor-pointer"
-                                title={ui.bookmarkRemove}
-                              >
-                                <Bookmark className="w-3.5 h-3.5" />
-                              </button>
+                          <div className="space-y-1">
+                            <div className="flex items-baseline justify-between gap-3">
+                              <h4 className="text-sm font-serif font-bold text-stone-950 dark:text-stone-50">
+                                {tf.title}
+                              </h4>
+                              <span className="text-xs sm:text-sm font-serif font-bold text-[#9A3412] dark:text-[#FDBA74] shrink-0 tabular-nums">
+                                {tf.duration}
+                              </span>
                             </div>
+                            <p className="text-xs text-stone-600 dark:text-stone-300 leading-relaxed">
+                              {tf.detail}
+                            </p>
                           </div>
-                          <p className="text-xs text-neutral-700 dark:text-neutral-300 leading-relaxed">
-                            {article.content}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-                  )}
 
-                  {matchedCases.length > 0 && (
-                    <div className="space-y-2">
-                      <h4 className="text-xs font-bold uppercase tracking-wider text-neutral-400">
-                        {extra.bookmarkedCasesSection}
-                      </h4>
-                      {matchedCases.map((c) => (
+                          <div className="flex items-center justify-between gap-2 pt-1 text-[11px]">
+                            <span className="text-stone-500 dark:text-stone-400 truncate">
+                              {basisDoc ? `《${basisDoc.shortTitle}》` : ''}
+                              {tf.basisArticle}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleTimeframeJump(tf.basisLawId, tf.basisArticle)}
+                              className="text-[#9A3412] dark:text-[#FDBA74] hover:underline font-semibold inline-flex items-center gap-0.5 cursor-pointer shrink-0"
+                            >
+                              <span>{extra.openBasisStatute}</span>
+                              <ArrowUpRight className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : modeTab === 'bookmarks' ? (
+              <div className="space-y-6 max-w-4xl">
+                {totalBookmarkCount === 0 ? (
+                  <div className="text-center py-14 space-y-1.5">
+                    <p className="text-sm font-serif font-bold text-stone-700 dark:text-stone-200">
+                      {ui.bookmarksEmptyTitle}
+                    </p>
+                    <p className="text-xs text-stone-500 dark:text-stone-400">
+                      {ui.bookmarksEmptyDesc}
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    {bookmarks.statuteIds.length > 0 && (
+                      <section className="space-y-1">
+                        <h4 className="text-xs font-bold text-stone-400 dark:text-stone-500 pb-1 border-b border-stone-200/75 dark:border-white/10">
+                          {extra.bookmarkedStatutesSection}
+                        </h4>
+                        <div className="divide-y divide-stone-200/70 dark:divide-white/[0.08]">
+                          {allLawDocuments
+                            .filter((d) => bookmarks.statuteIds.includes(d.id))
+                            .map((doc) => (
+                              <div
+                                key={doc.id}
+                                onClick={() => openStatute(doc)}
+                                role="button"
+                                tabIndex={0}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    openStatute(doc);
+                                  }
+                                }}
+                                className="py-3 flex items-center justify-between gap-3 hover:bg-stone-900/[0.02] dark:hover:bg-white/[0.03] px-2 -mx-2 rounded-lg cursor-pointer transition-colors"
+                              >
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="text-sm font-serif font-bold text-stone-950 dark:text-stone-50 truncate">
+                                    {doc.title}
+                                  </div>
+                                  <div className="text-[11px] text-stone-500 dark:text-stone-400 tabular-nums">
+                                    {ui.categories[doc.category]} · {doc.articlesCountHint}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      toggleStatuteBookmark(doc.id);
+                                    }}
+                                    title={ui.bookmarkRemove}
+                                    className="p-1.5 rounded-lg text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 cursor-pointer"
+                                  >
+                                    <Bookmark className="w-4 h-4 fill-current" />
+                                  </button>
+                                  <ChevronRight className="w-4 h-4 text-stone-400 shrink-0 rtl:rotate-180" />
+                                </div>
+                              </div>
+                            ))}
+                        </div>
+                      </section>
+                    )}
+
+                    {bookmarkedArticleEntries.length > 0 && (
+                      <section className="space-y-1">
+                        <h4 className="text-xs font-bold text-stone-400 dark:text-stone-500 pb-1 border-b border-stone-200/75 dark:border-white/10">
+                          {extra.bookmarkedArticlesSection}
+                        </h4>
+                        <div className="divide-y divide-stone-200/70 dark:divide-white/[0.08]">
+                          {bookmarkedArticleEntries.map(({ key, law, article }) => (
+                            <div key={key} className="py-3.5 space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-serif font-bold text-[#9A3412] dark:text-[#FDBA74]">
+                                  《{law.shortTitle}》{article.number}
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => openStatute(law, article.id)}
+                                    className="px-2 py-1 rounded-md border border-stone-200 dark:border-white/12 text-[11px] font-semibold text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10 inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <span>{extra.jumpToArticleBtn}</span>
+                                    <ArrowUpRight className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      copyText(
+                                        key,
+                                        `《${law.title}》${article.number}：${article.content}`
+                                      )
+                                    }
+                                    className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
+                                    title={ui.copyCitation}
+                                  >
+                                    {copiedId === key ? (
+                                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                    ) : (
+                                      <Copy className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleArticleBookmark(law.id, article.id)}
+                                    className="p-1.5 rounded-lg text-amber-600 dark:text-amber-400 cursor-pointer"
+                                    title={ui.bookmarkRemove}
+                                  >
+                                    <Bookmark className="w-3.5 h-3.5 fill-current" />
+                                  </button>
+                                </div>
+                              </div>
+                              <p className="text-xs sm:text-[13px] text-stone-700 dark:text-stone-300 leading-relaxed">
+                                {article.content}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    )}
+
+                    {matchedCases.length > 0 && (
+                      <section className="space-y-1">
+                        <h4 className="text-xs font-bold text-stone-400 dark:text-stone-500 pb-1 border-b border-stone-200/75 dark:border-white/10">
+                          {extra.bookmarkedCasesSection}
+                        </h4>
+                        <div className="divide-y divide-stone-200/70 dark:divide-white/[0.08]">
+                          {matchedCases.map((c) => (
+                            <div
+                              key={c.id}
+                              onClick={() => openCase(c)}
+                              role="button"
+                              tabIndex={0}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  openCase(c);
+                                }
+                              }}
+                              className="py-3 flex items-center justify-between gap-3 hover:bg-stone-900/[0.02] dark:hover:bg-white/[0.03] px-2 -mx-2 rounded-lg cursor-pointer transition-colors"
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="text-[11px] font-semibold text-[#991B1B] dark:text-[#FCA5A5] tabular-nums">
+                                  {c.category} · {c.caseNumber}
+                                </div>
+                                <div className="text-sm font-serif font-bold text-stone-950 dark:text-stone-50 truncate">
+                                  {c.title}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleCaseBookmark(c.id);
+                                  }}
+                                  title={ui.bookmarkRemove}
+                                  className="p-1.5 rounded-lg text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 cursor-pointer"
+                                >
+                                  <Bookmark className="w-4 h-4 fill-current" />
+                                </button>
+                                <ChevronRight className="w-4 h-4 text-stone-400 shrink-0 rtl:rotate-180" />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    )}
+                  </>
+                )}
+              </div>
+            ) : modeTab === 'cases' ? (
+              /* CASES DOCKET INDEX */
+              <div className="space-y-3">
+                <div className="flex items-center justify-between text-xs text-stone-500 dark:text-stone-400 tabular-nums pb-2 border-b border-stone-200/75 dark:border-white/10">
+                  <span>{ui.matchCountCases(matchedCases.length)}</span>
+                  {hasActiveFilters && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCategory('all');
+                        setScenario('all');
+                        setSearchQuery('');
+                      }}
+                      className="font-medium text-stone-700 dark:text-stone-200 hover:underline cursor-pointer"
+                    >
+                      {isZh ? '重置筛选' : 'Reset'}
+                    </button>
+                  )}
+                </div>
+
+                {matchedCases.length === 0 ? (
+                  <div className="text-center py-12 space-y-1.5">
+                    <p className="text-sm font-bold text-stone-700 dark:text-stone-200">
+                      {ui.emptyTitle}
+                    </p>
+                    <p className="text-xs text-stone-500 dark:text-stone-400">{ui.emptyDesc}</p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-8">
+                    {matchedCases.map((item) => {
+                      const saved = isCaseSaved(item.id);
+                      return (
                         <div
-                          key={c.id}
-                          onClick={() => openCase(c)}
+                          key={item.id}
+                          onClick={() => openCase(item)}
                           role="button"
                           tabIndex={0}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault();
-                              openCase(c);
+                              openCase(item);
                             }
                           }}
-                          className="w-full p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200 dark:border-neutral-800 hover:border-amber-400 flex items-center justify-between gap-3 text-start cursor-pointer"
+                          className="group py-3.5 px-2 -mx-2 border-b border-stone-200/70 dark:border-white/[0.08] hover:bg-stone-900/[0.025] dark:hover:bg-white/[0.03] text-start transition-colors space-y-1.5 cursor-pointer"
                         >
-                          <div className="min-w-0 space-y-1">
-                            <div className="text-[11px] font-bold text-rose-700 dark:text-rose-300">
-                              {c.category} · {c.caseNumber}
-                            </div>
-                            <div className="text-sm font-bold text-neutral-900 dark:text-neutral-100 truncate">
-                              {c.title}
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="font-semibold text-[#991B1B] dark:text-[#FCA5A5] truncate">
+                              {item.category} · {item.caseNumber}
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="text-stone-400 dark:text-stone-500 tabular-nums">
+                                {item.decisionDate}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleCaseBookmark(item.id);
+                                }}
+                                title={saved ? ui.bookmarkRemove : ui.bookmarkAdd}
+                                className={`p-1 rounded-md cursor-pointer transition-colors ${
+                                  saved
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : 'text-stone-400 opacity-70 group-hover:opacity-100 hover:text-amber-600'
+                                }`}
+                              >
+                                <Bookmark
+                                  className={`w-3.5 h-3.5 ${saved ? 'fill-current' : ''}`}
+                                />
+                              </button>
                             </div>
                           </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
+
+                          <h3 className="text-sm sm:text-[15px] font-serif font-bold text-stone-950 dark:text-stone-50 leading-snug">
+                            {highlightMatch(item.title, searchQuery)}
+                          </h3>
+
+                          <p className="text-xs text-stone-600 dark:text-stone-300 line-clamp-2 leading-relaxed">
+                            {highlightMatch(item.holding, searchQuery)}
+                          </p>
+
+                          <div className="flex flex-wrap gap-2 pt-0.5 text-[11px] text-stone-500 dark:text-stone-400">
+                            {item.relatedArticles.slice(0, 2).map((ra) => (
+                              <span key={ra}>{ra}</span>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : (
+              /* STATUTES ARCHIVAL CATALOG INDEX */
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-stone-500 dark:text-stone-400 tabular-nums pb-2 border-b border-stone-200/75 dark:border-white/10">
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <span className="font-medium">{ui.matchCountStatutes(matchedStatutes.length)}</span>
+                    {!searchQuery &&
+                      category === 'all' &&
+                      scenario === 'all' &&
+                      recentStatutes.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-stone-300 dark:text-stone-700">|</span>
+                          <span className="text-stone-400">{extra.recentStatutesLabel}:</span>
+                          {recentStatutes.map((rs, idx) => (
+                            <React.Fragment key={rs.id}>
+                              {idx > 0 && <span className="text-stone-300 dark:text-stone-600">·</span>}
+                              <button
+                                type="button"
+                                onClick={() => openStatute(rs)}
+                                className="font-medium text-stone-700 dark:text-stone-200 hover:text-[#9A3412] dark:hover:text-[#FDBA74] hover:underline cursor-pointer"
+                              >
+                                《{rs.shortTitle}》
+                              </button>
+                            </React.Fragment>
+                          ))}
+                        </div>
+                      )}
+                  </div>
+
+                  {hasActiveFilters && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCategory('all');
+                        setScenario('all');
+                        setSearchQuery('');
+                      }}
+                      className="font-medium text-stone-700 dark:text-stone-200 hover:underline cursor-pointer"
+                    >
+                      {isZh ? '重置筛选' : 'Reset'}
+                    </button>
+                  )}
+                </div>
+
+                {matchedStatutes.length === 0 ? (
+                  <div className="text-center py-12 space-y-1.5">
+                    <p className="text-sm font-bold text-stone-700 dark:text-stone-200">
+                      {ui.emptyTitle}
+                    </p>
+                    <p className="text-xs text-stone-500 dark:text-stone-400">{ui.emptyDesc}</p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-8">
+                    {matchedStatutes.map((doc) => {
+                      const previewArticle =
+                        searchQuery.trim() !== ''
+                          ? doc.articles.find(
+                              (a) =>
+                                matchesArticleNumberQuery(a.number, searchQuery) ||
+                                a.content.toLowerCase().includes(searchQuery.trim().toLowerCase()) ||
+                                a.summary.toLowerCase().includes(searchQuery.trim().toLowerCase())
+                            ) || doc.articles[0]
+                          : doc.articles[0];
+                      const saved = isStatuteSaved(doc.id);
+
+                      return (
+                        <div
+                          key={doc.id}
+                          onClick={() =>
+                            openStatute(
+                              doc,
+                              searchQuery.trim() ? previewArticle?.id ?? null : null
+                            )
+                          }
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              openStatute(
+                                doc,
+                                searchQuery.trim() ? previewArticle?.id ?? null : null
+                              );
+                            }
+                          }}
+                          className="group py-3.5 px-2 -mx-2 border-b border-stone-200/70 dark:border-white/[0.08] hover:bg-stone-900/[0.025] dark:hover:bg-white/[0.03] flex items-start justify-between gap-3 text-start transition-colors cursor-pointer"
+                        >
+                          <div className="min-w-0 space-y-1 flex-1">
+                            <div className="flex items-center gap-2 flex-wrap text-[11px] tabular-nums">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  triggerHaptic('selection', hapticsEnabled);
+                                  setCategory(doc.category);
+                                }}
+                                className="font-semibold text-[#991B1B] dark:text-[#FCA5A5] hover:underline cursor-pointer"
+                              >
+                                {ui.categories[doc.category]}
+                              </button>
+                              <span className="text-stone-300 dark:text-stone-600">·</span>
+                              <span className="text-stone-500 dark:text-stone-400">
+                                {doc.articlesCountHint}
+                              </span>
+                              {fullTextCache[doc.id] && (
+                                <>
+                                  <span className="text-stone-300 dark:text-stone-600">·</span>
+                                  <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                                    {extra.offlineCachedBadge}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+
+                            <h3 className="text-sm sm:text-[15px] font-serif font-bold text-stone-950 dark:text-stone-50 leading-snug">
+                              {highlightMatch(doc.title, searchQuery)}
+                            </h3>
+
+                            {previewArticle && (
+                              <p className="text-xs text-stone-600 dark:text-stone-300 line-clamp-2 leading-relaxed">
+                                <span className="font-semibold text-[#9A3412] dark:text-[#FDBA74] me-1 tabular-nums">
+                                  {previewArticle.number}
+                                </span>
+                                {highlightMatch(previewArticle.content, searchQuery)}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0 pt-1">
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                toggleCaseBookmark(c.id);
+                                toggleStatuteBookmark(doc.id);
                               }}
-                              title={ui.bookmarkRemove}
-                              className="p-1.5 rounded-lg text-amber-500 hover:bg-amber-500/10 cursor-pointer"
+                              title={saved ? ui.bookmarkRemove : ui.bookmarkAdd}
+                              className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
+                                saved
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : 'text-stone-400 opacity-70 group-hover:opacity-100 hover:text-amber-600'
+                              }`}
                             >
-                              <Bookmark className="w-4 h-4 fill-current" />
+                              <Bookmark
+                                className={`w-3.5 h-3.5 ${saved ? 'fill-current' : ''}`}
+                              />
                             </button>
-                            <ChevronRight className="w-4 h-4 text-neutral-400 shrink-0 rtl:rotate-180" />
+                            <ChevronRight className="w-4 h-4 text-stone-400 shrink-0 rtl:rotate-180" />
                           </div>
                         </div>
-                      ))}
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          ) : modeTab === 'cases' ? (
-            /* CASES LIST VIEW */
-            <div className="space-y-3">
-              <div className="text-xs font-semibold text-neutral-500 dark:text-neutral-400 tabular-nums">
-                {ui.matchCountCases(matchedCases.length)}
-              </div>
-              {matchedCases.length === 0 ? (
-                <div className="text-center py-10 space-y-1.5">
-                  <p className="text-sm font-bold text-neutral-700 dark:text-neutral-200">
-                    {ui.emptyTitle}
-                  </p>
-                  <p className="text-xs text-neutral-500 dark:text-neutral-400">{ui.emptyDesc}</p>
-                </div>
-              ) : (
-                matchedCases.map((item) => {
-                  const saved = isCaseSaved(item.id);
-                  return (
-                    <div
-                      key={item.id}
-                      onClick={() => openCase(item)}
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          openCase(item);
-                        }
-                      }}
-                      className="w-full p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200 dark:border-neutral-800 hover:border-amber-400 dark:hover:border-amber-500/50 text-start transition-colors space-y-1.5 cursor-pointer"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-bold text-rose-700 dark:text-rose-300">
-                          {item.category}
-                        </span>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="text-[11px] text-neutral-400 tabular-nums">
-                            {item.decisionDate}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              toggleCaseBookmark(item.id);
-                            }}
-                            title={saved ? ui.bookmarkRemove : ui.bookmarkAdd}
-                            className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
-                              saved
-                                ? 'text-amber-500 bg-amber-500/10'
-                                : 'text-neutral-400 hover:text-amber-500'
-                            }`}
-                          >
-                            <Bookmark className={`w-3.5 h-3.5 ${saved ? 'fill-current' : ''}`} />
-                          </button>
-                        </div>
-                      </div>
-                      <h3 className="text-sm font-bold text-neutral-900 dark:text-neutral-100">
-                        {highlightMatch(item.title, searchQuery)}
-                      </h3>
-                      <p className="text-xs text-neutral-600 dark:text-neutral-300 line-clamp-2">
-                        {highlightMatch(item.holding, searchQuery)}
-                      </p>
-                      <div className="flex flex-wrap gap-1.5 pt-1">
-                        {item.relatedArticles.slice(0, 2).map((ra) => (
-                          <span
-                            key={ra}
-                            className="text-[10px] font-medium text-neutral-500 dark:text-neutral-400"
-                          >
-                            {ra}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          ) : (
-            /* STATUTES LIST VIEW */
-            <div className="space-y-3">
-              {/* IndexedDB Full-Text Legal Storage & LawRefBook Harvest Panel */}
-              <div className="p-3.5 rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200 dark:border-neutral-800 space-y-2.5">
-                <div className="flex items-start justify-between gap-2.5 flex-wrap">
-                  <div className="flex items-start gap-2 min-w-0">
-                    <Database className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="text-xs font-bold text-neutral-900 dark:text-neutral-100">
-                        {isZh
-                          ? 'IndexedDB 离线法库存储与 LawRefBook 全文采集'
-                          : 'IndexedDB Offline Statute Vault & Full-Text Sync'}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-neutral-500 dark:text-neutral-400 tabular-nums">
-                        <span>
-                          {isZh ? '已缓存全文' : 'Full Texts'}:{' '}
-                          <strong className="text-neutral-800 dark:text-neutral-200">
-                            {Object.keys(fullTextCache).length} / {allLawDocuments.length}
-                          </strong>
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {isZh ? '法库容量' : 'IDB Size'}:{' '}
-                          <strong className="text-neutral-800 dark:text-neutral-200">
-                            {formatLawBytes(
-                              (storageReport?.lawsPackBytes ?? 0) +
-                                (storageReport?.lawsFullTextBytes ?? 0)
-                            )}
-                          </strong>
-                        </span>
-                        {remoteLawsPack && remoteLawsPack.catalogCount > 0 && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span>
-                              LawRefBook {remoteLawsPack.catalogCount} {isZh ? '部索引' : 'indexed'}
-                            </span>
-                          </>
-                        )}
-                        {storageReport?.persisted && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="text-emerald-600 dark:text-emerald-400 font-semibold inline-flex items-center gap-1">
-                              <HardDrive className="w-3 h-3" />
-                              {isZh ? '持久化已保护' : 'Persistent'}
-                            </span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={handleBatchHarvestAllLaws}
-                    disabled={isBatchHarvesting}
-                    className="min-h-[36px] px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${isBatchHarvesting ? 'animate-spin' : ''}`} />
-                    <span>
-                      {isBatchHarvesting
-                        ? isZh
-                          ? `采集中 ${harvestProgress?.done ?? 0}/${harvestProgress?.total ?? allLawDocuments.length}`
-                          : `Syncing ${harvestProgress?.done ?? 0}/${harvestProgress?.total ?? allLawDocuments.length}`
-                        : isZh
-                        ? '全量采集法规全文入本地'
-                        : 'Cache All Full Texts Offline'}
-                    </span>
-                  </button>
-                </div>
-
-                {isBatchHarvesting && harvestProgress && (
-                  <div className="space-y-1">
-                    <div className="h-1.5 w-full rounded-full bg-neutral-200 dark:bg-neutral-700 overflow-hidden">
-                      <div
-                        className="h-full bg-amber-600 rounded-full transition-all duration-200"
-                        style={{
-                          width: `${
-                            harvestProgress.total > 0
-                              ? Math.min(100, Math.round((harvestProgress.done / harvestProgress.total) * 100))
-                              : 0
-                          }%`,
-                        }}
-                      />
-                    </div>
-                    {harvestProgress.title && (
-                      <div className="text-[10px] text-neutral-500 dark:text-neutral-400 truncate tabular-nums">
-                        {isZh ? `正在解析写入：${harvestProgress.title}` : `Parsing: ${harvestProgress.title}`}
-                      </div>
-                    )}
+                      );
+                    })}
                   </div>
                 )}
-
-                {harvestBanner && (
-                  <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                    {harvestBanner}
-                  </p>
-                )}
               </div>
-
-              {/* Recently Viewed Statutes Strip */}
-              {!searchQuery && category === 'all' && scenario === 'all' && recentStatutes.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[10px] font-bold text-neutral-400">
-                    {extra.recentStatutesLabel}:
-                  </span>
-                  {recentStatutes.map((rs) => (
-                    <button
-                      key={rs.id}
-                      type="button"
-                      onClick={() => openStatute(rs)}
-                      className="px-2.5 py-1 rounded-full bg-neutral-100 dark:bg-neutral-800 text-[11px] font-semibold text-neutral-700 dark:text-neutral-200 hover:text-amber-700 dark:hover:text-amber-300 cursor-pointer"
-                    >
-                      《{rs.shortTitle}》
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <div className="text-xs font-semibold text-neutral-500 dark:text-neutral-400 tabular-nums">
-                {ui.matchCountStatutes(matchedStatutes.length)}
-              </div>
-
-              {matchedStatutes.length === 0 ? (
-                <div className="text-center py-10 space-y-1.5">
-                  <p className="text-sm font-bold text-neutral-700 dark:text-neutral-200">
-                    {ui.emptyTitle}
-                  </p>
-                  <p className="text-xs text-neutral-500 dark:text-neutral-400">{ui.emptyDesc}</p>
-                </div>
-              ) : (
-                matchedStatutes.map((doc) => {
-                  const previewArticle =
-                    searchQuery.trim() !== ''
-                      ? doc.articles.find(
-                          (a) =>
-                            matchesArticleNumberQuery(a.number, searchQuery) ||
-                            a.content.toLowerCase().includes(searchQuery.trim().toLowerCase()) ||
-                            a.summary.toLowerCase().includes(searchQuery.trim().toLowerCase())
-                        ) || doc.articles[0]
-                      : doc.articles[0];
-
-                  const saved = isStatuteSaved(doc.id);
-
-                  return (
-                    <div
-                      key={doc.id}
-                      onClick={() =>
-                        openStatute(
-                          doc,
-                          searchQuery.trim() ? previewArticle?.id ?? null : null
-                        )
-                      }
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          openStatute(
-                            doc,
-                            searchQuery.trim() ? previewArticle?.id ?? null : null
-                          );
-                        }
-                      }}
-                      className="w-full p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200 dark:border-neutral-800 hover:border-amber-400 dark:hover:border-amber-500/50 flex items-center justify-between gap-3 text-start transition-colors cursor-pointer"
-                    >
-                      <div className="min-w-0 space-y-1 flex-1">
-                        <div className="flex items-center gap-2 flex-wrap text-[11px]">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              triggerHaptic('selection', hapticsEnabled);
-                              setCategory(doc.category);
-                            }}
-                            className="px-2 py-0.5 rounded-full bg-amber-100/80 dark:bg-amber-500/15 font-bold text-amber-800 dark:text-amber-300 hover:bg-amber-200 dark:hover:bg-amber-500/25 cursor-pointer transition-colors"
-                          >
-                            {ui.categories[doc.category]}
-                          </button>
-                          <span className="text-neutral-400 tabular-nums">
-                            {doc.articlesCountHint}
-                          </span>
-                          {fullTextCache[doc.id] && (
-                            <>
-                              <span className="text-neutral-300 dark:text-neutral-700">·</span>
-                              <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
-                                {extra.offlineCachedBadge}
-                              </span>
-                            </>
-                          )}
-                        </div>
-                        <h3 className="text-sm font-bold text-neutral-900 dark:text-neutral-100">
-                          {highlightMatch(doc.title, searchQuery)}
-                        </h3>
-                        {previewArticle && (
-                          <p className="text-xs text-neutral-600 dark:text-neutral-300 line-clamp-2">
-                            <span className="font-semibold text-amber-700 dark:text-amber-300 me-1">
-                              {previewArticle.number}
-                            </span>
-                            {highlightMatch(previewArticle.content, searchQuery)}
-                          </p>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleStatuteBookmark(doc.id);
-                          }}
-                          title={saved ? ui.bookmarkRemove : ui.bookmarkAdd}
-                          className={`p-2 rounded-xl cursor-pointer transition-colors ${
-                            saved
-                              ? 'text-amber-500 bg-amber-500/10'
-                              : 'text-neutral-400 hover:text-amber-500'
-                          }`}
-                        >
-                          <Bookmark className={`w-4 h-4 ${saved ? 'fill-current' : ''}`} />
-                        </button>
-                        <ChevronRight className="w-4 h-4 text-neutral-400 shrink-0 rtl:rotate-180" />
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

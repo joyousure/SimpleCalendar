@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { RefreshCw, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowUpRight, RefreshCw, X } from 'lucide-react';
 import { Language } from '../types/calendar';
 import {
   HOUSEHOLD_LOAN_SUB_INDICATORS,
@@ -197,6 +197,7 @@ const HouseholdLoanSubCard: React.FC<SubChartCardProps> = ({
   onSelect,
 }) => {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const touchMovedRef = useRef(false);
 
   // Dynamically filter 2016-to-present published points and auto-compute all stats
   const filtered = useMemo(
@@ -276,6 +277,11 @@ const HouseholdLoanSubCard: React.FC<SubChartCardProps> = ({
   };
 
   const handleCardClick = () => {
+    if (touchMovedRef.current) {
+      touchMovedRef.current = false;
+      setHoveredIdx(null);
+      return;
+    }
     const latestStr = latestPt ? formatSignedPct(latestPt.value, item.decimals) : item.latestVal;
     const peakLabel = filtered.maxPoint
       ? `${filtered.maxPoint.period.slice(0, 4)}${isZh ? '年高点' : ' Peak'}`
@@ -307,7 +313,7 @@ const HouseholdLoanSubCard: React.FC<SubChartCardProps> = ({
   const calloutAvgText =
     filtered.meanValue !== null ? `${avgWord} ${formatSignedPct(filtered.meanValue, 1)}` : '';
   const calloutText = calloutAvgText ? `${calloutPeakText} · ${calloutAvgText}` : calloutPeakText;
-  const calloutW = Math.min(168, Math.max(106, calloutText.length * 5.6 + 14));
+  const calloutW = Math.min(182, Math.max(110, calloutText.length * 5.8 + 14));
   const calloutX = VB_W - PAD_R - calloutW;
   const calloutY = PAD_T + 1;
 
@@ -316,22 +322,28 @@ const HouseholdLoanSubCard: React.FC<SubChartCardProps> = ({
       type="button"
       onClick={handleCardClick}
       onMouseLeave={() => setHoveredIdx(null)}
-      className="group h-full min-h-0 text-start rounded-2xl bg-neutral-50/90 dark:bg-neutral-800/70 [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/80 dark:border-neutral-700/70 [.amoled-mode_&]:border-white/12 hover:border-neutral-400/80 dark:hover:border-neutral-500 hover:bg-white dark:hover:bg-neutral-800 [.amoled-mode_&]:hover:bg-neutral-900 px-2 pt-1.5 pb-1 sm:px-3.5 sm:pt-2.5 sm:pb-2 [@media(max-height:560px)]:px-2 [@media(max-height:560px)]:py-1 transition-all active:scale-[0.99] cursor-pointer flex flex-col justify-between gap-0.5 shadow-2xs"
+      className="group h-full min-h-0 text-start rounded-2xl bg-neutral-50/90 dark:bg-neutral-800/70 [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/80 dark:border-neutral-700/70 [.amoled-mode_&]:border-white/12 hover:border-neutral-400/80 dark:hover:border-neutral-500 hover:bg-white dark:hover:bg-neutral-800 [.amoled-mode_&]:hover:bg-neutral-900 px-2 pt-1.5 pb-1 sm:px-3.5 sm:pt-2.5 sm:pb-2 [@media(max-height:560px)]:px-2 [@media(max-height:560px)]:py-1 transition-all active:scale-[0.99] cursor-pointer flex flex-col justify-between gap-0.5 shadow-2xs overflow-hidden"
     >
       {/* Colored Title & Dynamically Computed Status Subtitle */}
-      <div className="ps-2 sm:ps-5 [@media(max-height:560px)]:ps-1 min-w-0 shrink-0">
-        <h3
-          className="text-[11px] sm:text-[13.5px] [@media(max-height:560px)]:text-[10.5px] font-bold leading-tight truncate"
+      <div className="px-0.5 sm:px-1 min-w-0 w-full shrink-0 flex items-start justify-between gap-1">
+        <div className="min-w-0 flex-1">
+          <h3
+            className="text-[11px] sm:text-[13.5px] [@media(max-height:560px)]:text-[10.5px] font-bold leading-tight truncate"
+            style={{ color: item.accentHex }}
+          >
+            {displayName}
+          </h3>
+          <p
+            className="text-[10px] sm:text-xs [@media(max-height:560px)]:text-[9.5px] font-semibold tabular-nums leading-tight mt-0.5 truncate"
+            style={{ color: item.accentHex }}
+          >
+            {statusText}
+          </p>
+        </div>
+        <ArrowUpRight
+          className="w-3.5 h-3.5 shrink-0 mt-0.5 opacity-55 group-hover:opacity-100 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all"
           style={{ color: item.accentHex }}
-        >
-          {displayName}
-        </h3>
-        <p
-          className="text-[10px] sm:text-xs [@media(max-height:560px)]:text-[9.5px] font-semibold tabular-nums leading-tight mt-0.5 truncate"
-          style={{ color: item.accentHex }}
-        >
-          {statusText}
-        </p>
+        />
       </div>
 
       {/* 2016–2026 Line Chart with Y-ticks, 0% solid baseline, auto-computed callout box & terminal marker */}
@@ -342,6 +354,14 @@ const HouseholdLoanSubCard: React.FC<SubChartCardProps> = ({
           className="econ-svg-responsive econ-svg-subcard touch-none"
           onMouseMove={(e) => handleSvgPointerMove(e.clientX, e.currentTarget)}
           onMouseLeave={() => setHoveredIdx(null)}
+          onTouchStart={() => {
+            touchMovedRef.current = false;
+          }}
+          onTouchMove={(e) => {
+            touchMovedRef.current = true;
+            if (e.touches[0]) handleSvgPointerMove(e.touches[0].clientX, e.currentTarget);
+          }}
+          onTouchEnd={() => setHoveredIdx(null)}
         >
           {/* Y-Axis Ticks & Horizontal Gridlines */}
           {item.yTicks.map((tickVal) => {
@@ -538,7 +558,7 @@ export const HouseholdLoansModal: React.FC<HouseholdLoansModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={copy.title}
-        className="econ-modal-cq w-full max-w-3xl lg:max-w-5xl [@media(max-height:560px)]:max-w-6xl max-h-[calc(100dvh-0.8rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/90 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2.5 sm:p-4 [@media(max-height:560px)]:p-2.5 gap-1.5 sm:gap-2.5 [@media(max-height:560px)]:gap-1.5 animate-modal-sheet"
+        className="econ-modal-cq w-full max-w-3xl lg:max-w-5xl xl:max-w-6xl [@media(max-height:560px)]:max-w-6xl h-[min(860px,calc(100dvh-0.8rem-env(safe-area-inset-top)-env(safe-area-inset-bottom)))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/90 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2.5 sm:p-4 [@media(max-height:560px)]:p-2.5 gap-1.5 sm:gap-2.5 [@media(max-height:560px)]:gap-1.5 animate-modal-sheet"
       >
         {/* Header */}
         <div className="flex items-center justify-between gap-2 shrink-0">
@@ -558,14 +578,14 @@ export const HouseholdLoansModal: React.FC<HouseholdLoansModalProps> = ({
               disabled={isSyncing}
               title={isZh ? '实时同步数据' : 'Sync Live Data'}
               aria-label={isZh ? '实时同步数据' : 'Sync Live Data'}
-              className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-8 rounded-full flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
+              className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-8 rounded-xl flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
             >
               <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
             </button>
             <button
               type="button"
               onClick={onClose}
-              className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-8 rounded-full flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
+              className="w-8 h-8 sm:w-9 sm:h-9 [@media(max-height:560px)]:w-8 [@media(max-height:560px)]:h-8 rounded-xl flex items-center justify-center text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
               aria-label="Close"
             >
               <X className="w-4 h-4" />
