@@ -2,8 +2,11 @@ name: Auto Scrape 6 Opinions
 
 on:
   schedule:
-    - cron: '0 */4 * * *'
+    - cron: '17 */4 * * *'
   workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 permissions:
   contents: write
@@ -11,6 +14,7 @@ permissions:
 jobs:
   scrape:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
         with:
@@ -18,16 +22,33 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
-      - name: Run scraper & push to data branch
+
+      - name: Run scraper with backup & integrity guard
         run: |
+          set -e
+          git fetch origin data 2>/dev/null || true
           git checkout origin/data -- opinions.json 2>/dev/null || true
+
           node scripts/scrape.mjs
-          cp opinions.json /tmp/opinions.json
+
+          node -e '
+            const fs = require("fs");
+            const data = JSON.parse(fs.readFileSync("opinions.json", "utf8"));
+            if (!data || !Array.isArray(data.articles) || data.articles.length === 0) {
+              throw new Error("Invalid or empty articles array, aborting push to protect existing data branch.");
+            }
+            console.log("Verified opinions.json successfully. Articles count:", data.articles.length);
+          '
+
+          cp opinions.json /tmp/opinions.final.json
           git checkout --orphan data
           git rm -rf . 2>/dev/null || true
-          cp /tmp/opinions.json opinions.json
+          git clean -fd 2>/dev/null || true
+          cp /tmp/opinions.final.json opinions.json
+          ls -lh opinions.json
+
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@://github.com"
+          git config user.email "github-actions[bot]@https://github.com"
           git add opinions.json
-          git commit -m "chore: update opinions.json"
+          git diff --cached --quiet || git commit -m "chore: update opinions.json ($(date -u +'%Y-%m-%d %H:%M UTC'))"
           git push -f origin data
