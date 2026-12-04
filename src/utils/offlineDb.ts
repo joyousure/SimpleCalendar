@@ -1461,8 +1461,8 @@ function advanceOpinionsRefreshPage(force: boolean): { page: number; refreshCoun
     }
     const next = prev + 1;
     localStorage.setItem(OPINIONS_REFRESH_COUNT_KEY, String(next));
-    // Cycle across pages 1..5 on successive manual refreshes (1st -> page=1, 2nd -> page=2, ...)
-    const page = ((next - 1) % 5) + 1;
+    // Cycle across pages 1..10 on successive manual refreshes (1st -> page=1, 2nd -> page=2, ...)
+    const page = ((next - 1) % 10) + 1;
     return { page, refreshCount: next };
   } catch {
     return { page: 1, refreshCount: force ? 1 : 0 };

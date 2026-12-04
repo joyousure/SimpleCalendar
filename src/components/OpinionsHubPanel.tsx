@@ -577,7 +577,8 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
       if (res.archivePack?.articles) setArchivedArticles(res.archivePack.articles);
       if (res.livePack) setLivePack(res.livePack);
       if (res.engineSummary?.newlyAddedIds?.length) {
-        setLatestAddedIds(res.engineSummary.newlyAddedIds);
+        const added = res.engineSummary.newlyAddedIds;
+        setLatestAddedIds((prev) => [...added, ...prev.filter((id) => !added.includes(id))]);
       }
       const [updatedFtMap, report] = await Promise.all([
         loadOpinionsFullTextsMapIdb(),
