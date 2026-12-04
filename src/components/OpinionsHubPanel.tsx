@@ -34,6 +34,7 @@ import {
   loadOpinionsLiveCacheIdb,
   loadOpinionsFullTextsMapIdb,
   harvestLiveOpinionsIdb,
+  fetchAndCacheOpinionDetailIdb,
   cleanHtmlToParagraphs,
   loadOpinionsUserStateIdb,
   saveOpinionsUserStateIdb,
@@ -278,6 +279,7 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
   const [bookmarkedIds, setBookmarkedIds] = useState<string[]>([]);
   const [readIds, setReadIds] = useState<string[]>([]);
   const [isSyncingLive, setIsSyncingLive] = useState(false);
+  const [loadingArticleId, setLoadingArticleId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [showChannelBoard, setShowChannelBoard] = useState(false);
   const [confirmClearCache, setConfirmClearCache] = useState(false);
@@ -326,13 +328,18 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
       }
       hydratedRef.current = true;
 
-      // Silent background refresh of live feed across the 5 sources when network is reachable
+      // Silent background dual-engine sync (Cloud JSON + 5 domestic native sources)
       const res = await harvestLiveOpinionsIdb(false);
       if (!active) return;
       if (res.archivePack?.articles) setArchivedArticles(res.archivePack.articles);
       if (res.livePack) setLivePack(res.livePack);
-      const updatedReport = await getOfflineStorageReport();
-      if (active && updatedReport) setStorageReport(updatedReport);
+      const [updatedFtMap, updatedReport] = await Promise.all([
+        loadOpinionsFullTextsMapIdb(),
+        getOfflineStorageReport(),
+      ]);
+      if (!active) return;
+      if (updatedFtMap) setFullTextsMap(updatedFtMap);
+      if (updatedReport) setStorageReport(updatedReport);
     })();
     return () => {
       active = false;
@@ -448,12 +455,58 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
     );
   }, [filteredArticles, activeArticleIndex, allArticles, selectedArticleId]);
 
-  const handleSelectArticle = useCallback((art: OpinionArticle) => {
-    setSelectedArticleId(art.id);
-    setMobilePane('reader');
-    setShowTypographyPopover(false);
-    setReadIds((prev) => (prev.includes(art.id) ? prev : [...prev, art.id]));
-  }, []);
+  const hydrateArticleFullText = useCallback(
+    async (art: OpinionArticle, forceRefresh = false) => {
+      if (!art.sourceUrl) return;
+      const alreadyRich =
+        !forceRefresh &&
+        ((fullTextsMap[art.id]?.paragraphs?.length ?? 0) >= 3 ||
+          (Boolean(art.cleanHtml) && art.paragraphs.length >= 3));
+      if (alreadyRich) return;
+
+      setLoadingArticleId(art.id);
+      try {
+        const res = await fetchAndCacheOpinionDetailIdb(art, forceRefresh);
+        if (res.ok && res.fullTextMap) {
+          setFullTextsMap(res.fullTextMap);
+          if (res.updatedArticle) {
+            setLivePack((prev) => {
+              if (!prev) return prev;
+              const exists = prev.articles.some((x) => x.id === res.updatedArticle!.id);
+              if (!exists) return prev;
+              return {
+                ...prev,
+                articles: prev.articles.map((x) =>
+                  x.id === res.updatedArticle!.id ? res.updatedArticle! : x
+                ),
+              };
+            });
+          }
+          const updatedReport = await getOfflineStorageReport();
+          if (updatedReport) setStorageReport(updatedReport);
+          if (forceRefresh) {
+            onToast('已重新抓取并去噪完整原文');
+          }
+        } else if (forceRefresh) {
+          onToast('原文直连抓取暂不可用，保留当前离线正文');
+        }
+      } finally {
+        setLoadingArticleId((prev) => (prev === art.id ? null : prev));
+      }
+    },
+    [fullTextsMap, onToast]
+  );
+
+  const handleSelectArticle = useCallback(
+    (art: OpinionArticle) => {
+      setSelectedArticleId(art.id);
+      setMobilePane('reader');
+      setShowTypographyPopover(false);
+      setReadIds((prev) => (prev.includes(art.id) ? prev : [...prev, art.id]));
+      void hydrateArticleFullText(art, false);
+    },
+    [hydrateArticleFullText]
+  );
 
   // Reset scroll cleanly when switching articles (full body renders directly from static JSON cache)
   useEffect(() => {
@@ -516,12 +569,20 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
       const res = await harvestLiveOpinionsIdb(true);
       if (res.archivePack?.articles) setArchivedArticles(res.archivePack.articles);
       if (res.livePack) setLivePack(res.livePack);
-      const report = await getOfflineStorageReport();
+      const [updatedFtMap, report] = await Promise.all([
+        loadOpinionsFullTextsMapIdb(),
+        getOfflineStorageReport(),
+      ]);
+      if (updatedFtMap) setFullTextsMap(updatedFtMap);
       if (report) setStorageReport(report);
       if (res.ok) {
-        onToast(
-          `已刷新同步 6 大权威信源评论（共 ${res.livePack?.articles?.length || 0} 篇离线可读）`
-        );
+        const cloudCount = res.engineSummary?.cloudCount || 0;
+        const nativeCount = res.engineSummary?.nativeDomesticCount || 0;
+        const detail =
+          nativeCount > 0 || cloudCount > 0
+            ? `（云端 ${cloudCount} 篇 + 直连 ${nativeCount} 篇，累计 ${res.livePack?.articles?.length || 0} 篇离线可读）`
+            : `（共 ${res.livePack?.articles?.length || 0} 篇离线可读）`;
+        onToast(`已双引擎同步六大权威信源评论${detail}`);
       } else if (res.livePack?.articles?.length) {
         onToast(
           `网络受限，已读取本地${res.usedFallback === 'localStorage' ? '备用' : '离线'}缓存（${res.livePack.articles.length} 篇）`
@@ -1075,7 +1136,11 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
               </div>
 
               <div className="flex items-center gap-0.5 p-0.5 bg-stone-100/90 dark:bg-white/[0.06] rounded-lg shrink-0">
-                {(['all', '2026', '2025'] as YearFilter[]).map((yr) => (
+                {(
+                  (allArticles.some((a) => a.publishedAt.startsWith('2025'))
+                    ? ['all', '2026', '2025']
+                    : ['all', '2026']) as YearFilter[]
+                ).map((yr) => (
                   <button
                     key={yr}
                     type="button"
@@ -1586,7 +1651,13 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
                       )}
                     </header>
 
-                    {/* 2. ORIGINAL FULL-TEXT ARTICLE BODY (DIRECTLY RENDERED FROM CLEAN JSON) */}
+                    {/* 2. ORIGINAL FULL-TEXT ARTICLE BODY (DIRECTLY RENDERED FROM CLEAN CACHE / NATIVE FETCH) */}
+                    {loadingArticleId === activeArticle.id && (
+                      <div className="flex items-center gap-2 text-xs text-stone-500 dark:text-stone-400 py-1.5 px-3 rounded-lg bg-stone-100/80 dark:bg-white/[0.05]">
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        <span>正在直连采编并去噪完整原文，抓取后将自动缓存离线阅读...</span>
+                      </div>
+                    )}
                     <div
                       style={{ fontSize: `${readerPrefs.fontSize}px` }}
                       className={`space-y-5 text-stone-800 dark:text-stone-200 leading-[1.88] tracking-[0.01em] font-normal select-text ${bodyFontClass}`}
@@ -1700,15 +1771,30 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
                           {activeSourceMeta?.cadence || activeArticle.issueLabel}
                         </span>
                         {isSafeArticleUrl(activeArticle.sourceUrl) && (
-                          <a
-                            href={activeArticle.sourceUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-stone-800 dark:text-stone-200 hover:underline font-medium"
-                          >
-                            <span>查看原始发布页</span>
-                            <ExternalLink className="w-3 h-3" />
-                          </a>
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => void hydrateArticleFullText(activeArticle, true)}
+                              disabled={loadingArticleId === activeArticle.id}
+                              className="inline-flex items-center gap-1 text-stone-700 dark:text-stone-300 hover:underline font-medium cursor-pointer disabled:opacity-50"
+                            >
+                              <RefreshCw
+                                className={`w-3 h-3 ${
+                                  loadingArticleId === activeArticle.id ? 'animate-spin' : ''
+                                }`}
+                              />
+                              <span>重新抓取正文</span>
+                            </button>
+                            <a
+                              href={activeArticle.sourceUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-stone-800 dark:text-stone-200 hover:underline font-medium"
+                            >
+                              <span>查看原始发布页</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          </div>
                         )}
                       </div>
 

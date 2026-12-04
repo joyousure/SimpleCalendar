@@ -1405,67 +1405,256 @@ export function cleanHtmlToParagraphs(cleanHtml: string): string[] {
   }
 }
 
+async function saveOpinionsFullTextsBatchIdb(
+  articles: OpinionArticle[]
+): Promise<Record<string, OpinionFullTextEntry>> {
+  const current = await loadOpinionsFullTextsMapIdb();
+  let changed = false;
+  const next = { ...current };
+  const now = Date.now();
+
+  for (const art of articles) {
+    if (!art.id) continue;
+    const hasRichBody = art.paragraphs.length >= 2 || Boolean(art.cleanHtml);
+    if (!hasRichBody) continue;
+    const prev = next[art.id];
+    if (
+      !prev ||
+      art.paragraphs.length > prev.paragraphs.length ||
+      (!prev.cleanHtml && art.cleanHtml)
+    ) {
+      next[art.id] = {
+        paragraphs: art.paragraphs,
+        ...(art.cleanHtml ? { cleanHtml: art.cleanHtml } : prev?.cleanHtml ? { cleanHtml: prev.cleanHtml } : {}),
+        cachedAt: now,
+      };
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    await idbPut<ResourcePackRecord<Record<string, OpinionFullTextEntry>>>(
+      STORE_RESOURCE_PACKS,
+      {
+        id: OPINIONS_FULLTEXT_MAP_ID,
+        version: '2026.12.4-static-6src',
+        updatedAt: now,
+        itemCount: Object.keys(next).length,
+        payload: next,
+      }
+    );
+  }
+  return next;
+}
+
 export async function harvestLiveOpinionsIdb(force = false): Promise<{
   ok: boolean;
   archivePack: OpinionsOfflineArchivePack | null;
   livePack: OpinionsLiveCachePack | null;
   sourceUrl?: string;
   usedFallback?: 'indexeddb' | 'localStorage';
+  engineSummary?: {
+    cloudCount: number;
+    nativeDomesticCount: number;
+  };
 }> {
   try {
     await requestPersistentStorage();
   } catch {}
-  const archivePack = await syncAndLoadOpinionsArchiveIdb();
-  const existingLive = await loadOpinionsLiveCacheIdb();
-  const mod = await import('../data/opinionsArchivePack');
 
-  const urls = [OPINIONS_JSON_PRIMARY_URL, OPINIONS_JSON_BACKUP_URL];
-  const cacheBustSuffix = force ? `?_t=${Date.now()}` : '';
+  const [archivePack, existingLive, mod, scraperMod] = await Promise.all([
+    syncAndLoadOpinionsArchiveIdb(),
+    loadOpinionsLiveCacheIdb(),
+    import('../data/opinionsArchivePack'),
+    import('./opinionsNativeScraper'),
+  ]);
 
-  let syncedOk = false;
-  let syncedAt = Date.now();
-  let incomingRaw: unknown[] = [];
-  let succeededUrl: string | undefined;
-  let fetchLatencyMs = 0;
+  const {
+    normalizeSourceUrlKey,
+    isYear2026OrLater,
+    scrapeDomesticOpinionsConcurrent,
+    nativeFetchText,
+    paragraphsToSafeCleanHtml,
+  } = scraperMod;
 
-  for (const baseUrl of urls) {
-    const requestUrl = `${baseUrl}${cacheBustSuffix}`;
-    const t0 = Date.now();
-    try {
-      const res = await fetchWithTimeout(
-        requestUrl,
-        {
-          cache: 'no-store',
-          headers: { Accept: 'application/json' },
-        },
-        15000
-      );
-      if (!res.ok) continue;
-      const rawText = await res.text();
-      if (!rawText.trim().startsWith('{')) continue;
-      const json = JSON.parse(rawText) as {
-        ok?: boolean;
-        syncedAt?: number;
-        articles?: unknown[];
-      };
-      if (json.ok !== false && Array.isArray(json.articles)) {
-        syncedOk = true;
-        syncedAt = typeof json.syncedAt === 'number' && Number.isFinite(json.syncedAt)
-          ? json.syncedAt
-          : Date.now();
-        incomingRaw = json.articles;
-        succeededUrl = baseUrl;
-        fetchLatencyMs = Date.now() - t0;
-        break;
+  // Dual-Engine 1: Cloud JSON (GitHub raw + jsDelivr mirror for 《联合早报》 and cloud-cached sources)
+  const runCloudJsonEngine = async (): Promise<{
+    ok: boolean;
+    articles: OpinionArticle[];
+    syncedAt: number;
+    succeededUrl?: string;
+    latencyMs: number;
+  }> => {
+    const urls = [OPINIONS_JSON_PRIMARY_URL, OPINIONS_JSON_BACKUP_URL];
+    const cacheBustSuffix = force ? `?_t=${Date.now()}` : '';
+
+    for (const baseUrl of urls) {
+      const requestUrl = `${baseUrl}${cacheBustSuffix}`;
+      const t0 = Date.now();
+      try {
+        let rawText = '';
+        try {
+          const res = await fetchWithTimeout(
+            requestUrl,
+            {
+              cache: 'no-store',
+              headers: { Accept: 'application/json' },
+            },
+            15000
+          );
+          if (res.ok) {
+            rawText = await res.text();
+          }
+        } catch {
+          // Fallback to native CapacitorHttp if browser fetch fails in Android WebView
+          rawText = await nativeFetchText(requestUrl, {
+            accept: 'application/json,text/plain,*/*',
+            timeoutMs: 15000,
+          });
+        }
+
+        if (!rawText || !rawText.trim().startsWith('{')) continue;
+        const json = JSON.parse(rawText) as {
+          ok?: boolean;
+          syncedAt?: number;
+          articles?: unknown[];
+        };
+        if (json.ok === false || !Array.isArray(json.articles)) continue;
+
+        const syncedAt =
+          typeof json.syncedAt === 'number' && Number.isFinite(json.syncedAt)
+            ? json.syncedAt
+            : Date.now();
+
+        const normalized: OpinionArticle[] = [];
+        for (const raw of json.articles) {
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+          const r = raw as Record<string, unknown>;
+          const id = typeof r.id === 'string' ? r.id.trim().slice(0, 140) : '';
+          const rawSourceId = typeof r.sourceId === 'string' ? r.sourceId.trim() : '';
+          if (!id || !OPINIONS_ALLOWED_SOURCES.has(rawSourceId as OpinionSourceId)) continue;
+          const sourceId = rawSourceId as OpinionSourceId;
+          const sourceMeta = mod.OPINION_SOURCE_MAP[sourceId];
+          const title = typeof r.title === 'string' ? r.title.trim() : '';
+          if (!title) continue;
+
+          const rawDate = typeof r.publishedAt === 'string' ? r.publishedAt.trim() : '';
+          const publishedAt = /^\d{4}-\d{2}-\d{2}/.test(rawDate)
+            ? rawDate.slice(0, 10)
+            : new Date().toISOString().slice(0, 10);
+
+          const rawUrl = typeof r.sourceUrl === 'string' ? r.sourceUrl.trim() : '';
+          const sourceUrl = /^https?:\/\/[^\s"'<>]+$/i.test(rawUrl) ? rawUrl : undefined;
+
+          // Strictly discard 2025 & earlier articles
+          if (!isYear2026OrLater(publishedAt, sourceUrl, title)) continue;
+
+          const rawParagraphs = Array.isArray(r.paragraphs)
+            ? r.paragraphs
+                .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+                .map((p) => p.trim())
+            : [];
+          const incomingCleanHtml =
+            typeof r.cleanHtml === 'string' && r.cleanHtml.trim()
+              ? r.cleanHtml.trim()
+              : undefined;
+          const htmlParagraphs = incomingCleanHtml ? cleanHtmlToParagraphs(incomingCleanHtml) : [];
+          const paragraphs =
+            htmlParagraphs.length > rawParagraphs.length ? htmlParagraphs : rawParagraphs;
+          const safeCleanHtml =
+            paragraphs.length > 0 ? paragraphsToSafeCleanHtml(paragraphs) : undefined;
+
+          const summary =
+            typeof r.summary === 'string' && r.summary.trim()
+              ? r.summary.trim()
+              : (paragraphs[0] || title).slice(0, 260);
+
+          const keyTakeaways = Array.isArray(r.keyTakeaways)
+            ? r.keyTakeaways.filter(
+                (k): k is string => typeof k === 'string' && k.trim().length > 0
+              )
+            : undefined;
+
+          normalized.push({
+            id,
+            sourceId,
+            sourceName:
+              typeof r.sourceName === 'string' && r.sourceName.trim()
+                ? r.sourceName.trim()
+                : sourceMeta.name,
+            column:
+              typeof r.column === 'string' && r.column.trim()
+                ? r.column.trim()
+                : sourceMeta.columnLabel,
+            author:
+              typeof r.author === 'string' && r.author.trim()
+                ? r.author.trim()
+                : sourceMeta.name,
+            title,
+            publishedAt,
+            issueLabel:
+              typeof r.issueLabel === 'string' && r.issueLabel.trim()
+                ? r.issueLabel.trim()
+                : publishedAt,
+            tier: 'live_cache',
+            summary,
+            paragraphs,
+            ...(safeCleanHtml ? { cleanHtml: safeCleanHtml } : {}),
+            ...(keyTakeaways && keyTakeaways.length > 0 ? { keyTakeaways } : {}),
+            ...(sourceUrl ? { sourceUrl } : {}),
+            cachedAt: syncedAt,
+          });
+        }
+
+        return {
+          ok: true,
+          articles: normalized,
+          syncedAt,
+          succeededUrl: baseUrl,
+          latencyMs: Date.now() - t0,
+        };
+      } catch {
+        // Sequential fallback to jsDelivr mirror
       }
-    } catch {
-      // Sequential fallback to backup mirror
     }
-  }
 
-  if (!syncedOk) {
+    return { ok: false, articles: [], syncedAt: Date.now(), latencyMs: 0 };
+  };
+
+  // Dual-Engine 2: Native On-Device Direct Concurrent Scraping for 5 Domestic Outlets
+  const shouldRunDomesticEngine =
+    force ||
+    !existingLive ||
+    existingLive.articles.length === 0 ||
+    Date.now() - (existingLive.syncedAt || 0) > 45 * 60 * 1000;
+
+  const [cloudSettled, domesticSettled] = await Promise.allSettled([
+    runCloudJsonEngine(),
+    shouldRunDomesticEngine
+      ? scrapeDomesticOpinionsConcurrent()
+      : Promise.resolve({ articles: [], channelStatuses: [] }),
+  ]);
+
+  const cloudResult =
+    cloudSettled.status === 'fulfilled'
+      ? cloudSettled.value
+      : { ok: false, articles: [], syncedAt: Date.now(), latencyMs: 0 };
+  const domesticResult =
+    domesticSettled.status === 'fulfilled'
+      ? domesticSettled.value
+      : { articles: [], channelStatuses: [] };
+
+  const anyEngineSucceeded =
+    cloudResult.ok || domesticResult.articles.length > 0;
+
+  if (!anyEngineSucceeded) {
     if (existingLive && existingLive.articles.length > 0) {
-      return { ok: false, archivePack, livePack: existingLive, usedFallback: 'indexeddb' };
+      return {
+        ok: false,
+        archivePack,
+        livePack: existingLive,
+        usedFallback: 'indexeddb',
+      };
     }
     const lsFallback = loadOpinionsLocalStorageFallback();
     return {
@@ -1476,110 +1665,186 @@ export async function harvestLiveOpinionsIdb(force = false): Promise<{
     };
   }
 
-  const normalizedIncoming: OpinionArticle[] = [];
-  for (const raw of incomingRaw) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
-    const r = raw as Record<string, unknown>;
-    const id = typeof r.id === 'string' ? r.id.trim().slice(0, 140) : '';
-    const rawSourceId = typeof r.sourceId === 'string' ? r.sourceId.trim() : '';
-    if (!id || !OPINIONS_ALLOWED_SOURCES.has(rawSourceId as OpinionSourceId)) continue;
-    const sourceId = rawSourceId as OpinionSourceId;
-    const sourceMeta = mod.OPINION_SOURCE_MAP[sourceId];
-    const title = typeof r.title === 'string' ? r.title.trim() : '';
-    if (!title) continue;
+  // Merge & deduplicate by normalized sourceUrl (fallback to id if sourceUrl missing)
+  // Discard pre-2026 articles cleanly from live stream
+  const mergedByKey = new Map<string, OpinionArticle>();
 
-    const rawDate = typeof r.publishedAt === 'string' ? r.publishedAt.trim() : '';
-    const publishedAt = /^\d{4}-\d{2}-\d{2}/.test(rawDate)
-      ? rawDate.slice(0, 10)
-      : new Date().toISOString().slice(0, 10);
+  const upsertDeduplicated = (incoming: OpinionArticle) => {
+    if (!OPINIONS_ALLOWED_SOURCES.has(incoming.sourceId)) return;
+    if (!isYear2026OrLater(incoming.publishedAt, incoming.sourceUrl, incoming.title)) return;
 
-    const cleanHtml = typeof r.cleanHtml === 'string' && r.cleanHtml.trim() ? r.cleanHtml.trim() : undefined;
-    const rawParagraphs = Array.isArray(r.paragraphs)
-      ? r.paragraphs.filter((p): p is string => typeof p === 'string' && p.trim().length > 0).map((p) => p.trim())
-      : [];
-    const htmlParagraphs = cleanHtml ? cleanHtmlToParagraphs(cleanHtml) : [];
-    const paragraphs = htmlParagraphs.length > rawParagraphs.length ? htmlParagraphs : rawParagraphs;
+    const dedupKey = normalizeSourceUrlKey(incoming.sourceUrl) || `id:${incoming.id}`;
+    const prev = mergedByKey.get(dedupKey);
+    if (!prev) {
+      mergedByKey.set(dedupKey, incoming);
+      return;
+    }
 
-    const summary =
-      typeof r.summary === 'string' && r.summary.trim()
-        ? r.summary.trim()
-        : (paragraphs[0] || title).slice(0, 260);
+    const incomingRichness =
+      incoming.paragraphs.length + (incoming.cleanHtml ? 3 : 0);
+    const prevRichness = prev.paragraphs.length + (prev.cleanHtml ? 3 : 0);
 
-    const keyTakeaways = Array.isArray(r.keyTakeaways)
-      ? r.keyTakeaways.filter((k): k is string => typeof k === 'string' && k.trim().length > 0)
-      : undefined;
+    const bestParagraphs =
+      incoming.paragraphs.length >= prev.paragraphs.length
+        ? incoming.paragraphs
+        : prev.paragraphs;
+    const bestCleanHtml =
+      incomingRichness >= prevRichness
+        ? incoming.cleanHtml || prev.cleanHtml
+        : prev.cleanHtml || incoming.cleanHtml;
 
-    const rawUrl = typeof r.sourceUrl === 'string' ? r.sourceUrl.trim() : '';
-    const sourceUrl = /^https?:\/\/[^\s"'<>]+$/i.test(rawUrl) ? rawUrl : undefined;
-
-    normalizedIncoming.push({
-      id,
-      sourceId,
-      sourceName:
-        typeof r.sourceName === 'string' && r.sourceName.trim()
-          ? r.sourceName.trim()
-          : sourceMeta.name,
-      column:
-        typeof r.column === 'string' && r.column.trim()
-          ? r.column.trim()
-          : sourceMeta.columnLabel,
-      author: typeof r.author === 'string' && r.author.trim() ? r.author.trim() : sourceMeta.name,
-      title,
-      publishedAt,
-      issueLabel:
-        typeof r.issueLabel === 'string' && r.issueLabel.trim()
-          ? r.issueLabel.trim()
-          : publishedAt,
-      tier: 'live_cache',
-      summary,
-      paragraphs,
-      ...(cleanHtml ? { cleanHtml } : {}),
-      ...(keyTakeaways && keyTakeaways.length > 0 ? { keyTakeaways } : {}),
-      ...(sourceUrl ? { sourceUrl } : {}),
-      cachedAt: syncedAt,
+    mergedByKey.set(dedupKey, {
+      ...prev,
+      ...incoming,
+      // Preserve existing ID so user bookmarks/read history stay linked
+      id: prev.id,
+      paragraphs: bestParagraphs,
+      ...(bestCleanHtml ? { cleanHtml: bestCleanHtml } : {}),
+      summary:
+        incoming.summary && incoming.summary.length >= prev.summary.length
+          ? incoming.summary
+          : prev.summary,
+      cachedAt: Math.max(prev.cachedAt || 0, incoming.cachedAt || Date.now()),
     });
+  };
+
+  for (const oldArt of existingLive?.articles || []) {
+    upsertDeduplicated(oldArt);
+  }
+  for (const cloudArt of cloudResult.articles) {
+    upsertDeduplicated(cloudArt);
+  }
+  for (const nativeArt of domesticResult.articles) {
+    upsertDeduplicated(nativeArt);
   }
 
   try {
-    const liveMap = new Map<string, OpinionArticle>();
-    (existingLive?.articles || []).forEach((a) => liveMap.set(a.id, a));
-    for (const art of normalizedIncoming) {
-      liveMap.set(art.id, art);
-    }
-
-    const mergedLive = Array.from(liveMap.values()).sort((a, b) =>
+    const mergedLive = Array.from(mergedByKey.values()).sort((a, b) =>
       b.publishedAt.localeCompare(a.publishedAt)
     );
+    const nowSyncedAt = Math.max(Date.now(), cloudResult.syncedAt || 0);
 
-    const fetchedCounts = new Map<OpinionSourceId, number>();
-    for (const art of normalizedIncoming) {
-      fetchedCounts.set(art.sourceId, (fetchedCounts.get(art.sourceId) || 0) + 1);
+    const freshCounts = new Map<OpinionSourceId, number>();
+    for (const art of [...cloudResult.articles, ...domesticResult.articles]) {
+      freshCounts.set(art.sourceId, (freshCounts.get(art.sourceId) || 0) + 1);
     }
+
+    const domesticStatusMap = new Map(
+      domesticResult.channelStatuses.map((s) => [s.sourceId, s])
+    );
+
     const channelStatuses: OpinionsLiveCachePack['channelStatuses'] = mod.OPINION_SOURCES.map(
       (src) => {
-        const fetchedCount = fetchedCounts.get(src.id) || 0;
+        const domStatus = domesticStatusMap.get(src.id);
+        const fetchedCount = freshCounts.get(src.id) || 0;
         return {
           sourceId: src.id,
           sourceName: src.name,
-          ok: fetchedCount > 0 || normalizedIncoming.length > 0,
+          ok: domStatus ? domStatus.ok || fetchedCount > 0 : fetchedCount > 0,
           fetchedCount,
-          latencyMs: fetchLatencyMs,
+          latencyMs: domStatus?.latencyMs || cloudResult.latencyMs,
         };
       }
     );
 
     const livePack: OpinionsLiveCachePack = {
       version: mod.OPINIONS_ARCHIVE_VERSION,
-      syncedAt,
+      syncedAt: nowSyncedAt,
       articles: mergedLive,
       channelStatuses,
     };
-    await saveOpinionsLiveCacheIdb(livePack);
 
-    return { ok: true, archivePack, livePack, sourceUrl: succeededUrl };
+    await Promise.all([
+      saveOpinionsLiveCacheIdb(livePack),
+      saveOpinionsFullTextsBatchIdb(mergedLive),
+    ]);
+
+    return {
+      ok: true,
+      archivePack,
+      livePack,
+      sourceUrl: cloudResult.succeededUrl,
+      engineSummary: {
+        cloudCount: cloudResult.articles.length,
+        nativeDomesticCount: domesticResult.articles.length,
+      },
+    };
   } catch {
     return { ok: false, archivePack, livePack: existingLive };
   }
+}
+
+/**
+ * Fetches and denoises a single article's full body on card click using `nativeFetchText`,
+ * then caches the denoised paragraphs & sanitized HTML into IndexedDB (`opinions_article_fulltexts_v1` & live cache).
+ */
+export async function fetchAndCacheOpinionDetailIdb(
+  article: OpinionArticle,
+  forceRefresh = false
+): Promise<{
+  ok: boolean;
+  fromCache: boolean;
+  fullTextMap?: Record<string, OpinionFullTextEntry>;
+  updatedArticle?: OpinionArticle;
+}> {
+  const existingMap = await loadOpinionsFullTextsMapIdb();
+  const cached = existingMap[article.id];
+  if (!forceRefresh && cached && cached.paragraphs.length >= 3) {
+    return { ok: true, fromCache: true, fullTextMap: existingMap };
+  }
+
+  const { fetchOpinionDetailNative } = await import('./opinionsNativeScraper');
+  const detail = await fetchOpinionDetailNative(article);
+  if (!detail || detail.paragraphs.length < 2) {
+    return { ok: false, fromCache: false };
+  }
+
+  const fullTextMap = await saveOpinionFullTextIdb(
+    article.id,
+    detail.paragraphs,
+    detail.cleanHtml
+  );
+
+  const updatedArticle: OpinionArticle = {
+    ...article,
+    paragraphs: detail.paragraphs,
+    cleanHtml: detail.cleanHtml,
+    ...(detail.publishedAt ? { publishedAt: detail.publishedAt } : {}),
+    ...(detail.author ? { author: detail.author } : {}),
+    summary:
+      article.summary && article.summary.length >= 40
+        ? article.summary
+        : detail.paragraphs[0]?.slice(0, 200) || article.title,
+    cachedAt: Date.now(),
+  };
+
+  // Also keep opinions_live_cache_v1 enriched so offline backup & list show full text state
+  try {
+    const existingLive = await loadOpinionsLiveCacheIdb();
+    if (existingLive && Array.isArray(existingLive.articles)) {
+      let matched = false;
+      const nextArticles = existingLive.articles.map((item) => {
+        if (item.id === article.id) {
+          matched = true;
+          return updatedArticle;
+        }
+        return item;
+      });
+      if (matched) {
+        await saveOpinionsLiveCacheIdb({
+          ...existingLive,
+          articles: nextArticles,
+        });
+      }
+    }
+  } catch {}
+
+  return {
+    ok: true,
+    fromCache: false,
+    fullTextMap,
+    updatedArticle,
+  };
 }
 
 export async function loadOpinionsUserStateIdb(): Promise<OpinionsUserStatePayload | null> {
