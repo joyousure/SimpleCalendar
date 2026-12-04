@@ -16,6 +16,26 @@ function escapeHtml(text) {
     .replace(/'/g, '&#39;');
 }
 
+function normalizeUrlKey(rawUrl) {
+  if (!rawUrl) return '';
+  try {
+    const u = new URL(rawUrl.trim());
+    const host = u.hostname.toLowerCase().replace(/^www\./, '').replace(/zaobao\.com\.sg$/, 'zaobao.com');
+    const path = u.pathname.replace(/\/+$/, '') || '/';
+    return `${host}${path}`;
+  } catch {
+    return String(rawUrl).trim().toLowerCase();
+  }
+}
+
+function normalizeTitleKey(rawTitle) {
+  return String(rawTitle || '')
+    .replace(/^(?:早报社论|社论|【?瞭望评】?|一财社论|编者按|浙江宣传)[:：\s]*/i, '')
+    .replace(/[\s\-—:：·,，.。!！?？“”"‘’'《》()（）[\]【】、/]+/g, '')
+    .trim()
+    .toLowerCase();
+}
+
 function isYear2026OrLater(publishedAt, url, title) {
   const combined = `${publishedAt || ''} ${url || ''} ${title || ''}`;
   if (/(?:^|[^\d])(2020|2021|2022|2023|2024|2025)(?:[-_/年第.]|$)/.test(combined)) {
@@ -45,7 +65,12 @@ async function fetchDirect(url, referer) {
     Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8',
     'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
   };
-  if (referer) headers.Referer = referer;
+  if (referer) {
+    headers.Referer = referer;
+    try {
+      headers.Origin = new URL(referer).origin;
+    } catch {}
+  }
   const res = await fetch(url, { headers, signal: AbortSignal.timeout(12000) });
   if (!res.ok) throw new Error('HTTP ' + res.status);
   const buf = Buffer.from(await res.arrayBuffer());
@@ -70,8 +95,9 @@ function cleanTextToParagraphs(raw, isMarkdown = false) {
   if (!isMarkdown) {
     text = text
       .replace(/<(script|style|nav|header|footer|aside|noscript|iframe|svg|figure|figcaption)\b[^>]*>[\s\S]*?<\/\1>/gi, '\n')
-      .replace(/<\/(p|div|h1|h2|h3|h4|blockquote|li|tr)>/gi, '\n')
       .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(p|div|h1|h2|h3|h4|blockquote|li|tr|section|article)>/gi, '\n')
+      .replace(/<(p|div|li)\b[^>]*>/gi, '\n')
       .replace(/<[^>]+>/g, '');
   }
   const lines = text
@@ -87,7 +113,7 @@ function cleanTextToParagraphs(raw, isMarkdown = false) {
     if (!t) continue;
     if (TAIL_STOP.test(t)) break;
     if (paragraphs.length < 3 && t.length < 45 && HEAD_NOISE.test(t)) continue;
-    if (t.length >= 12 && !seen.has(t)) {
+    if (t.length >= 10 && !seen.has(t)) {
       seen.add(t);
       paragraphs.push(t);
     }
@@ -97,15 +123,19 @@ function cleanTextToParagraphs(raw, isMarkdown = false) {
 
 function extractLinks(content, baseUrl, matchRe, excludeRe) {
   const found = [];
-  const seen = new Set();
+  const seenUrl = new Set();
+  const seenTitle = new Set();
   const push = (href, rawTitle) => {
     let fullUrl = '';
     try { fullUrl = new URL(href, baseUrl).href; } catch {}
-    const title = String(rawTitle || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').replace(/^(?:【?瞭望评】?|社论[:：])\s*/, '').trim();
+    const title = String(rawTitle || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').replace(/^(?:【?瞭望评】?|社论[:：]|早报社论[:：]?)\s*/, '').trim();
     if (!fullUrl || (excludeRe && excludeRe.test(fullUrl)) || !matchRe.test(fullUrl + ' ' + title)) return;
     if (!isYear2026OrLater(undefined, fullUrl, title)) return;
-    if (title.length < 8 || title.length > 100 || seen.has(fullUrl)) return;
-    seen.add(fullUrl);
+    const uKey = normalizeUrlKey(fullUrl);
+    const tKey = normalizeTitleKey(title);
+    if (title.length < 7 || title.length > 110 || seenUrl.has(uKey) || (tKey && seenTitle.has(tKey))) return;
+    seenUrl.add(uKey);
+    if (tKey) seenTitle.add(tKey);
     found.push({ url: fullUrl, title });
   };
 
@@ -113,7 +143,7 @@ function extractLinks(content, baseUrl, matchRe, excludeRe) {
   const htmlRe = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   while ((m = htmlRe.exec(content))) push(m[1], m[2]);
 
-  const mdRe = /\[([^\]]{8,100})\]\((https?:\/\/[^\s)]+)\)/g;
+  const mdRe = /\[([^\]]{8,110})\]\((https?:\/\/[^\s)]+)\)/g;
   while ((m = mdRe.exec(content))) push(m[2], m[1]);
 
   return found;
@@ -129,24 +159,40 @@ async function fetchDetailParagraphs(url, referer) {
   return { paragraphs: cleanTextToParagraphs(md, true), mode: 'reader', raw: md };
 }
 
-async function scanSource(listUrl, sourceId, sourceName, column, author, matchRe, excludeRe, referer) {
-  let links = [];
+async function scanSource(listUrl, sourceId, sourceName, column, author, matchRe, excludeRe, referer, maxItems = 10) {
+  const entryUrls = Array.isArray(listUrl) ? listUrl : [listUrl];
+  const links = [];
+  const seenUrl = new Set();
+  const seenTitle = new Set();
   let listMode = 'direct';
-  try {
-    const html = await fetchDirect(listUrl, referer);
-    links = extractLinks(html, listUrl, matchRe, excludeRe);
-  } catch {}
 
-  if (links.length === 0) {
-    const md = await fetchViaReader(listUrl);
-    links = extractLinks(md, listUrl, matchRe, excludeRe);
-    listMode = 'reader';
+  for (const url of entryUrls) {
+    let found = [];
+    try {
+      const html = await fetchDirect(url, referer);
+      found = extractLinks(html, url, matchRe, excludeRe);
+    } catch {}
+    if (found.length === 0) {
+      try {
+        const md = await fetchViaReader(url);
+        found = extractLinks(md, url, matchRe, excludeRe);
+        listMode = 'reader';
+      } catch {}
+    }
+    for (const lk of found) {
+      const uKey = normalizeUrlKey(lk.url);
+      const tKey = normalizeTitleKey(lk.title);
+      if (seenUrl.has(uKey) || (tKey && seenTitle.has(tKey))) continue;
+      seenUrl.add(uKey);
+      if (tKey) seenTitle.add(tKey);
+      links.push(lk);
+    }
   }
 
   const items = [];
-  for (const lk of links.slice(0, 6)) {
+  for (const lk of links.slice(0, maxItems + 2)) {
     try {
-      const { paragraphs, raw } = await fetchDetailParagraphs(lk.url, referer || listUrl);
+      const { paragraphs, raw } = await fetchDetailParagraphs(lk.url, referer || entryUrls[0]);
       const publishedAt = extractPublishedDate(lk.url, raw);
       if (!isYear2026OrLater(publishedAt, lk.url, lk.title)) continue;
       if (paragraphs.length >= 2) {
@@ -164,6 +210,7 @@ async function scanSource(listUrl, sourceId, sourceName, column, author, matchRe
           cleanHtml: paragraphs.map((p) => '<p>' + escapeHtml(p) + '</p>').join(''),
           sourceUrl: lk.url,
         });
+        if (items.length >= maxItems) break;
       }
     } catch {}
   }
@@ -172,14 +219,14 @@ async function scanSource(listUrl, sourceId, sourceName, column, author, matchRe
 
 async function fetchLifeweek() {
   let content = '';
-  try { content = await fetchDirect('https://www.lifeweek.com.cn', 'https://www.lifeweek.com.cn'); } catch {}
+  try { content = await fetchDirect('https://www.lifeweek.com.cn', 'https://www.lifeweek.com.cn/'); } catch {}
   if (!content.includes('/article/')) content = await fetchViaReader('https://www.lifeweek.com.cn');
-  const ids = [...new Set([...content.matchAll(/lifeweek\.com\.cn\/article\/(\d+)/gi)].map((m) => m[1]))].slice(0, 6);
+  const ids = [...new Set([...content.matchAll(/lifeweek\.com\.cn\/article\/(\d+)/gi)].map((m) => m[1]))].slice(0, 10);
   const items = [];
   for (const id of ids) {
     const articleUrl = 'https://www.lifeweek.com.cn/article/' + id;
     try {
-      const j = JSON.parse(await fetchDirect('https://www.lifeweek.com.cn/api/article/' + id, 'https://www.lifeweek.com.cn'));
+      const j = JSON.parse(await fetchDirect('https://www.lifeweek.com.cn/api/article/' + id, 'https://www.lifeweek.com.cn/'));
       const mod = j.model || {};
       const publishedAt = extractPublishedDate(articleUrl, String(mod.publishTime || mod.createTime || ''));
       if (!isYear2026OrLater(publishedAt, articleUrl, mod.title)) continue;
@@ -203,7 +250,7 @@ async function fetchLifeweek() {
       }
     } catch {}
     try {
-      const { paragraphs, raw } = await fetchDetailParagraphs(articleUrl, 'https://www.lifeweek.com.cn');
+      const { paragraphs, raw } = await fetchDetailParagraphs(articleUrl, 'https://www.lifeweek.com.cn/');
       const publishedAt = extractPublishedDate(articleUrl, raw);
       if (!isYear2026OrLater(publishedAt, articleUrl)) continue;
       if (paragraphs.length >= 2) {
@@ -229,33 +276,34 @@ async function fetchLifeweek() {
 
 async function fetchYicai() {
   let rows = [];
-  try {
-    const j1 = JSON.parse(await fetchDirect('https://www.yicai.com/api/ajax/getlistbycid?cid=15&page=1&pagesize=25', 'https://www.yicai.com/'));
-    rows = (j1.data?.data || (Array.isArray(j1.data) ? j1.data : [])).map((r) => ({
-      id: r.newsid || r.NewsID,
-      title: r.newstitle || r.NewsTitle,
-      notes: r.newsnotes || r.NewsNotes,
-      author: r.creatername || r.Author,
-      pub: r.CreationDate || r.CreateDate || '',
-      url: 'https://www.yicai.com/news/' + (r.newsid || r.NewsID) + '.html',
-    }));
-  } catch {}
-  if (!rows.length) {
+  const endpoints = [
+    'https://www.yicai.com/api/ajax/getjuhelist?action=news&page=1&pagesize=30',
+    'https://www.yicai.com/api/ajax/getlatest?page=1&pagesize=30',
+    'https://www.yicai.com/api/ajax/getlistbycid?cid=15&page=1&pagesize=25',
+  ];
+  for (const ep of endpoints) {
     try {
-      const j2 = JSON.parse(await fetchDirect('https://www.yicai.com/api/ajax/getlatest?page=1&pagesize=30', 'https://www.yicai.com/'));
-      rows = (Array.isArray(j2) ? j2 : j2.data || []).map((r) => ({
-        id: r.NewsID || r.newsid,
-        title: r.NewsTitle || r.newstitle,
-        notes: r.NewsNotes || r.newsnotes,
-        author: r.Author || r.creatername,
-        pub: r.CreationDate || r.CreateDate || '',
-        url: (r.url || '').startsWith('http') ? r.url : 'https://www.yicai.com' + (r.url || '/news/' + (r.NewsID || r.newsid) + '.html'),
-      }));
+      const parsed = JSON.parse(await fetchDirect(ep, 'https://www.yicai.com/'));
+      const arr = Array.isArray(parsed) ? parsed : parsed.data?.data || parsed.data || [];
+      for (const r of arr) {
+        const id = r.newsid || r.NewsID;
+        const title = r.newstitle || r.NewsTitle;
+        if (!id || !title) continue;
+        rows.push({
+          id,
+          title,
+          notes: r.newsnotes || r.NewsNotes,
+          author: r.creatername || r.Author,
+          pub: r.CreationDate || r.CreateDate || '',
+          url: (r.url || '').startsWith('http') ? r.url : 'https://www.yicai.com' + (r.url || '/news/' + id + '.html'),
+        });
+      }
     } catch {}
   }
-  const picked = rows.filter((r) => /编者按|社论|评论/.test((r.title || '') + ' ' + (r.notes || '')));
+
+  const picked = rows.filter((r) => /编者按|社论|评论|观察/.test((r.title || '') + ' ' + (r.notes || '')));
   const items = [];
-  for (const r of (picked.length ? picked : rows).slice(0, 6)) {
+  for (const r of (picked.length >= 6 ? picked : rows).slice(0, 12)) {
     if (!isYear2026OrLater(r.pub, r.url, r.title)) continue;
     try {
       const { paragraphs, raw } = await fetchDetailParagraphs(r.url, 'https://www.yicai.com/');
@@ -276,6 +324,7 @@ async function fetchYicai() {
           cleanHtml: paragraphs.map((p) => '<p>' + escapeHtml(p) + '</p>').join(''),
           sourceUrl: r.url,
         });
+        if (items.length >= 10) break;
       }
     } catch {}
   }
@@ -291,26 +340,38 @@ async function main() {
     }
   } catch {}
 
+  const ts = Date.now();
   const tasks = [
-    ['qiushi', () => scanSource('https://www.qstheory.cn/dukan/qs/index.htm', 'qiushi', '《求是》', '本刊编辑部', '本刊编辑部', /dukan\/qs\/.*c_\d+\.htm|yaowen.*c_\d+\.htm/i, /\/202[0-5]/i, 'https://www.qstheory.cn/')],
-    ['zjxc', () => scanSource('https://zjnews.zjol.com.cn/zjxc/index.shtml', 'zjxc', '浙江宣传', '浙江宣传', '浙江宣传', /浙江宣传|zjol\.com\.cn.*\/2026.*\.(?:s?html)/i, /\/202[0-5]/i, 'https://zjnews.zjol.com.cn/')],
-    ['zaobao', () => scanSource('https://www.zaobao.com/forum/editorial', 'zaobao', '《联合早报》', '早报社论', '联合早报社论', /zaobao\.com\/forum\/editorial\/story/i, /\/forum\/editorial\/?$|\/202[0-5]/i, 'https://www.zaobao.com')],
+    ['qiushi', () => scanSource([`https://www.qstheory.cn/?_t=${ts}`, `https://www.qstheory.cn/dukan/qs/index.htm?_t=${ts}`], 'qiushi', '《求是》', '本刊编辑部', '本刊编辑部', /dukan|yaowen|c_\d+\.htm|\/c\.html|\d{4}[-/]\d{2}.*\.htm/i, /\/202[0-5]|index\.htm/i, 'https://www.qstheory.cn/', 10)],
+    ['zjxc', () => scanSource(`https://zjnews.zjol.com.cn/zjxc/index.shtml?_t=${ts}`, 'zjxc', '浙江宣传', '浙江宣传', '浙江宣传', /浙江宣传|zjol\.com\.cn.*\/2026.*\.(?:s?html)/i, /\/202[0-5]/i, 'https://zjnews.zjol.com.cn/', 8)],
+    ['zaobao', () => scanSource([`https://www.zaobao.com/forum/editorial?_t=${ts}`, `https://www.zaobao.com/forum/editorial?page=1&_t=${ts}`, `https://www.zaobao.com/forum/commentary?_t=${ts}`], 'zaobao', '《联合早报》', '早报社论', '联合早报社论', /zaobao\.com(?:\.sg)?\/forum\/(?:editorial|commentary)\/story/i, /\/forum\/(?:editorial|commentary)\/?$|\/202[0-5]/i, 'https://www.zaobao.com', 10)],
     ['lifeweek', fetchLifeweek],
-    ['liaowang', () => scanSource('https://lw.news.cn/', 'liaowang', '《瞭望》', '瞭望评', '瞭望周刊社', /lw\.(?:news\.cn|xinhuanet\.com).*\.htm|瞭望评/i, /\/202[0-5]/i, 'https://lw.news.cn/')],
+    ['liaowang', () => scanSource(`https://lw.news.cn/?_t=${ts}`, 'liaowang', '《瞭望》', '瞭望评', '瞭望周刊社', /lw\.(?:news\.cn|xinhuanet\.com).*\.htm|瞭望评/i, /\/202[0-5]/i, 'https://lw.news.cn/', 8)],
     ['yicai', fetchYicai],
   ];
 
   const merged = [];
+  const seenUrl = new Set();
+  const seenTitle = new Set();
   const channelStatuses = [];
 
   for (const [sid, fn] of tasks) {
     try {
       const res = await fn();
       const fresh = Array.isArray(res?.items) ? res.items : [];
-      const finalItems = fresh.length ? fresh : prevArticles.filter((a) => a.sourceId === sid);
-      merged.push(...finalItems);
-      channelStatuses.push({ sourceId: sid, ok: finalItems.length > 0, count: finalItems.length, mode: res?.listMode || 'unknown', linksFound: res?.linkCount || 0 });
-      console.log('[' + sid + '] links=' + (res?.linkCount || 0) + ', fetched=' + fresh.length + ', mode=' + res?.listMode);
+      const candidateItems = fresh.length ? fresh : prevArticles.filter((a) => a.sourceId === sid);
+      const uniqueItems = [];
+      for (const art of candidateItems) {
+        const uKey = normalizeUrlKey(art.sourceUrl);
+        const tKey = normalizeTitleKey(art.title);
+        if ((uKey && seenUrl.has(uKey)) || (tKey && seenTitle.has(tKey))) continue;
+        if (uKey) seenUrl.add(uKey);
+        if (tKey) seenTitle.add(tKey);
+        uniqueItems.push(art);
+      }
+      merged.push(...uniqueItems);
+      channelStatuses.push({ sourceId: sid, ok: uniqueItems.length > 0, count: uniqueItems.length, mode: res?.listMode || 'unknown', linksFound: res?.linkCount || 0 });
+      console.log('[' + sid + '] links=' + (res?.linkCount || 0) + ', fetched=' + uniqueItems.length + ', mode=' + res?.listMode);
     } catch (err) {
       const fallback = prevArticles.filter((a) => a.sourceId === sid);
       merged.push(...fallback);

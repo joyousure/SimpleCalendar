@@ -280,6 +280,7 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
   const [readIds, setReadIds] = useState<string[]>([]);
   const [isSyncingLive, setIsSyncingLive] = useState(false);
   const [loadingArticleId, setLoadingArticleId] = useState<string | null>(null);
+  const [latestAddedIds, setLatestAddedIds] = useState<string[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [showChannelBoard, setShowChannelBoard] = useState(false);
   const [confirmClearCache, setConfirmClearCache] = useState(false);
@@ -394,10 +395,16 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
         }
       }
     });
-    return Array.from(map.values()).sort((a, b) =>
-      b.publishedAt.localeCompare(a.publishedAt)
-    );
-  }, [archivedArticles, livePack, fullTextsMap]);
+    const newIdSet = new Set(latestAddedIds);
+    return Array.from(map.values()).sort((a, b) => {
+      const aNew = newIdSet.has(a.id) ? 1 : 0;
+      const bNew = newIdSet.has(b.id) ? 1 : 0;
+      if (aNew !== bNew) return bNew - aNew;
+      const dateCmp = b.publishedAt.localeCompare(a.publishedAt);
+      if (dateCmp !== 0) return dateCmp;
+      return (b.cachedAt || 0) - (a.cachedAt || 0);
+    });
+  }, [archivedArticles, livePack, fullTextsMap, latestAddedIds]);
 
   const counts = useMemo(() => {
     let archived = 0;
@@ -569,6 +576,9 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
       const res = await harvestLiveOpinionsIdb(true);
       if (res.archivePack?.articles) setArchivedArticles(res.archivePack.articles);
       if (res.livePack) setLivePack(res.livePack);
+      if (res.engineSummary?.newlyAddedIds?.length) {
+        setLatestAddedIds(res.engineSummary.newlyAddedIds);
+      }
       const [updatedFtMap, report] = await Promise.all([
         loadOpinionsFullTextsMapIdb(),
         getOfflineStorageReport(),
@@ -576,13 +586,14 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
       if (updatedFtMap) setFullTextsMap(updatedFtMap);
       if (report) setStorageReport(report);
       if (res.ok) {
-        const cloudCount = res.engineSummary?.cloudCount || 0;
-        const nativeCount = res.engineSummary?.nativeDomesticCount || 0;
-        const detail =
-          nativeCount > 0 || cloudCount > 0
-            ? `（云端 ${cloudCount} 篇 + 直连 ${nativeCount} 篇，累计 ${res.livePack?.articles?.length || 0} 篇离线可读）`
-            : `（共 ${res.livePack?.articles?.length || 0} 篇离线可读）`;
-        onToast(`已双引擎同步六大权威信源评论${detail}`);
+        const page = res.engineSummary?.page || 1;
+        const newAdded = res.engineSummary?.newAddedCount ?? 0;
+        const total = res.livePack?.articles?.length || 0;
+        onToast(
+          newAdded > 0
+            ? `第 ${page} 页增量同步完成：新增 ${newAdded} 篇不重复评论，共 ${total} 篇离线可读`
+            : `第 ${page} 页已去重核验，当前共 ${total} 篇最新评论离线可读`
+        );
       } else if (res.livePack?.articles?.length) {
         onToast(
           `网络受限，已读取本地${res.usedFallback === 'localStorage' ? '备用' : '离线'}缓存（${res.livePack.articles.length} 篇）`

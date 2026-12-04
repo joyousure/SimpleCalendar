@@ -1447,7 +1447,32 @@ async function saveOpinionsFullTextsBatchIdb(
   return next;
 }
 
-export async function harvestLiveOpinionsIdb(force = false): Promise<{
+const OPINIONS_REFRESH_COUNT_KEY = 'smartcal_opinions_refresh_count_v1';
+
+function advanceOpinionsRefreshPage(force: boolean): { page: number; refreshCount: number } {
+  if (typeof localStorage === 'undefined') {
+    return { page: 1, refreshCount: force ? 1 : 0 };
+  }
+  try {
+    const raw = Number(localStorage.getItem(OPINIONS_REFRESH_COUNT_KEY) || '0');
+    const prev = Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 0;
+    if (!force) {
+      return { page: 1, refreshCount: prev };
+    }
+    const next = prev + 1;
+    localStorage.setItem(OPINIONS_REFRESH_COUNT_KEY, String(next));
+    // Cycle across pages 1..5 on successive manual refreshes (1st -> page=1, 2nd -> page=2, ...)
+    const page = ((next - 1) % 5) + 1;
+    return { page, refreshCount: next };
+  } catch {
+    return { page: 1, refreshCount: force ? 1 : 0 };
+  }
+}
+
+export async function harvestLiveOpinionsIdb(
+  force = false,
+  pageOverride?: number
+): Promise<{
   ok: boolean;
   archivePack: OpinionsOfflineArchivePack | null;
   livePack: OpinionsLiveCachePack | null;
@@ -1456,11 +1481,18 @@ export async function harvestLiveOpinionsIdb(force = false): Promise<{
   engineSummary?: {
     cloudCount: number;
     nativeDomesticCount: number;
+    newAddedCount: number;
+    page: number;
+    newlyAddedIds: string[];
   };
 }> {
   try {
     await requestPersistentStorage();
   } catch {}
+
+  const { page: autoPage } = advanceOpinionsRefreshPage(force);
+  const activePage = pageOverride && pageOverride >= 1 ? pageOverride : autoPage;
+  const syncTs = Date.now();
 
   const [archivePack, existingLive, mod, scraperMod] = await Promise.all([
     syncAndLoadOpinionsArchiveIdb(),
@@ -1471,13 +1503,14 @@ export async function harvestLiveOpinionsIdb(force = false): Promise<{
 
   const {
     normalizeSourceUrlKey,
+    normalizeTitleKey,
     isYear2026OrLater,
-    scrapeDomesticOpinionsConcurrent,
+    scrapeAllOpinionsConcurrent,
     nativeFetchText,
     paragraphsToSafeCleanHtml,
   } = scraperMod;
 
-  // Dual-Engine 1: Cloud JSON (GitHub raw + jsDelivr mirror for 《联合早报》 and cloud-cached sources)
+  // Dual-Engine 1: Cloud JSON (GitHub raw + jsDelivr mirror with timestamp cache-busting)
   const runCloudJsonEngine = async (): Promise<{
     ok: boolean;
     articles: OpinionArticle[];
@@ -1486,7 +1519,7 @@ export async function harvestLiveOpinionsIdb(force = false): Promise<{
     latencyMs: number;
   }> => {
     const urls = [OPINIONS_JSON_PRIMARY_URL, OPINIONS_JSON_BACKUP_URL];
-    const cacheBustSuffix = force ? `?_t=${Date.now()}` : '';
+    const cacheBustSuffix = `?_t=${syncTs}`;
 
     for (const baseUrl of urls) {
       const requestUrl = `${baseUrl}${cacheBustSuffix}`;
@@ -1506,7 +1539,6 @@ export async function harvestLiveOpinionsIdb(force = false): Promise<{
             rawText = await res.text();
           }
         } catch {
-          // Fallback to native CapacitorHttp if browser fetch fails in Android WebView
           rawText = await nativeFetchText(requestUrl, {
             accept: 'application/json,text/plain,*/*',
             timeoutMs: 15000,
@@ -1546,7 +1578,6 @@ export async function harvestLiveOpinionsIdb(force = false): Promise<{
           const rawUrl = typeof r.sourceUrl === 'string' ? r.sourceUrl.trim() : '';
           const sourceUrl = /^https?:\/\/[^\s"'<>]+$/i.test(rawUrl) ? rawUrl : undefined;
 
-          // Strictly discard 2025 & earlier articles
           if (!isYear2026OrLater(publishedAt, sourceUrl, title)) continue;
 
           const rawParagraphs = Array.isArray(r.paragraphs)
@@ -1621,17 +1652,17 @@ export async function harvestLiveOpinionsIdb(force = false): Promise<{
     return { ok: false, articles: [], syncedAt: Date.now(), latencyMs: 0 };
   };
 
-  // Dual-Engine 2: Native On-Device Direct Concurrent Scraping for 5 Domestic Outlets
-  const shouldRunDomesticEngine =
+  // Dual-Engine 2: Native On-Device Direct Concurrent Scraping across ALL 6 outlets (with page & timestamp)
+  const shouldRunNativeEngine =
     force ||
     !existingLive ||
     existingLive.articles.length === 0 ||
     Date.now() - (existingLive.syncedAt || 0) > 45 * 60 * 1000;
 
-  const [cloudSettled, domesticSettled] = await Promise.allSettled([
+  const [cloudSettled, nativeSettled] = await Promise.allSettled([
     runCloudJsonEngine(),
-    shouldRunDomesticEngine
-      ? scrapeDomesticOpinionsConcurrent()
+    shouldRunNativeEngine
+      ? scrapeAllOpinionsConcurrent({ page: activePage, timestamp: syncTs })
       : Promise.resolve({ articles: [], channelStatuses: [] }),
   ]);
 
@@ -1639,13 +1670,13 @@ export async function harvestLiveOpinionsIdb(force = false): Promise<{
     cloudSettled.status === 'fulfilled'
       ? cloudSettled.value
       : { ok: false, articles: [], syncedAt: Date.now(), latencyMs: 0 };
-  const domesticResult =
-    domesticSettled.status === 'fulfilled'
-      ? domesticSettled.value
+  const nativeResult =
+    nativeSettled.status === 'fulfilled'
+      ? nativeSettled.value
       : { articles: [], channelStatuses: [] };
 
   const anyEngineSucceeded =
-    cloudResult.ok || domesticResult.articles.length > 0;
+    cloudResult.ok || nativeResult.articles.length > 0;
 
   if (!anyEngineSucceeded) {
     if (existingLive && existingLive.articles.length > 0) {
@@ -1665,20 +1696,43 @@ export async function harvestLiveOpinionsIdb(force = false): Promise<{
     };
   }
 
-  // Merge & deduplicate by normalized sourceUrl (fallback to id if sourceUrl missing)
-  // Discard pre-2026 articles cleanly from live stream
-  const mergedByKey = new Map<string, OpinionArticle>();
+  // Strict Dual-Key Deduplication (normUrl + normTitle) across Existing Cache + Cloud JSON + Native Scrape
+  const canonicalRecords = new Map<string, OpinionArticle>();
+  const urlToCanonical = new Map<string, string>();
+  const titleToCanonical = new Map<string, string>();
+  const baselineCanonicalKeys = new Set<string>();
+  const newlyAddedCanonicalKeys = new Set<string>();
 
-  const upsertDeduplicated = (incoming: OpinionArticle) => {
+  const registerAliases = (canonicalKey: string, urlKey: string, titleKey: string) => {
+    if (urlKey) urlToCanonical.set(urlKey, canonicalKey);
+    if (titleKey) titleToCanonical.set(titleKey, canonicalKey);
+  };
+
+  const upsertDualKey = (incoming: OpinionArticle, isFromExisting: boolean) => {
     if (!OPINIONS_ALLOWED_SOURCES.has(incoming.sourceId)) return;
     if (!isYear2026OrLater(incoming.publishedAt, incoming.sourceUrl, incoming.title)) return;
 
-    const dedupKey = normalizeSourceUrlKey(incoming.sourceUrl) || `id:${incoming.id}`;
-    const prev = mergedByKey.get(dedupKey);
-    if (!prev) {
-      mergedByKey.set(dedupKey, incoming);
+    const urlKey = normalizeSourceUrlKey(incoming.sourceUrl);
+    const titleKey = normalizeTitleKey(incoming.title);
+
+    const matchedKey =
+      (urlKey ? urlToCanonical.get(urlKey) : undefined) ||
+      (titleKey ? titleToCanonical.get(titleKey) : undefined);
+
+    if (!matchedKey) {
+      const canonicalKey = urlKey || (titleKey ? `t:${titleKey}` : `id:${incoming.id}`);
+      canonicalRecords.set(canonicalKey, incoming);
+      registerAliases(canonicalKey, urlKey, titleKey);
+      if (isFromExisting) {
+        baselineCanonicalKeys.add(canonicalKey);
+      } else {
+        newlyAddedCanonicalKeys.add(canonicalKey);
+      }
       return;
     }
+
+    const prev = canonicalRecords.get(matchedKey);
+    if (!prev) return;
 
     const incomingRichness =
       incoming.paragraphs.length + (incoming.cleanHtml ? 3 : 0);
@@ -1693,10 +1747,10 @@ export async function harvestLiveOpinionsIdb(force = false): Promise<{
         ? incoming.cleanHtml || prev.cleanHtml
         : prev.cleanHtml || incoming.cleanHtml;
 
-    mergedByKey.set(dedupKey, {
+    canonicalRecords.set(matchedKey, {
       ...prev,
       ...incoming,
-      // Preserve existing ID so user bookmarks/read history stay linked
+      // Keep original ID so bookmarks & read states remain attached
       id: prev.id,
       paragraphs: bestParagraphs,
       ...(bestCleanHtml ? { cleanHtml: bestCleanHtml } : {}),
@@ -1704,45 +1758,66 @@ export async function harvestLiveOpinionsIdb(force = false): Promise<{
         incoming.summary && incoming.summary.length >= prev.summary.length
           ? incoming.summary
           : prev.summary,
+      sourceUrl: incoming.sourceUrl || prev.sourceUrl,
       cachedAt: Math.max(prev.cachedAt || 0, incoming.cachedAt || Date.now()),
     });
+    registerAliases(matchedKey, urlKey, titleKey);
   };
 
   for (const oldArt of existingLive?.articles || []) {
-    upsertDeduplicated(oldArt);
+    upsertDualKey(oldArt, true);
   }
   for (const cloudArt of cloudResult.articles) {
-    upsertDeduplicated(cloudArt);
+    upsertDualKey(cloudArt, false);
   }
-  for (const nativeArt of domesticResult.articles) {
-    upsertDeduplicated(nativeArt);
+  for (const nativeArt of nativeResult.articles) {
+    upsertDualKey(nativeArt, false);
   }
 
   try {
-    const mergedLive = Array.from(mergedByKey.values()).sort((a, b) =>
-      b.publishedAt.localeCompare(a.publishedAt)
-    );
+    const newArrivalIds: string[] = [];
+    const newArrivalIdSet = new Set<string>();
+    for (const cKey of newlyAddedCanonicalKeys) {
+      if (!baselineCanonicalKeys.has(cKey)) {
+        const art = canonicalRecords.get(cKey);
+        if (art) {
+          newArrivalIds.push(art.id);
+          newArrivalIdSet.add(art.id);
+        }
+      }
+    }
+
+    // Put newly discovered non-duplicate articles at the top of the merged list
+    const mergedLive = Array.from(canonicalRecords.values()).sort((a, b) => {
+      const aIsNew = newArrivalIdSet.has(a.id) ? 1 : 0;
+      const bIsNew = newArrivalIdSet.has(b.id) ? 1 : 0;
+      if (aIsNew !== bIsNew) return bIsNew - aIsNew;
+      const dateCmp = b.publishedAt.localeCompare(a.publishedAt);
+      if (dateCmp !== 0) return dateCmp;
+      return (b.cachedAt || 0) - (a.cachedAt || 0);
+    });
+
     const nowSyncedAt = Math.max(Date.now(), cloudResult.syncedAt || 0);
 
     const freshCounts = new Map<OpinionSourceId, number>();
-    for (const art of [...cloudResult.articles, ...domesticResult.articles]) {
+    for (const art of [...cloudResult.articles, ...nativeResult.articles]) {
       freshCounts.set(art.sourceId, (freshCounts.get(art.sourceId) || 0) + 1);
     }
 
-    const domesticStatusMap = new Map(
-      domesticResult.channelStatuses.map((s) => [s.sourceId, s])
+    const nativeStatusMap = new Map(
+      nativeResult.channelStatuses.map((s) => [s.sourceId, s])
     );
 
     const channelStatuses: OpinionsLiveCachePack['channelStatuses'] = mod.OPINION_SOURCES.map(
       (src) => {
-        const domStatus = domesticStatusMap.get(src.id);
+        const natStatus = nativeStatusMap.get(src.id);
         const fetchedCount = freshCounts.get(src.id) || 0;
         return {
           sourceId: src.id,
           sourceName: src.name,
-          ok: domStatus ? domStatus.ok || fetchedCount > 0 : fetchedCount > 0,
+          ok: natStatus ? natStatus.ok || fetchedCount > 0 : fetchedCount > 0,
           fetchedCount,
-          latencyMs: domStatus?.latencyMs || cloudResult.latencyMs,
+          latencyMs: natStatus?.latencyMs || cloudResult.latencyMs,
         };
       }
     );
@@ -1766,7 +1841,10 @@ export async function harvestLiveOpinionsIdb(force = false): Promise<{
       sourceUrl: cloudResult.succeededUrl,
       engineSummary: {
         cloudCount: cloudResult.articles.length,
-        nativeDomesticCount: domesticResult.articles.length,
+        nativeDomesticCount: nativeResult.articles.length,
+        newAddedCount: newArrivalIds.length,
+        page: activePage,
+        newlyAddedIds: newArrivalIds,
       },
     };
   } catch {
