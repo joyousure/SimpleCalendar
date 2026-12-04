@@ -1330,6 +1330,7 @@ export async function clearOpinionsCacheIdb(): Promise<void> {
   if (typeof localStorage !== 'undefined') {
     try {
       localStorage.removeItem(OPINIONS_LS_FALLBACK_KEY);
+      localStorage.removeItem(OPINIONS_REFRESH_COUNT_KEY);
     } catch {}
   }
   const emptyArchive: OpinionsOfflineArchivePack = {
@@ -1366,6 +1367,7 @@ export async function clearOpinionsCacheIdb(): Promise<void> {
       itemCount: 0,
       payload: {},
     }),
+    saveOpinionsPageStateIdb(createDefaultOpinionsPageState()),
   ]);
 }
 
@@ -1448,25 +1450,172 @@ async function saveOpinionsFullTextsBatchIdb(
 }
 
 const OPINIONS_REFRESH_COUNT_KEY = 'smartcal_opinions_refresh_count_v1';
+const OPINIONS_PAGE_STATE_ID = 'opinions_page_state';
 
-function advanceOpinionsRefreshPage(force: boolean): { page: number; refreshCount: number } {
-  if (typeof localStorage === 'undefined') {
-    return { page: 1, refreshCount: force ? 1 : 0 };
+export interface OpinionsPageStatePayload {
+  refreshCount: number;
+  sourcePages: Record<OpinionSourceId, number>;
+}
+
+function createDefaultOpinionsPageState(): OpinionsPageStatePayload {
+  return {
+    refreshCount: 0,
+    sourcePages: {
+      qiushi: 1,
+      zjxc: 1,
+      zaobao: 1,
+      lifeweek: 1,
+      liaowang: 1,
+      yicai: 1,
+    },
+  };
+}
+
+export async function loadOpinionsPageStateIdb(): Promise<OpinionsPageStatePayload> {
+  const def = createDefaultOpinionsPageState();
+  const rec = await idbGet<UserProgressRecord<OpinionsPageStatePayload>>(
+    STORE_USER_PROGRESS,
+    OPINIONS_PAGE_STATE_ID
+  );
+  const p = rec?.payload;
+  if (!p || typeof p !== 'object') {
+    // Migrate legacy refresh count from localStorage if present
+    try {
+      const legacyRaw =
+        typeof localStorage !== 'undefined'
+          ? Number(localStorage.getItem(OPINIONS_REFRESH_COUNT_KEY) || '0')
+          : 0;
+      if (Number.isFinite(legacyRaw) && legacyRaw >= 1) {
+        const legacyCount = Math.floor(legacyRaw);
+        const page = ((legacyCount - 1) % 20) + 1;
+        return {
+          refreshCount: legacyCount,
+          sourcePages: {
+            qiushi: page,
+            zjxc: page,
+            zaobao: page,
+            lifeweek: page,
+            liaowang: page,
+            yicai: page,
+          },
+        };
+      }
+    } catch {}
+    return def;
   }
-  try {
-    const raw = Number(localStorage.getItem(OPINIONS_REFRESH_COUNT_KEY) || '0');
-    const prev = Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 0;
-    if (!force) {
-      return { page: 1, refreshCount: prev };
+
+  const clampPage = (val: unknown) =>
+    typeof val === 'number' && Number.isFinite(val) && val >= 1 ? Math.floor(val) : 1;
+
+  const sp = (p.sourcePages || {}) as Partial<Record<OpinionSourceId, number>>;
+  return {
+    refreshCount:
+      typeof p.refreshCount === 'number' && Number.isFinite(p.refreshCount) && p.refreshCount >= 0
+        ? Math.floor(p.refreshCount)
+        : 0,
+    sourcePages: {
+      qiushi: clampPage(sp.qiushi),
+      zjxc: clampPage(sp.zjxc),
+      zaobao: clampPage(sp.zaobao),
+      lifeweek: clampPage(sp.lifeweek),
+      liaowang: clampPage(sp.liaowang),
+      yicai: clampPage(sp.yicai),
+    },
+  };
+}
+
+export async function saveOpinionsPageStateIdb(
+  payload: OpinionsPageStatePayload
+): Promise<boolean> {
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(OPINIONS_REFRESH_COUNT_KEY, String(payload.refreshCount));
+    } catch {}
+  }
+  return idbPut<UserProgressRecord<OpinionsPageStatePayload>>(STORE_USER_PROGRESS, {
+    id: OPINIONS_PAGE_STATE_ID,
+    updatedAt: Date.now(),
+    payload,
+  });
+}
+
+function computeNextOpinionsPageState(
+  current: OpinionsPageStatePayload,
+  force: boolean,
+  hasExistingDomestic: boolean
+): { nextState: OpinionsPageStatePayload; activePage: number } {
+  if (!force) {
+    // Auto background sync stays on page 1 if never synced, otherwise uses current saved pages
+    if (current.refreshCount === 0) {
+      return {
+        nextState: {
+          refreshCount: 1,
+          sourcePages: { ...current.sourcePages },
+        },
+        activePage: 1,
+      };
     }
-    const next = prev + 1;
-    localStorage.setItem(OPINIONS_REFRESH_COUNT_KEY, String(next));
-    // Cycle across pages 1..10 on successive manual refreshes (1st -> page=1, 2nd -> page=2, ...)
-    const page = ((next - 1) % 10) + 1;
-    return { page, refreshCount: next };
-  } catch {
-    return { page: 1, refreshCount: force ? 1 : 0 };
+    return {
+      nextState: current,
+      activePage: current.sourcePages.zaobao || 1,
+    };
   }
+
+  // First-ever sync with no domestic data yet starts cleanly at page=1
+  if (current.refreshCount === 0 && !hasExistingDomestic) {
+    return {
+      nextState: {
+        refreshCount: 1,
+        sourcePages: {
+          qiushi: 1,
+          zjxc: 1,
+          zaobao: 1,
+          lifeweek: 1,
+          liaowang: 1,
+          yicai: 1,
+        },
+      },
+      activePage: 1,
+    };
+  }
+
+  // Subsequent manual refreshes increment each source's independent page (1..20)
+  const advance = (p: number) => (p % 20) + 1;
+  const nextSourcePages: Record<OpinionSourceId, number> = {
+    qiushi: advance(current.sourcePages.qiushi),
+    zjxc: advance(current.sourcePages.zjxc),
+    zaobao: advance(current.sourcePages.zaobao),
+    lifeweek: advance(current.sourcePages.lifeweek),
+    liaowang: advance(current.sourcePages.liaowang),
+    yicai: advance(current.sourcePages.yicai),
+  };
+  return {
+    nextState: {
+      refreshCount: current.refreshCount + 1,
+      sourcePages: nextSourcePages,
+    },
+    activePage: nextSourcePages.zaobao,
+  };
+}
+
+const CLOUD_ZAOBAO_TAIL_STOP_RE =
+  /^(?:延伸阅读|相关阅读|相关新闻|热门|早报俱乐部|订阅热线|新报业媒体|MDDI\s*\(P\)|提醒：新加坡网络业者|在中国的用户请游览)[:：]?/i;
+const CLOUD_ZAOBAO_TAG_RE = /^(?:社论|早报社论|言论|标签[:：]?\s*社论|栏目[:：]?\s*社论)$/i;
+
+function sanitizeOpinionParagraphsBySource(
+  paragraphs: string[],
+  sourceId: OpinionSourceId
+): string[] {
+  if (sourceId !== 'zaobao') return paragraphs;
+  const out: string[] = [];
+  for (const p of paragraphs) {
+    const clean = p.trim();
+    if (!clean) continue;
+    if (CLOUD_ZAOBAO_TAIL_STOP_RE.test(clean)) break;
+    if (CLOUD_ZAOBAO_TAG_RE.test(clean)) continue;
+    out.push(clean);
+  }
+  return out;
 }
 
 export async function harvestLiveOpinionsIdb(
@@ -1490,16 +1639,34 @@ export async function harvestLiveOpinionsIdb(
     await requestPersistentStorage();
   } catch {}
 
-  const { page: autoPage } = advanceOpinionsRefreshPage(force);
-  const activePage = pageOverride && pageOverride >= 1 ? pageOverride : autoPage;
   const syncTs = Date.now();
 
-  const [archivePack, existingLive, mod, scraperMod] = await Promise.all([
+  const [archivePack, existingLive, savedPageState, mod, scraperMod] = await Promise.all([
     syncAndLoadOpinionsArchiveIdb(),
     loadOpinionsLiveCacheIdb(),
+    loadOpinionsPageStateIdb(),
     import('../data/opinionsArchivePack'),
     import('./opinionsNativeScraper'),
   ]);
+
+  const hasExistingDomestic = (existingLive?.articles || []).some(
+    (a) => a.sourceId !== 'zaobao'
+  );
+  const { nextState: plannedPageState, activePage: computedPage } =
+    computeNextOpinionsPageState(savedPageState, force, hasExistingDomestic);
+
+  const activePage = pageOverride && pageOverride >= 1 ? pageOverride : computedPage;
+  const targetSourcePages: Record<OpinionSourceId, number> =
+    pageOverride && pageOverride >= 1
+      ? {
+          qiushi: pageOverride,
+          zjxc: pageOverride,
+          zaobao: pageOverride,
+          lifeweek: pageOverride,
+          liaowang: pageOverride,
+          yicai: pageOverride,
+        }
+      : plannedPageState.sourcePages;
 
   const {
     normalizeSourceUrlKey,
@@ -1590,8 +1757,9 @@ export async function harvestLiveOpinionsIdb(
               ? r.cleanHtml.trim()
               : undefined;
           const htmlParagraphs = incomingCleanHtml ? cleanHtmlToParagraphs(incomingCleanHtml) : [];
-          const paragraphs =
+          const mergedRawParagraphs =
             htmlParagraphs.length > rawParagraphs.length ? htmlParagraphs : rawParagraphs;
+          const paragraphs = sanitizeOpinionParagraphsBySource(mergedRawParagraphs, sourceId);
           const safeCleanHtml =
             paragraphs.length > 0 ? paragraphsToSafeCleanHtml(paragraphs) : undefined;
 
@@ -1662,7 +1830,11 @@ export async function harvestLiveOpinionsIdb(
   const [cloudSettled, nativeSettled] = await Promise.allSettled([
     runCloudJsonEngine(),
     shouldRunNativeEngine
-      ? scrapeAllOpinionsConcurrent({ page: activePage, timestamp: syncTs })
+      ? scrapeAllOpinionsConcurrent({
+          page: activePage,
+          sourcePages: targetSourcePages,
+          timestamp: syncTs,
+        })
       : Promise.resolve({ articles: [], channelStatuses: [] }),
   ]);
 
@@ -1694,6 +1866,13 @@ export async function harvestLiveOpinionsIdb(
       livePack: lsFallback || existingLive,
       ...(lsFallback ? { usedFallback: 'localStorage' as const } : {}),
     };
+  }
+
+  // Persist incremented per-source pagination state to IndexedDB only when sync succeeded
+  if (shouldRunNativeEngine && nativeResult.articles.length > 0 && !pageOverride) {
+    try {
+      await saveOpinionsPageStateIdb(plannedPageState);
+    } catch {}
   }
 
   // Strict Dual-Key Deduplication (normUrl + normTitle) across Existing Cache + Cloud JSON + Native Scrape

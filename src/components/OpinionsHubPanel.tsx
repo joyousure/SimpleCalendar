@@ -129,30 +129,62 @@ function isSafeArticleUrl(raw?: string): boolean {
   }
 }
 
+const ZAOBAO_DISPLAY_TAIL_STOP_RE =
+  /^(?:延伸阅读|相关阅读|相关新闻|热门|早报俱乐部|订阅热线|新报业媒体|MDDI\s*\(P\)|提醒：新加坡网络业者|在中国的用户请游览)[:：]?/i;
+const ZAOBAO_DISPLAY_TRAILING_TAG_RE =
+  /^(?:社论|早报社论|言论|标签[:：]?\s*社论|栏目[:：]?\s*社论|关键词[:：]?\s*社论)$/i;
+
 function renderCleanHtmlNodes(
   cleanHtml: string,
   indentParagraphs: boolean,
-  onRegisterHeadingId?: (headingText: string) => string
+  onRegisterHeadingId?: (headingText: string) => string,
+  sourceId?: OpinionSourceId
 ): React.ReactNode[] | null {
   if (!cleanHtml || typeof DOMParser === 'undefined') return null;
   try {
     const doc = new DOMParser().parseFromString(cleanHtml, 'text/html');
+    let hitZaobaoTailStop = false;
     const convertChildren = (parent: ParentNode, keyPrefix: string): React.ReactNode[] => {
       const out: React.ReactNode[] = [];
-      Array.from(parent.childNodes).forEach((node, idx) => {
+      const childList = Array.from(parent.childNodes);
+      for (let idx = 0; idx < childList.length; idx += 1) {
+        if (hitZaobaoTailStop) break;
+        const node = childList[idx];
         const key = `${keyPrefix}-${idx}`;
         if (node.nodeType === Node.TEXT_NODE) {
           const txt = node.textContent;
           if (txt) out.push(txt);
-          return;
+          continue;
         }
-        if (node.nodeType !== Node.ELEMENT_NODE) return;
+        if (node.nodeType !== Node.ELEMENT_NODE) continue;
         const el = node as Element;
         const tag = el.tagName.toLowerCase();
+        const rawText = (el.textContent || '').replace(/\s+/g, ' ').trim();
+
+        if (sourceId === 'zaobao' && tag === 'p') {
+          if (ZAOBAO_DISPLAY_TAIL_STOP_RE.test(rawText)) {
+            hitZaobaoTailStop = true;
+            break;
+          }
+          if (ZAOBAO_DISPLAY_TRAILING_TAG_RE.test(rawText)) {
+            continue;
+          }
+          const anchors = el.querySelectorAll('a');
+          const firstAnchor = el.querySelector('a');
+          if (anchors.length === 1 && firstAnchor && rawText.length > 0) {
+            const aLen = (firstAnchor.textContent || '').replace(/\s+/g, '').length;
+            const pLen = rawText.replace(/\s+/g, '').length;
+            if (pLen > 0 && aLen / pLen >= 0.8) {
+              hitZaobaoTailStop = true;
+              break;
+            }
+          }
+        }
+
         const children = convertChildren(el, key);
 
         if (tag === 'p') {
-          if (children.length === 0 && !(el.textContent || '').trim()) return;
+          if (children.length === 0 && !rawText) continue;
           out.push(
             <p key={key} className={indentParagraphs ? 'indent-[2em]' : undefined}>
               {children}
@@ -240,7 +272,7 @@ function renderCleanHtmlNodes(
         } else if (children.length > 0) {
           out.push(<React.Fragment key={key}>{children}</React.Fragment>);
         }
-      });
+      }
       return out;
     };
     const nodes = convertChildren(doc.body, 'ch');
@@ -674,6 +706,7 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
       setArchivedArticles([]);
       setLivePack(null);
       setFullTextsMap({});
+      setLatestAddedIds([]);
       setSelectedArticleId('');
       const report = await getOfflineStorageReport();
       if (report) setStorageReport(report);
@@ -765,7 +798,8 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
       const nodes = renderCleanHtmlNodes(
         activeArticle.cleanHtml,
         readerPrefs.indentParagraphs,
-        registerHeading
+        registerHeading,
+        activeArticle.sourceId
       );
       return { renderedCleanHtml: nodes, sectionAnchors: anchors };
     }
@@ -779,7 +813,12 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
     }
 
     return { renderedCleanHtml: null, sectionAnchors: anchors };
-  }, [activeArticle?.cleanHtml, activeArticle?.paragraphs, readerPrefs.indentParagraphs]);
+  }, [
+    activeArticle?.cleanHtml,
+    activeArticle?.paragraphs,
+    activeArticle?.sourceId,
+    readerPrefs.indentParagraphs,
+  ]);
 
   // Compute word count, reading time & whether article body is available locally
   const activeArticleMetrics = useMemo(() => {
@@ -1679,7 +1718,16 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
                       ) : activeArticle.paragraphs.length > 0 ? (
                         (() => {
                           let h2Counter = 0;
-                          return activeArticle.paragraphs.map((para, idx) => {
+                          const displayParas: string[] = [];
+                          for (const rawPara of activeArticle.paragraphs) {
+                            const trimmedPara = rawPara.trim();
+                            if (activeArticle.sourceId === 'zaobao') {
+                              if (ZAOBAO_DISPLAY_TAIL_STOP_RE.test(trimmedPara)) break;
+                              if (ZAOBAO_DISPLAY_TRAILING_TAG_RE.test(trimmedPara)) continue;
+                            }
+                            displayParas.push(rawPara);
+                          }
+                          return displayParas.map((para, idx) => {
                             if (para.startsWith('## ')) {
                               h2Counter += 1;
                               const headingText = para.replace(/^##\s*/, '');
