@@ -24,7 +24,7 @@ async function fetchDirect(url, referer) {
 }
 
 async function fetchViaReader(url) {
-  await sleep(1500);
+  await sleep(1200);
   const res = await fetch(`https://jina.ai{url}`, {
     headers: { 'User-Agent': UA, 'X-Return-Format': 'markdown' },
     signal: AbortSignal.timeout(20000),
@@ -34,9 +34,9 @@ async function fetchViaReader(url) {
 }
 
 function cleanTextToParagraphs(raw, isMarkdown = false) {
-  let text = raw;
+  let text = String(raw || '');
   if (!isMarkdown) {
-    text = raw
+    text = text
       .replace(/<(script|style|nav|header|footer|aside|noscript|iframe|svg|figure|figcaption)\b[^>]*>[\s\S]*?<\/\1>/gi, '\n')
       .replace(/<\/(p|div|h1|h2|h3|h4|blockquote|li|tr)>/gi, '\n')
       .replace(/<br\s*\/?>/gi, '\n')
@@ -69,7 +69,7 @@ function extractLinks(content, baseUrl, matchRe, excludeRe) {
   const push = (href, rawTitle) => {
     let fullUrl = '';
     try { fullUrl = new URL(href, baseUrl).href; } catch {}
-    const title = rawTitle.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').replace(/^(?:【?瞭望评】?|社论[:：])\s*/, '').trim();
+    const title = String(rawTitle || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').replace(/^(?:【?瞭望评】?|社论[:：])\s*/, '').trim();
     if (!fullUrl || (excludeRe && excludeRe.test(fullUrl)) || !matchRe.test(`${fullUrl} ${title}`)) return;
     if (title.length < 8 || title.length > 100 || seen.has(fullUrl)) return;
     seen.add(fullUrl);
@@ -205,35 +205,44 @@ async function fetchYicai() {
   return { items, listMode: 'api+reader', linkCount: rows.length };
 }
 
-let prev = { articles: [] };
-try { prev = JSON.parse(fs.readFileSync('opinions.json', 'utf8')); } catch {}
-
-const tasks = [
-  ['qiushi', () => scanSource('https://qstheory.cn', 'qiushi', '《求是》', '本刊编辑部', '本刊编辑部', /dukan\/qs\/.*c_\d+\.htm|dukan|yaowen/i)],
-  ['zjxc', () => scanSource('https://zjol.com.cn', 'zjxc', '浙江宣传', '浙江宣传', '浙江宣传', /浙江宣传|zjol\.com\.cn.*\/\d+\.html/i)],
-  ['zaobao', () => scanSource('https://zaobao.com', 'zaobao', '《联合早报》', '早报社论', '联合早报社论', /zaobao\.com\/forum\/editorial\/story/i, /\/forum\/editorial\/?$/, 'https://zaobao.com')],
-  ['lifeweek', fetchLifeweek],
-  ['liaowang', () => scanSource('https://news.cn', 'liaowang', '《瞭望》', '瞭望评', '瞭望周刊社', /lw\.news\.cn.*\/c\.htm|lw\.xinhuanet\.com|瞭望评/i)],
-  ['yicai', fetchYicai],
-];
-
-const merged = [];
-const channelStatuses = [];
-
-for (const [sid, fn] of tasks) {
+async function main() {
+  let prevArticles = [];
   try {
-    const res = await fn();
-    const fresh = res.items || [];
-    const finalItems = fresh.length ? fresh : prev.articles.filter((a) => a.sourceId === sid);
-    merged.push(...finalItems);
-    channelStatuses.push({ sourceId: sid, ok: finalItems.length > 0, count: finalItems.length, mode: res.listMode, linksFound: res.linkCount });
-    console.log(`[${sid}] links=${res.linkCount}, fetched=${fresh.length}, mode=${res.listMode}`);
-  } catch (err) {
-    const fallback = prev.articles.filter((a) => a.sourceId === sid);
+    const parsed = JSON.parse(fs.readFileSync('opinions.json', 'utf8'));
+    if (Array.isArray(parsed?.articles)) prevArticles = parsed.articles;
+  } catch {}
+
+  const tasks = [
+    ['qiushi', () => scanSource('https://qstheory.cn', 'qiushi', '《求是》', '本刊编辑部', '本刊编辑部', /dukan\/qs\/.*c_\d+\.htm|dukan|yaowen/i)],
+    ['zjxc', () => scanSource('https://zjol.com.cn', 'zjxc', '浙江宣传', '浙江宣传', '浙江宣传', /浙江宣传|zjol\.com\.cn.*\/\d+\.html/i)],
+    ['zaobao', () => scanSource('https://zaobao.com', 'zaobao', '《联合早报》', '早报社论', '联合早报社论', /zaobao\.com\/forum\/editorial\/story/i, /\/forum\/editorial\/?$/, 'https://zaobao.com')],
+    ['lifeweek', fetchLifeweek],
+    ['liaowang', () => scanSource('https://news.cn', 'liaowang', '《瞭望》', '瞭望评', '瞭望周刊社', /lw\.news\.cn.*\/c\.htm|lw\.xinhuanet\.com|瞭望评/i)],
+    ['yicai', fetchYicai],
+  ];
+
+  const merged = [];
+  const channelStatuses = [];
+
+  for (const [sid, fn] of tasks) {
+    try {
+      const res = await fn();
+      const fresh = Array.isArray(res?.items) ? res.items : [];
+      const finalItems = fresh.length ? fresh : prevArticles.filter((a) => a.sourceId === sid);
+      merged.push(...finalItems);
+      channelStatuses.push({ sourceId: sid, ok: finalItems.length > 0, count: finalItems.length, mode: res?.listMode || 'unknown', linksFound: res?.linkCount || 0 });
+console.log([${sid}] links=${res?.linkCount || 0}, fetched=${fresh.length}, mode=${res?.listMode});
+} catch (err) {
+const fallback = prevArticles.filter((a) => a.sourceId === sid);
 merged.push(...fallback);
-channelStatuses.push({ sourceId: sid, ok: fallback.length > 0, count: fallback.length, error: String(err.message || err) });
-console.error([${sid}] failed:, err.message || err);
+channelStatuses.push({ sourceId: sid, ok: fallback.length > 0, count: fallback.length, error: String(err?.message || err) });
+console.error([${sid}] failed:, err?.message || err);
 }
 }
 fs.writeFileSync('opinions.json', JSON.stringify({ ok: merged.length > 0, syncedAt: Date.now(), channelStatuses, articles: merged }, null, 2));
 console.log(Total synced: ${merged.length});
+}
+main().catch((e) => {
+console.error('Fatal error:', e);
+fs.writeFileSync('opinions.json', JSON.stringify({ ok: false, syncedAt: Date.now(), error: String(e), articles: [] }, null, 2));
+});
