@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { X, RefreshCw } from 'lucide-react';
 import { Language } from '../types/calendar';
 import {
@@ -725,9 +726,9 @@ export const MacroComparisonModal: React.FC<MacroComparisonModalProps> = ({
     setHoverIdx(closest);
   };
 
-  return (
+  const modalContent = (
     <div
-      className={`fixed inset-0 ${zIndexClass || 'z-[60]'} flex items-center justify-center p-1.5 sm:p-3 pt-[max(0.4rem,env(safe-area-inset-top))] pb-[max(0.4rem,env(safe-area-inset-bottom))] bg-black/60 backdrop-blur-md select-none animate-modal-backdrop`}
+      className={`fixed inset-0 ${zIndexClass || 'z-[60]'} flex items-center justify-center overflow-y-auto px-2.5 sm:px-5 pt-[max(1.15rem,calc(env(safe-area-inset-top)+0.6rem))] pb-[max(1.15rem,calc(env(safe-area-inset-bottom)+0.6rem))] sm:pt-[max(1.5rem,calc(env(safe-area-inset-top)+0.75rem))] sm:pb-[max(1.5rem,calc(env(safe-area-inset-bottom)+0.75rem))] [@media(max-height:560px)]:py-2.5 [@media(max-height:560px)]:px-3 bg-black/60 backdrop-blur-md select-none animate-modal-backdrop`}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -737,7 +738,7 @@ export const MacroComparisonModal: React.FC<MacroComparisonModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="econ-modal-cq w-full max-w-2xl lg:max-w-4xl xl:max-w-5xl [@media(max-height:560px)]:max-w-5xl max-h-[calc(100dvh-0.8rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/90 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2.5 sm:p-3.5 lg:p-4 [@media(max-height:560px)]:p-2 gap-1.5 sm:gap-2 [@media(max-height:560px)]:gap-1.5 animate-modal-sheet"
+        className="econ-modal-cq my-auto w-full max-w-2xl lg:max-w-4xl xl:max-w-5xl [@media(max-height:560px)]:max-w-5xl max-h-[calc(100dvh-2.4rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] sm:max-h-[min(860px,calc(100dvh-3.2rem-env(safe-area-inset-top)-env(safe-area-inset-bottom)))] [@media(max-height:560px)]:max-h-[calc(100dvh-1.3rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/90 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2.5 sm:p-3.5 lg:p-4 [@media(max-height:560px)]:p-2 gap-1.5 sm:gap-2 [@media(max-height:560px)]:gap-1.5 animate-modal-sheet"
       >
         {/* Modal Header */}
         <div className="shrink-0 flex items-start justify-between gap-2 pb-1 border-b border-neutral-200/80 dark:border-neutral-800 [.amoled-mode_&]:border-white/10">
@@ -805,7 +806,7 @@ export const MacroComparisonModal: React.FC<MacroComparisonModalProps> = ({
         </div>
 
         {/* Comparison Chart Card */}
-        <div className="econ-compare-panel flex-1 min-h-0 rounded-2xl bg-neutral-100/85 dark:bg-neutral-800/75 [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/75 dark:border-neutral-700/70 [.amoled-mode_&]:border-white/12 p-2 sm:p-3 lg:p-3.5 [@media(max-height:560px)]:p-2 flex flex-col justify-between gap-1.5 sm:gap-2 [@media(max-height:560px)]:grid [@media(max-height:560px)]:grid-cols-12 [@media(max-height:560px)]:gap-2.5 overflow-y-auto sm:overflow-hidden [@media(max-height:620px)]:overflow-y-auto overscroll-contain">
+        <div className="econ-compare-panel flex-1 min-h-0 rounded-2xl bg-neutral-100/85 dark:bg-neutral-800/75 [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/75 dark:border-neutral-700/70 [.amoled-mode_&]:border-white/12 p-2 sm:p-3 lg:p-3.5 [@media(max-height:560px)]:p-2 flex flex-col justify-between gap-1.5 sm:gap-2 [@media(max-height:560px)]:grid [@media(max-height:560px)]:grid-cols-12 [@media(max-height:560px)]:gap-2.5 overflow-y-auto overscroll-contain">
           <div className="econ-compare-kpis shrink-0 [@media(max-height:560px)]:col-span-4 [@media(max-height:560px)]:flex [@media(max-height:560px)]:flex-col [@media(max-height:560px)]:justify-between [@media(max-height:560px)]:gap-1.5 [@media(max-height:560px)]:order-2 [@media(max-height:560px)]:border-s [@media(max-height:560px)]:border-neutral-200/80 dark:[@media(max-height:560px)]:border-neutral-700/70 [@media(max-height:560px)]:ps-2.5">
           {/* Top KPI Strip */}
           {isTsfSectors ? (
@@ -880,15 +881,15 @@ export const MacroComparisonModal: React.FC<MacroComparisonModalProps> = ({
             </div>
           ) : (
             <div
-              className={`grid ${
+              className={`econ-kpi-grid ${
                 isIndRetail
-                  ? 'grid-cols-2 sm:grid-cols-4 [@media(max-height:560px)]:grid-cols-2 gap-1.5 sm:gap-2'
-                  : 'grid-cols-3 [@media(max-height:560px)]:grid-cols-1 gap-1.5 sm:gap-2'
+                  ? 'grid grid-cols-2 sm:grid-cols-4 [@media(max-height:560px)]:grid-cols-2 gap-1.5 sm:gap-2'
+                  : 'econ-kpi-grid-3 grid grid-cols-3 [@media(max-height:560px)]:grid-cols-1 gap-1.5 sm:gap-2'
               }`}
             >
               <div
-                className={`rounded-xl bg-white/85 dark:bg-neutral-900/80 [.amoled-mode_&]:bg-neutral-900 border border-neutral-200/70 dark:border-neutral-700/70 ${
-                  isIndRetail ? 'px-1.5 sm:px-2 py-1 sm:py-1.5 min-w-0' : 'px-2 py-1.5 [@media(max-height:560px)]:py-1'
+                className={`min-w-0 rounded-xl bg-white/85 dark:bg-neutral-900/80 [.amoled-mode_&]:bg-neutral-900 border border-neutral-200/70 dark:border-neutral-700/70 ${
+                  isIndRetail ? 'px-1.5 sm:px-2 py-1 sm:py-1.5' : 'px-2 py-1.5 [@media(max-height:560px)]:py-1'
                 }`}
               >
                 <div className="flex items-center gap-1 text-[9.5px] sm:text-[10px] font-medium text-neutral-500 dark:text-neutral-400 truncate">
@@ -905,8 +906,8 @@ export const MacroComparisonModal: React.FC<MacroComparisonModalProps> = ({
               </div>
 
               <div
-                className={`rounded-xl bg-white/85 dark:bg-neutral-900/80 [.amoled-mode_&]:bg-neutral-900 border border-neutral-200/70 dark:border-neutral-700/70 ${
-                  isIndRetail ? 'px-1.5 sm:px-2 py-1 sm:py-1.5 min-w-0' : 'px-2 py-1.5 [@media(max-height:560px)]:py-1'
+                className={`min-w-0 rounded-xl bg-white/85 dark:bg-neutral-900/80 [.amoled-mode_&]:bg-neutral-900 border border-neutral-200/70 dark:border-neutral-700/70 ${
+                  isIndRetail ? 'px-1.5 sm:px-2 py-1 sm:py-1.5' : 'px-2 py-1.5 [@media(max-height:560px)]:py-1'
                 }`}
               >
                 <div className="flex items-center gap-1 text-[9.5px] sm:text-[10px] font-medium text-neutral-500 dark:text-neutral-400 truncate">
@@ -923,8 +924,8 @@ export const MacroComparisonModal: React.FC<MacroComparisonModalProps> = ({
               </div>
 
               <div
-                className={`rounded-xl bg-white/85 dark:bg-neutral-900/80 [.amoled-mode_&]:bg-neutral-900 border border-neutral-200/70 dark:border-neutral-700/70 ${
-                  isIndRetail ? 'px-1.5 sm:px-2 py-1 sm:py-1.5 min-w-0' : 'px-2 py-1.5 [@media(max-height:560px)]:py-1'
+                className={`min-w-0 rounded-xl bg-white/85 dark:bg-neutral-900/80 [.amoled-mode_&]:bg-neutral-900 border border-neutral-200/70 dark:border-neutral-700/70 ${
+                  isIndRetail ? 'px-1.5 sm:px-2 py-1 sm:py-1.5' : 'px-2 py-1.5 [@media(max-height:560px)]:py-1'
                 }`}
               >
                 <div className="text-[9.5px] sm:text-[10px] font-medium text-neutral-500 dark:text-neutral-400 truncate">
@@ -1530,4 +1531,8 @@ export const MacroComparisonModal: React.FC<MacroComparisonModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined'
+    ? createPortal(modalContent, document.body)
+    : modalContent;
 };

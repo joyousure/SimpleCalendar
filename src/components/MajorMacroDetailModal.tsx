@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Info, X } from 'lucide-react';
 import { Language } from '../types/calendar';
 import {
@@ -277,9 +278,9 @@ export const MajorMacroDetailModal: React.FC<MajorMacroDetailModalProps> = ({
     .map((p, idx) => `${mapPointX(idx).toFixed(1)},${mapY(p.value).toFixed(1)}`)
     .join(' ');
 
-  return (
+  const modalContent = (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center p-1.5 sm:p-3 pt-[max(0.4rem,env(safe-area-inset-top))] pb-[max(0.4rem,env(safe-area-inset-bottom))] bg-black/60 backdrop-blur-md select-none animate-modal-backdrop"
+      className="fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto px-2.5 sm:px-5 pt-[max(1.15rem,calc(env(safe-area-inset-top)+0.6rem))] pb-[max(1.15rem,calc(env(safe-area-inset-bottom)+0.6rem))] sm:pt-[max(1.5rem,calc(env(safe-area-inset-top)+0.75rem))] sm:pb-[max(1.5rem,calc(env(safe-area-inset-bottom)+0.75rem))] [@media(max-height:560px)]:py-2.5 [@media(max-height:560px)]:px-3 bg-black/60 backdrop-blur-md select-none animate-modal-backdrop"
       onClick={(e) => {
         if (e.target === e.currentTarget) onCloseAll();
       }}
@@ -289,10 +290,10 @@ export const MajorMacroDetailModal: React.FC<MajorMacroDetailModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={`${group.title} ${row.name}`}
-        className="econ-modal-cq w-full max-w-3xl [@media(max-height:560px)]:max-w-5xl max-h-[calc(100dvh-0.8rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/90 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2.5 sm:p-4 [@media(max-height:560px)]:p-2.5 gap-1.5 sm:gap-2 animate-modal-sheet"
+        className="econ-modal-cq my-auto w-full max-w-3xl [@media(max-height:560px)]:max-w-5xl max-h-[calc(100dvh-2.4rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] sm:max-h-[min(860px,calc(100dvh-3.2rem-env(safe-area-inset-top)-env(safe-area-inset-bottom)))] [@media(max-height:560px)]:max-h-[calc(100dvh-1.3rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/90 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2.5 sm:p-4 [@media(max-height:560px)]:p-2.5 gap-1.5 sm:gap-2 animate-modal-sheet"
       >
         {/* Top Bar: Indicator Title + Scope Switcher + X Close Button */}
-        <div className="shrink-0 flex items-center justify-between gap-2">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
           <div className="min-w-0 flex items-center gap-1.5 sm:gap-2">
 
             <span
@@ -445,8 +446,8 @@ export const MajorMacroDetailModal: React.FC<MajorMacroDetailModalProps> = ({
         </div>
 
         {/* Main Dynamic Chart Area + Auto-Computed Callout Box (标注框) */}
-        <div className="flex-1 min-h-0 rounded-2xl bg-neutral-50/90 dark:bg-neutral-800/70 [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/80 dark:border-neutral-700/70 [.amoled-mode_&]:border-white/12 p-2 sm:p-3 flex flex-col justify-between overflow-hidden">
-          <div className="econ-chart-cq flex-1 min-h-0 flex items-center justify-center">
+        <div className="flex-1 min-h-0 rounded-2xl bg-neutral-50/90 dark:bg-neutral-800/70 [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/80 dark:border-neutral-700/70 [.amoled-mode_&]:border-white/12 p-2 sm:p-3 flex flex-col justify-between overflow-y-auto overscroll-contain">
+          <div className="econ-chart-cq flex-1 min-h-[160px] flex items-center justify-center">
             {publishedPts.length === 0 ? (
               <div className="text-xs font-medium text-neutral-500 dark:text-neutral-400 py-8">
                 {isZh ? '所选时段暂无已公布统计数据' : 'No published data in selected window'}
@@ -692,7 +693,7 @@ export const MajorMacroDetailModal: React.FC<MajorMacroDetailModalProps> = ({
 
         {/* Bottom Auto-Computed Key Stats + Same-Sector Peer Comparison */}
         <div className="shrink-0 flex flex-col gap-1.5">
-          <div className="grid grid-cols-4 gap-1.5 text-[10.5px] sm:text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10.5px] sm:text-xs">
             <div className="rounded-xl bg-neutral-100/90 dark:bg-neutral-800/75 [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/75 dark:border-neutral-800 px-2 py-1.5">
               <div className="text-[9.5px] text-neutral-500 dark:text-neutral-400 truncate">
                 {isZh ? '当期读数' : 'Reading'}
@@ -835,4 +836,8 @@ export const MajorMacroDetailModal: React.FC<MajorMacroDetailModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined'
+    ? createPortal(modalContent, document.body)
+    : modalContent;
 };

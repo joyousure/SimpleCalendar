@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ArrowUpRight, RefreshCw, X } from 'lucide-react';
 import { Language } from '../types/calendar';
 import {
@@ -267,8 +268,8 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
       aria-label={titleText}
       className={
         embedded
-          ? 'econ-modal-cq w-full min-h-0 flex flex-col overflow-hidden gap-1 sm:gap-1.5 [@media(max-height:560px)]:gap-1'
-          : 'econ-modal-cq w-full max-w-6xl 2xl:max-w-7xl max-h-[calc(100dvh-0.7rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] sm:max-h-[min(860px,calc(100dvh-1.5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom)))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/85 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2 sm:p-3.5 lg:p-4 [@media(max-height:560px)]:p-2 gap-1 sm:gap-1.5 [@media(max-height:560px)]:gap-1 animate-modal-sheet'
+          ? 'econ-modal-cq flex-1 w-full min-h-0 flex flex-col overflow-hidden gap-1 sm:gap-1.5 [@media(max-height:560px)]:gap-1'
+          : 'econ-modal-cq my-auto w-full max-w-6xl 2xl:max-w-7xl max-h-[calc(100dvh-2.4rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] sm:max-h-[min(860px,calc(100dvh-3.2rem-env(safe-area-inset-top)-env(safe-area-inset-bottom)))] [@media(max-height:560px)]:max-h-[calc(100dvh-1.3rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] flex flex-col overflow-hidden rounded-[22px] bg-white/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-2xl border border-neutral-200/85 dark:border-neutral-800 [.amoled-mode_&]:border-white/15 shadow-2xl p-2 sm:p-3.5 lg:p-4 [@media(max-height:560px)]:p-2 gap-1 sm:gap-1.5 [@media(max-height:560px)]:gap-1 animate-modal-sheet'
       }
     >
       {/* Top Compact Header Band */}
@@ -325,7 +326,7 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
       </div>
 
       {/* Height-Adaptive Single-Viewport Matrix Table */}
-      <div className="econ-matrix-cq min-h-0 overflow-auto overscroll-contain rounded-xl border border-neutral-200/80 dark:border-neutral-800 [.amoled-mode_&]:border-white/12 bg-neutral-50/75 dark:bg-neutral-950/60 [.amoled-mode_&]:bg-black pb-3.5 sm:pb-4 [@media(max-height:560px)]:pb-1.5">
+      <div className="econ-matrix-cq flex-1 min-h-0 overflow-auto touch-pan-x touch-pan-y overscroll-contain rounded-xl border border-neutral-200/80 dark:border-neutral-800 [.amoled-mode_&]:border-white/12 bg-neutral-50/75 dark:bg-neutral-950/60 [.amoled-mode_&]:bg-black pb-3.5 sm:pb-4 [@media(max-height:560px)]:pb-1.5">
         <table className="econ-matrix-table w-full min-w-[468px] sm:min-w-0 border-separate">
           <thead className="sticky top-0 z-20 bg-neutral-100/95 dark:bg-neutral-900/95 [.amoled-mode_&]:bg-black backdrop-blur-md">
             {/* Row 1: Year Grouping */}
@@ -532,7 +533,7 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
 
       {/* Fixed-Height In-Place Analytical Evaluation Bar + Single-Line Color Ramp Legend */}
       <div className="shrink-0 space-y-0.5 sm:space-y-1">
-        <div className="rounded-xl bg-neutral-100/90 dark:bg-neutral-800/80 [.amoled-mode_&]:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-700/70 px-2 py-1 sm:px-2.5 sm:py-1.5 [@media(max-height:560px)]:py-0.5 flex items-center justify-between gap-2 text-[10px] sm:text-[11px] [@media(max-height:560px)]:text-[9.5px]">
+        <div className="rounded-xl bg-neutral-100/90 dark:bg-neutral-800/80 [.amoled-mode_&]:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-700/70 px-2 py-1 sm:px-2.5 sm:py-1.5 [@media(max-height:560px)]:py-0.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-1.5 sm:gap-2 text-[10px] sm:text-[11px] [@media(max-height:560px)]:text-[9.5px]">
           {selectedContext ? (
             <>
               <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 leading-snug">
@@ -702,18 +703,23 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
     </>
   );
 
+  const portaledDrillDownModals =
+    typeof document !== 'undefined'
+      ? createPortal(drillDownModals, document.body)
+      : drillDownModals;
+
   if (embedded) {
     return (
       <>
         {matrixBody}
-        {drillDownModals}
+        {portaledDrillDownModals}
       </>
     );
   }
 
-  return (
+  const standaloneModal = (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-1 sm:p-3 pt-[max(0.35rem,env(safe-area-inset-top))] pb-[max(0.35rem,env(safe-area-inset-bottom))] bg-black/55 backdrop-blur-md select-none animate-modal-backdrop"
+      className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto px-2 sm:px-4 pt-[max(1.1rem,calc(env(safe-area-inset-top)+0.55rem))] pb-[max(1.1rem,calc(env(safe-area-inset-bottom)+0.55rem))] sm:pt-[max(1.5rem,calc(env(safe-area-inset-top)+0.75rem))] sm:pb-[max(1.5rem,calc(env(safe-area-inset-bottom)+0.75rem))] [@media(max-height:560px)]:py-2 [@media(max-height:560px)]:px-2.5 bg-black/55 backdrop-blur-md select-none animate-modal-backdrop"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -722,4 +728,8 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
       {drillDownModals}
     </div>
   );
+
+  return typeof document !== 'undefined'
+    ? createPortal(standaloneModal, document.body)
+    : standaloneModal;
 };

@@ -2378,7 +2378,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   return (
     <div
       dir={isRtl ? 'rtl' : 'ltr'}
-      className={`flex-1 flex flex-col h-dvh pt-[max(0.4rem,env(safe-area-inset-top))] sm:pt-[max(0.75rem,env(safe-area-inset-top))] [@media(max-height:560px)]:pt-1 overflow-hidden relative px-2 pb-1.5 sm:px-4 sm:pb-3 [@media(max-height:560px)]:px-2 [@media(max-height:560px)]:pb-1 mx-auto w-full gap-1.5 sm:gap-2 bg-[#F2F2F7] dark:bg-black ${
+      className={`flex-1 flex flex-col h-dvh pt-[max(0.9rem,calc(env(safe-area-inset-top)+0.45rem))] sm:pt-[max(1.25rem,calc(env(safe-area-inset-top)+0.65rem))] [@media(max-height:560px)]:pt-[max(0.45rem,env(safe-area-inset-top))] overflow-hidden relative px-2 pb-1.5 sm:px-4 sm:pb-3 [@media(max-height:560px)]:px-2 [@media(max-height:560px)]:pb-1 mx-auto w-full gap-1.5 sm:gap-2 bg-[#F2F2F7] dark:bg-black ${
         isOpinionsDetail ? 'max-w-[1440px] select-text' : 'max-w-7xl select-none'
       }`}
     >
@@ -2418,14 +2418,14 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
         </div>
       ) : (
         /* Detail Mode: Integrated X Close Button inside Tool Card & System Back Support */
-        <div key={activeTab} className="flex-1 min-h-0 flex flex-col animate-tool-expand pb-[74px] sm:pb-[86px] [@media(max-height:560px)]:pb-[62px]">
+        <div key={activeTab} className="flex-1 min-h-0 flex flex-col animate-tool-expand pb-[calc(76px+env(safe-area-inset-bottom))] sm:pb-[calc(90px+env(safe-area-inset-bottom))] [@media(max-height:560px)]:pb-[calc(62px+env(safe-area-inset-bottom))]">
           <div
             style={sharedTransitionStyle(`hero-tool-${activeTab}`)}
             className={`min-h-0 overflow-hidden flex flex-col bg-white/85 dark:bg-white/[0.06] backdrop-blur-2xl border border-white/85 dark:border-white/12 shadow-xs ${
               isOpinionsDetail
                 ? 'flex-1 justify-between rounded-3xl p-2.5 sm:p-4 lg:p-5'
                 : activeTab === 'macro'
-                ? 'max-h-full rounded-2xl sm:rounded-3xl p-1.5 sm:p-3 lg:p-3.5 [@media(max-height:560px)]:p-1.5'
+                ? 'flex-1 justify-between lg:max-h-[min(860px,100%)] lg:my-auto rounded-2xl sm:rounded-3xl p-2 sm:p-3.5 lg:p-4 [@media(max-height:560px)]:p-1.5'
                 : 'flex-1 justify-between rounded-3xl p-2.5 sm:p-4 lg:p-5 [@media(max-height:560px)]:p-2'
             }`}
           >

@@ -244,113 +244,196 @@ async function scanSource(listUrl, sourceId, sourceName, column, author, matchRe
   return { items, listMode, linkCount: links.length };
 }
 
+const QIUSHI_STRICT_BYLINE_RE = /(?:《求是》杂志编辑部|《求是》杂志评论员|本刊编辑部|本刊评论员)/;
+
+function stripHtmlForBodyHead(rawHtml) {
+  return String(rawHtml || '')
+    .replace(/<(script|style|nav|header|footer|aside|noscript|iframe|svg)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 async function fetchQiushi() {
   const ts = Date.now();
   const catalogUrls = [];
-  try {
-    const qsHtml = await fetchDirect(`https://www.qstheory.cn/dukan/qs/qs.htm?_t=${ts}`, 'https://www.qstheory.cn/');
-    for (const m of qsHtml.matchAll(/href=["']([^"']*dukan\/qs\/\d{4}-\d{2}\/\d{2}\/c_\d+\.htm)["']/gi)) {
-      try {
-        const abs = new URL(m[1], 'https://www.qstheory.cn/dukan/qs/qs.htm').href;
-        if (isYear2026OrLater(undefined, abs) && !catalogUrls.includes(abs)) {
-          catalogUrls.push(abs);
-        }
-      } catch {}
-    }
-  } catch {}
   const entries = [
     `https://www.qstheory.cn/?_t=${ts}`,
+    `https://www.qstheory.cn/dukan/qs/qs.htm?_t=${ts}`,
     `https://www.qstheory.cn/dukan/qs/index.htm?_t=${ts}`,
-    ...catalogUrls.slice(0, 3),
   ];
-  return scanSource(
-    entries,
-    'qiushi',
-    '《求是》',
-    '本刊编辑部',
-    '本刊编辑部',
-    /dukan|yaowen|c_\d+\.htm|\/c\.html|\d{4}[-/]\d{2}.*\.htm/i,
-    /\/202[0-5]|index\.htm|qs\.htm/i,
-    'https://www.qstheory.cn/',
-    MAX_PER_SOURCE_ARTICLES
-  );
-}
 
-function collectLifeweekItemsFromJson(node, outMap, sectionHint = '') {
-  if (!node || typeof node !== 'object') return;
-  if (Array.isArray(node)) {
-    for (const item of node) collectLifeweekItemsFromJson(item, outMap, sectionHint);
-    return;
+  const collectedLinks = [];
+  const seenUrl = new Set();
+  const seenTitle = new Set();
+
+  for (const entryUrl of entries) {
+    try {
+      const html = await fetchDirect(entryUrl, 'https://www.qstheory.cn/');
+      for (const m of html.matchAll(/href=["']([^"']*dukan\/qs\/\d{4}-\d{2}\/\d{2}\/c_\d+\.htm)["']/gi)) {
+        try {
+          const abs = new URL(m[1], entryUrl).href;
+          if (isYear2026OrLater(undefined, abs) && !catalogUrls.includes(abs)) {
+            catalogUrls.push(abs);
+          }
+        } catch {}
+      }
+      for (const lk of extractLinks(html, entryUrl, /dukan|yaowen|c_\d+\.htm|\/c\.html|\d{4}[-/]\d{2}.*\.htm/i, /\/202[0-5]|index\.htm|qs\.htm/i)) {
+        const uKey = normalizeUrlKey(lk.url);
+        const tKey = normalizeTitleKey(lk.title);
+        if (catalogUrls.some((cu) => normalizeUrlKey(cu) === uKey)) continue;
+        if (seenUrl.has(uKey) || (tKey && seenTitle.has(tKey))) continue;
+        seenUrl.add(uKey);
+        if (tKey) seenTitle.add(tKey);
+        collectedLinks.push(lk);
+      }
+    } catch {}
   }
-  const nextSection = String(node.columnName || node.sectionName || node.tagName || node.name || '').trim() || sectionHint;
-  const candId = node.articleId ?? node.artId ?? node.id;
-  const candStr = candId !== undefined && candId !== null ? String(candId).trim() : '';
-  if (/^\d{4,9}$/.test(candStr) && node.title && !outMap.has(candStr)) {
-    const col = String(node.tagName || node.columnName || nextSection || '');
-    const priority = /卷首语|专栏|评论|声音/.test(col + ' ' + node.title) ? 3 : 1;
-    outMap.set(candStr, { id: candStr, priority, col });
+
+  for (const catUrl of catalogUrls.slice(0, 3)) {
+    try {
+      const html = await fetchDirect(catUrl, 'https://www.qstheory.cn/dukan/qs/qs.htm');
+      for (const lk of extractLinks(html, catUrl, /c_\d+\.htm|\/c\.html|dukan\/qs/i, /\/202[0-5]|index\.htm|qs\.htm/i)) {
+        const uKey = normalizeUrlKey(lk.url);
+        const tKey = normalizeTitleKey(lk.title);
+        if (seenUrl.has(uKey) || (tKey && seenTitle.has(tKey))) continue;
+        seenUrl.add(uKey);
+        if (tKey) seenTitle.add(tKey);
+        collectedLinks.push(lk);
+      }
+    } catch {}
   }
-  for (const val of Object.values(node)) {
-    if (val && typeof val === 'object') collectLifeweekItemsFromJson(val, outMap, nextSection);
+
+  collectedLinks.sort((a, b) => {
+    const score = (lk) => (QIUSHI_STRICT_BYLINE_RE.test(lk.title) ? 8 : /评论|社论|dukan\/qs/.test(lk.title + lk.url) ? 3 : 1);
+    return score(b) - score(a);
+  });
+
+  const items = [];
+  for (const lk of collectedLinks.slice(0, 25)) {
+    try {
+      const { paragraphs, raw } = await fetchDetailParagraphs(lk.url, 'https://www.qstheory.cn/', 'qiushi');
+      const publishedAt = extractPublishedDate(lk.url, raw);
+      if (!isYear2026OrLater(publishedAt, lk.url, lk.title)) continue;
+      if (paragraphs.length < 2) continue;
+      const bodyHead800 = (stripHtmlForBodyHead(raw) + ' ' + paragraphs.join(' ')).slice(0, 800);
+      const bylineMatch = `${lk.title} ${bodyHead800}`.match(QIUSHI_STRICT_BYLINE_RE);
+      if (!bylineMatch) continue;
+
+      items.push({
+        id: 'qiushi-' + items.length + '-' + Date.now(),
+        sourceId: 'qiushi',
+        sourceName: '《求是》',
+        column: bylineMatch[0],
+        author: bylineMatch[0],
+        title: lk.title,
+        publishedAt,
+        issueLabel: publishedAt + ' ' + bylineMatch[0],
+        summary: paragraphs.join(' ').slice(0, 120),
+        paragraphs,
+        cleanHtml: paragraphs.map((p) => '<p>' + escapeHtml(p) + '</p>').join(''),
+        sourceUrl: lk.url,
+      });
+    } catch {}
   }
+  return { items, listMode: 'qiushi-strict-byline', linkCount: collectedLinks.length };
 }
 
 async function fetchLifeweek() {
   const ts = Date.now();
   const candMap = new Map();
-  const channels = [
-    { url: `https://www.lifeweek.com.cn/column?_t=${ts}`, ref: 'https://www.lifeweek.com.cn/', ua: UA },
-    { url: `https://www.lifeweek.com.cn/magazine?_t=${ts}`, ref: 'https://www.lifeweek.com.cn/', ua: UA },
-    { url: `https://m.lifeweek.com.cn/?_t=${ts}`, ref: 'https://m.lifeweek.com.cn/', ua: IPHONE_UA },
-    { url: `https://www.lifeweek.com.cn/api/search/article?keyword=${encodeURIComponent('卷首语')}&page=1&size=15`, ref: 'https://www.lifeweek.com.cn/', ua: UA },
-    { url: `https://www.lifeweek.com.cn/api/search/article?keyword=${encodeURIComponent('专栏')}&page=1&size=15`, ref: 'https://www.lifeweek.com.cn/', ua: UA },
+  const proxyUrls = [
+    'https://www.lifeweek.com.cn/',
+    'https://www.lifeweek.com.cn/column',
   ];
 
-  const settled = await Promise.allSettled(channels.map((c) => fetchDirect(c.url, c.ref, c.ua)));
+  const settled = await Promise.allSettled(proxyUrls.map((u) => fetchViaReader(u)));
   for (const res of settled) {
     if (res.status !== 'fulfilled' || !res.value) continue;
     const raw = res.value;
-    if (raw.trim().startsWith('{') || raw.trim().startsWith('[')) {
-      try { collectLifeweekItemsFromJson(JSON.parse(raw), candMap); } catch {}
+    for (const mm of raw.matchAll(/\[([^\]]{2,260})\]\((https?:\/\/(?:www\.)?lifeweek\.com\.cn\/article\/(\d+)(?:[^)\s]*))\)/gi)) {
+      const id = mm[3];
+      const title = mm[1].replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/^[#>*\-\s]+/, '').replace(/\s+/g, ' ').trim();
+      const snippet = raw.slice(Math.max(0, mm.index - 120), mm.index + mm[0].length + 120);
+      const priority = /卷首语|专栏|评论|声音/.test(`${title} ${snippet}`) ? 3 : 1;
+      if (!candMap.has(id) || priority > (candMap.get(id).priority || 1)) {
+        candMap.set(id, { id, url: `https://www.lifeweek.com.cn/article/${id}`, title, priority });
+      }
     }
-    for (const m of raw.matchAll(/\/article\/(\d{5,8})/g)) {
-      if (!candMap.has(m[1])) {
-        const snippet = raw.slice(Math.max(0, m.index - 100), m.index + 200);
-        const priority = /卷首语|专栏|评论|声音/.test(snippet) ? 3 : 2;
-        candMap.set(m[1], { id: m[1], priority, col: '' });
+    for (const um of raw.matchAll(/https?:\/\/www\.lifeweek\.com\.cn\/article\/(\d+)/gi)) {
+      const id = um[1];
+      if (!candMap.has(id)) {
+        const snippet = raw.slice(Math.max(0, um.index - 120), um.index + 140);
+        const priority = /卷首语|专栏|评论|声音/.test(snippet) ? 3 : 1;
+        candMap.set(id, { id, url: `https://www.lifeweek.com.cn/article/${id}`, title: '', priority });
       }
     }
   }
 
-  const ids = [...candMap.values()].sort((a, b) => b.priority - a.priority).map((x) => x.id).slice(0, MAX_PER_SOURCE_ARTICLES);
+  const candidates = [...candMap.values()].sort((a, b) => (b.priority || 1) - (a.priority || 1)).slice(0, MAX_PER_SOURCE_ARTICLES);
   const items = [];
-  for (const id of ids) {
-    const articleUrl = 'https://www.lifeweek.com.cn/article/' + id;
+  for (const cand of candidates) {
+    const id = cand.id;
+    const articleUrl = cand.url;
+    let pushed = false;
     try {
       const j = JSON.parse(await fetchDirect(`https://www.lifeweek.com.cn/api/article/${id}?_t=${ts}`, 'https://www.lifeweek.com.cn/'));
       const mod = j.data?.model || j.model || j.data || {};
       const publishedAt = extractPublishedDate(articleUrl, String(mod.publishTime || mod.createTime || ''));
-      if (!isYear2026OrLater(publishedAt, articleUrl, mod.title)) continue;
-      const paragraphs = cleanTextToParagraphs(mod.content || mod.articleContent || '', false, 'lifeweek');
-      if (paragraphs.length >= 2 && mod.title) {
-        items.push({
-          id: 'lw-' + id,
-          sourceId: 'lifeweek',
-          sourceName: '《三联生活周刊》',
-          column: mod.tagName || mod.columnName || '卷首语 · 专栏',
-          author: mod.aritcleAuthors || mod.articleAuthors || mod.author || '三联生活周刊',
-          title: String(mod.title).trim(),
-          publishedAt,
-          issueLabel: publishedAt + ' 三联生活周刊',
-          summary: paragraphs.join(' ').slice(0, 120),
-          paragraphs,
-          cleanHtml: paragraphs.map((p) => '<p>' + escapeHtml(p) + '</p>').join(''),
-          sourceUrl: articleUrl,
-        });
+      const finalTitle = String(mod.title || cand.title || '').trim();
+      if (finalTitle && isYear2026OrLater(publishedAt, articleUrl, finalTitle)) {
+        const paragraphs = cleanTextToParagraphs(mod.content || mod.articleContent || '', false, 'lifeweek');
+        if (paragraphs.length >= 2) {
+          items.push({
+            id: 'lw-' + id,
+            sourceId: 'lifeweek',
+            sourceName: '《三联生活周刊》',
+            column: mod.tagName || mod.columnName || '卷首语 · 专栏',
+            author: mod.aritcleAuthors || mod.articleAuthors || mod.author || '三联生活周刊',
+            title: finalTitle,
+            publishedAt,
+            issueLabel: publishedAt + ' 三联生活周刊',
+            summary: paragraphs.join(' ').slice(0, 120),
+            paragraphs,
+            cleanHtml: paragraphs.map((p) => '<p>' + escapeHtml(p) + '</p>').join(''),
+            sourceUrl: articleUrl,
+          });
+          pushed = true;
+        }
       }
     } catch {}
+
+    if (!pushed) {
+      try {
+        const md = await fetchViaReader(articleUrl);
+        const titleMatch = md.match(/^Title:\s*(.+)$/m);
+        const finalTitle = cand.title || (titleMatch ? titleMatch[1].replace(/\s*[-_|｜]\s*三联生活周刊.*$/i, '').trim() : '');
+        const publishedAt = extractPublishedDate(articleUrl, md);
+        if (finalTitle && isYear2026OrLater(publishedAt, articleUrl, finalTitle)) {
+          const contentIdx = md.indexOf('Markdown Content:');
+          const paragraphs = cleanTextToParagraphs(contentIdx >= 0 ? md.slice(contentIdx + 17) : md, true, 'lifeweek');
+          if (paragraphs.length >= 2) {
+            items.push({
+              id: 'lw-' + id,
+              sourceId: 'lifeweek',
+              sourceName: '《三联生活周刊》',
+              column: '卷首语 · 专栏',
+              author: '三联生活周刊',
+              title: finalTitle,
+              publishedAt,
+              issueLabel: publishedAt + ' 三联生活周刊',
+              summary: paragraphs.join(' ').slice(0, 120),
+              paragraphs,
+              cleanHtml: paragraphs.map((p) => '<p>' + escapeHtml(p) + '</p>').join(''),
+              sourceUrl: articleUrl,
+            });
+          }
+        }
+      } catch {}
+    }
   }
-  return { items, listMode: 'public-html+search-api', linkCount: candMap.size };
+  return { items, listMode: 'jina-headless+api-fallback', linkCount: candMap.size };
 }
 
 function parseJsonOrJsonp(raw) {
@@ -441,6 +524,9 @@ async function fetchLiaowang() {
   return { items, listMode: 'lwp+rolling-json', linkCount: Math.max(baseRes.linkCount, items.length) };
 }
 
+const YICAI_CHANNEL_EXACT_RE = /^(?:商业评论|评论)$/;
+const YICAI_COMMENT_TEXT_RE = /(?:商业评论|一财社论|编者按|评论员)/;
+
 async function fetchYicai() {
   const rows = [];
   const seenUrl = new Set();
@@ -452,28 +538,11 @@ async function fetchYicai() {
   };
 
   try {
-    const parsed = JSON.parse(await fetchDirect('https://www.yicai.com/api/ajax/getlistbycid?cid=102&type=1&page=1&pagesize=20', 'https://www.yicai.com/comment/'));
-    const arr = Array.isArray(parsed) ? parsed : parsed.data?.data || parsed.data || [];
-    for (const r of arr) {
-      const id = r.newsid || r.NewsID;
-      const title = r.newstitle || r.NewsTitle;
-      if (!id || !title) continue;
-      pushRow({
-        id,
-        title,
-        notes: r.newsnotes || r.NewsNotes,
-        author: r.creatername || r.Author,
-        pub: r.CreationDate || r.CreateDate || '',
-        url: (r.url || '').startsWith('http') ? r.url : 'https://www.yicai.com' + (r.url || '/news/' + id + '.html'),
-      });
-    }
-  } catch {}
-
-  try {
     const commentHtml = await fetchDirect('https://www.yicai.com/comment/', 'https://www.yicai.com/');
-    for (const lk of extractLinks(commentHtml, 'https://www.yicai.com/comment/', /\/news\/\d+\.html/i, /\/202[0-5]/i)) {
+    const cleaned = commentHtml.replace(/<(header|nav|footer|aside)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
+    for (const lk of extractLinks(cleaned, 'https://www.yicai.com/comment/', /\/news\/\d+\.html/i, /\/202[0-5]/i)) {
       const mId = lk.url.match(/\/news\/(\d+)\.html/i);
-      pushRow({ id: mId?.[1] || lk.url, title: lk.title, notes: '', author: '第一财经', pub: '', url: lk.url });
+      pushRow({ id: mId?.[1] || lk.url, title: lk.title, notes: '', channelName: '', author: '第一财经', pub: '', url: lk.url });
     }
   } catch {}
 
@@ -484,13 +553,36 @@ async function fetchYicai() {
       const id = r.newsid || r.NewsID || r.id;
       const title = r.newstitle || r.NewsTitle || r.title;
       const notes = r.newsnotes || r.NewsNotes || r.desc || '';
-      const ch = r.ChannelName || r.channelName || r.ColumnName || '';
+      const ch = String(r.ChannelName || r.channelname || r.channelName || r.ColumnName || '').trim();
       if (!id || !title) continue;
-      if (!/(?:商业评论|一财社论|编者按|评论)/.test(`${ch} ${title} ${notes}`)) continue;
+      if (!YICAI_CHANNEL_EXACT_RE.test(ch) && !YICAI_COMMENT_TEXT_RE.test(`${title} ${notes}`)) continue;
       pushRow({
         id,
         title,
         notes,
+        channelName: ch,
+        author: r.creatername || r.Author || '第一财经',
+        pub: r.CreationDate || r.CreateDate || '',
+        url: (r.url || '').startsWith('http') ? r.url : 'https://dt.yicai.com' + (r.url || '/news/' + id + '.html'),
+      });
+    }
+  } catch {}
+
+  try {
+    const parsedLatest = JSON.parse(await fetchDirect('https://www.yicai.com/api/ajax/getlatest?page=1&pagesize=30', 'https://www.yicai.com/'));
+    const arrLatest = Array.isArray(parsedLatest) ? parsedLatest : parsedLatest.data?.data || parsedLatest.data || [];
+    for (const r of arrLatest) {
+      const id = r.newsid || r.NewsID || r.id;
+      const title = r.newstitle || r.NewsTitle || r.title;
+      const notes = r.newsnotes || r.NewsNotes || r.desc || '';
+      const ch = String(r.ChannelName || r.channelname || r.channelName || r.ColumnName || '').trim();
+      if (!id || !title) continue;
+      if (!YICAI_CHANNEL_EXACT_RE.test(ch) && !YICAI_COMMENT_TEXT_RE.test(`${title} ${notes}`)) continue;
+      pushRow({
+        id,
+        title,
+        notes,
+        channelName: ch,
         author: r.creatername || r.Author || '第一财经',
         pub: r.CreationDate || r.CreateDate || '',
         url: (r.url || '').startsWith('http') ? r.url : 'https://www.yicai.com' + (r.url || '/news/' + id + '.html'),
@@ -499,7 +591,7 @@ async function fetchYicai() {
   } catch {}
 
   if (rows.length === 0) {
-    return { items: [], listMode: 'cid102-strict-empty', linkCount: 0 };
+    return { items: [], listMode: 'yicai-strict-empty', linkCount: 0 };
   }
 
   const items = [];
@@ -509,26 +601,32 @@ async function fetchYicai() {
       const { paragraphs, raw } = await fetchDetailParagraphs(r.url, 'https://www.yicai.com/comment/', 'yicai');
       const publishedAt = extractPublishedDate(r.url, r.pub || raw);
       if (!isYear2026OrLater(publishedAt, r.url, r.title)) continue;
-      if (paragraphs.length >= 2) {
-        items.push({
-          id: 'yc-' + r.id,
-          sourceId: 'yicai',
-          sourceName: '《第一财经》',
-          column: '商业评论 · 评论',
-          author: r.author || '第一财经',
-          title: r.title,
-          publishedAt,
-          issueLabel: publishedAt + ' 第一财经',
-          summary: (r.notes || paragraphs.join(' ')).slice(0, 120),
-          paragraphs,
-          cleanHtml: paragraphs.map((p) => '<p>' + escapeHtml(p) + '</p>').join(''),
-          sourceUrl: r.url,
-        });
-        if (items.length >= MAX_PER_SOURCE_ARTICLES) break;
-      }
+      if (paragraphs.length < 2) continue;
+      const bodyHead = paragraphs.slice(0, 3).join(' ').slice(0, 600);
+      const isStrict =
+        YICAI_CHANNEL_EXACT_RE.test(r.channelName || '') ||
+        YICAI_COMMENT_TEXT_RE.test(`${r.title} ${r.notes || ''} ${bodyHead}`) ||
+        /\/comment\/|商业评论|频道[:：]\s*(?:商业)?评论/.test(raw);
+      if (!isStrict) continue;
+
+      items.push({
+        id: 'yc-' + r.id,
+        sourceId: 'yicai',
+        sourceName: '《第一财经》',
+        column: YICAI_CHANNEL_EXACT_RE.test(r.channelName || '') ? r.channelName : '商业评论 · 评论',
+        author: r.author || '第一财经',
+        title: r.title,
+        publishedAt,
+        issueLabel: publishedAt + ' 第一财经',
+        summary: (r.notes || paragraphs.join(' ')).slice(0, 120),
+        paragraphs,
+        cleanHtml: paragraphs.map((p) => '<p>' + escapeHtml(p) + '</p>').join(''),
+        sourceUrl: r.url,
+      });
+      if (items.length >= MAX_PER_SOURCE_ARTICLES) break;
     } catch {}
   }
-  return { items, listMode: 'cid102+comment-strict', linkCount: rows.length };
+  return { items, listMode: 'yicai-3channel-strict', linkCount: rows.length };
 }
 
 async function main() {
