@@ -24,21 +24,9 @@ jobs:
           set -e
           yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           npm install --legacy-peer-deps
-          npm run build
-          npm install @capacitor/core @capacitor/android @capacitor/cli --legacy-peer-deps
-          node -e '
-            const fs = require("fs");
-            const dir = ["dist", "build", "out"].find(d => fs.existsSync(d)) || "dist";
-            if (fs.existsSync("capacitor.config.ts")) fs.renameSync("capacitor.config.ts", "capacitor.config.ts.bak");
-            const cfg = {
-              appId: "com.calendarcontstd.app",
-              appName: "Calendar",
-              webDir: dir,
-              server: { cleartext: true, androidScheme: "https" },
-              plugins: { CapacitorHttp: { enabled: true } }
-            };
-            fs.writeFileSync("capacitor.config.json", JSON.stringify(cfg, null, 2));
-          '
+          npm run build || npx vite build
+          npm install @capacitor/core@^6.2.0 @capacitor/android@^6.2.0 @capacitor/cli@^6.2.0 --legacy-peer-deps
+          node -e 'const fs=require("fs"),d=["dist","build","out"].find(x=>fs.existsSync(x))||"dist";if(fs.existsSync("capacitor.config.ts"))fs.renameSync("capacitor.config.ts","capacitor.config.ts.bak");fs.writeFileSync("capacitor.config.json",JSON.stringify({appId:"com.calendarcontstd.app",appName:"Calendar",webDir:d,server:{cleartext:true,androidScheme:"https"},plugins:{CapacitorHttp:{enabled:true}}},null,2))'
           rm -rf android && npx cap add android && npx cap sync android
           sed -i 's/<string name="app_name">.*<\/string>/<string name="app_name">Calendar<\/string>/g' android/app/src/main/res/values/strings.xml
           sed -i 's/<application/<application android:usesCleartextTraffic="true"/g' android/app/src/main/AndroidManifest.xml
