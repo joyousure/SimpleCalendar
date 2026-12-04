@@ -1,0 +1,34 @@
+name: Auto Scrape 6 Opinions
+
+on:
+  schedule:
+    - cron: '0 */4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Fetch existing data & run scraper
+        run: |
+          git fetch origin data && git checkout origin/data -- opinions.json || true
+          node scripts/scrape.mjs
+      - name: Push opinions.json to data branch
+        run: |
+          mkdir -p /tmp/data-branch
+          cp opinions.json /tmp/data-branch/
+          cd /tmp/data-branch
+          git init
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@://github.com"
+          git checkout -b data
+          git add opinions.json
+          git commit -m "chore: update opinions.json"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@://github.com{{ github.repository }}.git" data
