@@ -21,7 +21,14 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v5
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
 
       - name: Build Web & Inject Native UX Enhancements
         run: |
@@ -68,12 +75,15 @@ jobs:
               '    @Override' \
               '    protected void onCreate(Bundle savedInstanceState) {' \
               '        super.onCreate(savedInstanceState);' \
+              '        if (this.getBridge() != null && this.getBridge().getWebView() != null) {' \
+              '            this.getBridge().getWebView().getSettings().setTextZoom(100);' \
+              '        }' \
               '        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {' \
               '            @Override' \
               '            public void handleOnBackPressed() {' \
               '                final WebView wv = MainActivity.this.getBridge() != null ? MainActivity.this.getBridge().getWebView() : null;' \
               '                if (wv != null) {' \
-              '                    wv.evaluateJavascript("(function(){var b=document.querySelector(\"[data-back],[aria-label*=返回],[aria-label*=关闭],.back-btn\");if(b){b.click();return \"closed\";}return \"none\";})()", new ValueCallback<String>() {' \
+              '                    wv.evaluateJavascript("(function(){var b=document.querySelector(\"[data-back],[aria-label*=返回],[aria-label*=关闭],.back-btn\");if(!b){var bs=document.querySelectorAll(\"button\");for(var i=0;i<bs.length;i++){var r=bs[i].getBoundingClientRect(),t=(bs[i].innerText||\"\").trim();if(r.top>=0&&r.top<120&&(t===\"返回\"||t===\"关闭\"||t===\"←\")){b=bs[i];break;}}}if(b){b.click();return \"closed\";}return \"none\";})()", new ValueCallback<String>() {' \
               '                        @Override' \
               '                        public void onReceiveValue(String val) {' \
               '                            if (val != null && val.contains("closed")) return;' \
@@ -97,6 +107,6 @@ jobs:
 
       - uses: actions/upload-artifact@v5
         with:
-          name: Calendar-APK-${{ github.run_number }}
+          name: Calendar-APK
           path: android/app/build/outputs/apk/debug/Calendar-*.apk
           if-no-files-found: error
