@@ -13,22 +13,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - name: Fetch existing data & run scraper
+      - name: Run scraper & push to data branch
         run: |
-          git fetch origin data && git checkout origin/data -- opinions.json || true
+          git checkout origin/data -- opinions.json 2>/dev/null || true
           node scripts/scrape.mjs
-      - name: Push opinions.json to data branch
-        run: |
-          mkdir -p /tmp/data-branch
-          cp opinions.json /tmp/data-branch/
-          cd /tmp/data-branch
-          git init
+          cp opinions.json /tmp/opinions.json
+          git checkout --orphan data
+          git rm -rf . 2>/dev/null || true
+          cp /tmp/opinions.json opinions.json
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@://github.com"
-          git checkout -b data
           git add opinions.json
           git commit -m "chore: update opinions.json"
-          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@://github.com{{ github.repository }}.git" data
+          git push -f origin data
