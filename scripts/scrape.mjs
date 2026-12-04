@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const IPHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15';
 const HEAD_NOISE = /^(来源|作者|原标题|发表于|发布时间|责编|编辑|校对|排版|图源|图片来源|新华社发|视觉中国|Title:|URL Source:|Published Time:|Markdown Content:)[:：]?/i;
 const TAIL_STOP = /(责任编辑|【纠错】|【责任编辑|此内容为第一财经原创|第一财经广告合作|新报业媒体有限公司版权所有|新报业媒体|MDDI\s*\(P\)|早报俱乐部|订阅热线|成为早报订户|延伸阅读|版权声明|报社热线|新闻热线|读者热线|相关报道|热门文章|相关推荐|相关阅读|阅读下一篇|上一篇[:：]|下一篇[:：]|未经授权.*禁止转载|扫一扫.*关注|提醒：新加坡网络业者|在中国的用户请游览)/i;
 const ZAOBAO_TAIL_STOP = /^(?:延伸阅读|相关阅读|相关新闻|热门|早报俱乐部|订阅热线|新报业媒体|MDDI\s*\(P\)|提醒：新加坡网络业者|在中国的用户请游览)[:：]?/i;
 const ZAOBAO_TRAILING_TAG = /^(?:社论|早报社论|言论|标签[:：]?\s*社论|栏目[:：]?\s*社论)$/i;
 const MIN_TARGET_YEAR = 2026;
-const MAX_PER_SOURCE_ARTICLES = 50;
+const MAX_PER_SOURCE_ARTICLES = 300;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -62,9 +63,9 @@ function extractPublishedDate(url, rawText = '') {
   return new Date().toISOString().slice(0, 10);
 }
 
-async function fetchDirect(url, referer) {
+async function fetchDirect(url, referer, userAgent = UA) {
   const headers = {
-    'User-Agent': UA,
+    'User-Agent': userAgent,
     Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8',
     'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
   };
@@ -297,31 +298,31 @@ function collectLifeweekItemsFromJson(node, outMap, sectionHint = '') {
 async function fetchLifeweek() {
   const ts = Date.now();
   const candMap = new Map();
-  try {
-    const magJson = JSON.parse(await fetchDirect(`https://www.lifeweek.com.cn/api/magazine/list?page=1&size=10&_t=${ts}`, 'https://www.lifeweek.com.cn/'));
-    const magIds = [];
-    const walkMag = (n) => {
-      if (!n || typeof n !== 'object') return;
-      if (Array.isArray(n)) { n.forEach(walkMag); return; }
-      if (n.id && (n.issueNo !== undefined || n.cover !== undefined || n.publishTime !== undefined)) {
-        magIds.push(String(n.id));
-      }
-      Object.values(n).forEach((v) => { if (v && typeof v === 'object') walkMag(v); });
-    };
-    walkMag(magJson);
-    for (const magId of magIds.slice(0, 3)) {
-      try {
-        const mDetail = JSON.parse(await fetchDirect(`https://www.lifeweek.com.cn/api/magazine/${magId}?_t=${ts}`, 'https://www.lifeweek.com.cn/'));
-        collectLifeweekItemsFromJson(mDetail, candMap);
-      } catch {}
-    }
-  } catch {}
-  try {
-    const listJson = JSON.parse(await fetchDirect(`https://www.lifeweek.com.cn/api/article/list?page=1&size=20&sort=1&_t=${ts}`, 'https://www.lifeweek.com.cn/'));
-    collectLifeweekItemsFromJson(listJson, candMap);
-  } catch {}
+  const channels = [
+    { url: `https://www.lifeweek.com.cn/column?_t=${ts}`, ref: 'https://www.lifeweek.com.cn/', ua: UA },
+    { url: `https://www.lifeweek.com.cn/magazine?_t=${ts}`, ref: 'https://www.lifeweek.com.cn/', ua: UA },
+    { url: `https://m.lifeweek.com.cn/?_t=${ts}`, ref: 'https://m.lifeweek.com.cn/', ua: IPHONE_UA },
+    { url: `https://www.lifeweek.com.cn/api/search/article?keyword=${encodeURIComponent('卷首语')}&page=1&size=15`, ref: 'https://www.lifeweek.com.cn/', ua: UA },
+    { url: `https://www.lifeweek.com.cn/api/search/article?keyword=${encodeURIComponent('专栏')}&page=1&size=15`, ref: 'https://www.lifeweek.com.cn/', ua: UA },
+  ];
 
-  const ids = [...candMap.values()].sort((a, b) => b.priority - a.priority).map((x) => x.id).slice(0, 20);
+  const settled = await Promise.allSettled(channels.map((c) => fetchDirect(c.url, c.ref, c.ua)));
+  for (const res of settled) {
+    if (res.status !== 'fulfilled' || !res.value) continue;
+    const raw = res.value;
+    if (raw.trim().startsWith('{') || raw.trim().startsWith('[')) {
+      try { collectLifeweekItemsFromJson(JSON.parse(raw), candMap); } catch {}
+    }
+    for (const m of raw.matchAll(/\/article\/(\d{5,8})/g)) {
+      if (!candMap.has(m[1])) {
+        const snippet = raw.slice(Math.max(0, m.index - 100), m.index + 200);
+        const priority = /卷首语|专栏|评论|声音/.test(snippet) ? 3 : 2;
+        candMap.set(m[1], { id: m[1], priority, col: '' });
+      }
+    }
+  }
+
+  const ids = [...candMap.values()].sort((a, b) => b.priority - a.priority).map((x) => x.id).slice(0, MAX_PER_SOURCE_ARTICLES);
   const items = [];
   for (const id of ids) {
     const articleUrl = 'https://www.lifeweek.com.cn/article/' + id;
@@ -346,11 +347,10 @@ async function fetchLifeweek() {
           cleanHtml: paragraphs.map((p) => '<p>' + escapeHtml(p) + '</p>').join(''),
           sourceUrl: articleUrl,
         });
-        continue;
       }
     } catch {}
   }
-  return { items, listMode: 'magazine+article-list-api', linkCount: candMap.size };
+  return { items, listMode: 'public-html+search-api', linkCount: candMap.size };
 }
 
 function parseJsonOrJsonp(raw) {
@@ -442,38 +442,71 @@ async function fetchLiaowang() {
 }
 
 async function fetchYicai() {
-  let rows = [];
-  const endpoints = [
-    'https://www.yicai.com/api/ajax/getjuhelist?action=news&page=1&pagesize=30',
-    'https://www.yicai.com/api/ajax/getlatest?page=1&pagesize=30',
-    'https://www.yicai.com/api/ajax/getlistbycid?cid=15&page=1&pagesize=25',
-  ];
-  for (const ep of endpoints) {
-    try {
-      const parsed = JSON.parse(await fetchDirect(ep, 'https://www.yicai.com/'));
-      const arr = Array.isArray(parsed) ? parsed : parsed.data?.data || parsed.data || [];
-      for (const r of arr) {
-        const id = r.newsid || r.NewsID;
-        const title = r.newstitle || r.NewsTitle;
-        if (!id || !title) continue;
-        rows.push({
-          id,
-          title,
-          notes: r.newsnotes || r.NewsNotes,
-          author: r.creatername || r.Author,
-          pub: r.CreationDate || r.CreateDate || '',
-          url: (r.url || '').startsWith('http') ? r.url : 'https://www.yicai.com' + (r.url || '/news/' + id + '.html'),
-        });
-      }
-    } catch {}
+  const rows = [];
+  const seenUrl = new Set();
+  const pushRow = (r) => {
+    const uKey = normalizeUrlKey(r.url);
+    if (seenUrl.has(uKey)) return;
+    seenUrl.add(uKey);
+    rows.push(r);
+  };
+
+  try {
+    const parsed = JSON.parse(await fetchDirect('https://www.yicai.com/api/ajax/getlistbycid?cid=102&type=1&page=1&pagesize=20', 'https://www.yicai.com/comment/'));
+    const arr = Array.isArray(parsed) ? parsed : parsed.data?.data || parsed.data || [];
+    for (const r of arr) {
+      const id = r.newsid || r.NewsID;
+      const title = r.newstitle || r.NewsTitle;
+      if (!id || !title) continue;
+      pushRow({
+        id,
+        title,
+        notes: r.newsnotes || r.NewsNotes,
+        author: r.creatername || r.Author,
+        pub: r.CreationDate || r.CreateDate || '',
+        url: (r.url || '').startsWith('http') ? r.url : 'https://www.yicai.com' + (r.url || '/news/' + id + '.html'),
+      });
+    }
+  } catch {}
+
+  try {
+    const commentHtml = await fetchDirect('https://www.yicai.com/comment/', 'https://www.yicai.com/');
+    for (const lk of extractLinks(commentHtml, 'https://www.yicai.com/comment/', /\/news\/\d+\.html/i, /\/202[0-5]/i)) {
+      const mId = lk.url.match(/\/news\/(\d+)\.html/i);
+      pushRow({ id: mId?.[1] || lk.url, title: lk.title, notes: '', author: '第一财经', pub: '', url: lk.url });
+    }
+  } catch {}
+
+  try {
+    const parsedDt = JSON.parse(await fetchDirect('https://dt.yicai.com/api/getNewsList?page=1&pagesize=20', 'https://www.yicai.com/comment/'));
+    const arrDt = Array.isArray(parsedDt) ? parsedDt : parsedDt.data?.data || parsedDt.data || [];
+    for (const r of arrDt) {
+      const id = r.newsid || r.NewsID || r.id;
+      const title = r.newstitle || r.NewsTitle || r.title;
+      const notes = r.newsnotes || r.NewsNotes || r.desc || '';
+      const ch = r.ChannelName || r.channelName || r.ColumnName || '';
+      if (!id || !title) continue;
+      if (!/(?:商业评论|一财社论|编者按|评论)/.test(`${ch} ${title} ${notes}`)) continue;
+      pushRow({
+        id,
+        title,
+        notes,
+        author: r.creatername || r.Author || '第一财经',
+        pub: r.CreationDate || r.CreateDate || '',
+        url: (r.url || '').startsWith('http') ? r.url : 'https://www.yicai.com' + (r.url || '/news/' + id + '.html'),
+      });
+    }
+  } catch {}
+
+  if (rows.length === 0) {
+    return { items: [], listMode: 'cid102-strict-empty', linkCount: 0 };
   }
 
-  const picked = rows.filter((r) => /编者按|社论|评论|观察/.test((r.title || '') + ' ' + (r.notes || '')));
   const items = [];
-  for (const r of (picked.length >= 6 ? picked : rows).slice(0, MAX_PER_SOURCE_ARTICLES + 4)) {
+  for (const r of rows.slice(0, MAX_PER_SOURCE_ARTICLES)) {
     if (!isYear2026OrLater(r.pub, r.url, r.title)) continue;
     try {
-      const { paragraphs, raw } = await fetchDetailParagraphs(r.url, 'https://www.yicai.com/');
+      const { paragraphs, raw } = await fetchDetailParagraphs(r.url, 'https://www.yicai.com/comment/', 'yicai');
       const publishedAt = extractPublishedDate(r.url, r.pub || raw);
       if (!isYear2026OrLater(publishedAt, r.url, r.title)) continue;
       if (paragraphs.length >= 2) {
@@ -481,7 +514,7 @@ async function fetchYicai() {
           id: 'yc-' + r.id,
           sourceId: 'yicai',
           sourceName: '《第一财经》',
-          column: '编者按 · 评论',
+          column: '商业评论 · 评论',
           author: r.author || '第一财经',
           title: r.title,
           publishedAt,
@@ -495,7 +528,7 @@ async function fetchYicai() {
       }
     } catch {}
   }
-  return { items, listMode: 'api+reader', linkCount: rows.length };
+  return { items, listMode: 'cid102+comment-strict', linkCount: rows.length };
 }
 
 async function main() {
@@ -511,7 +544,7 @@ async function main() {
   const tasks = [
     ['qiushi', fetchQiushi],
     ['zjxc', () => scanSource(`https://zjnews.zjol.com.cn/zjxc/index.shtml?_t=${ts}`, 'zjxc', '浙江宣传', '浙江宣传', '浙江宣传', /浙江宣传|zjol\.com\.cn.*\/2026.*\.(?:s?html)/i, /\/202[0-5]/i, 'https://zjnews.zjol.com.cn/', MAX_PER_SOURCE_ARTICLES)],
-    ['zaobao', () => scanSource([`https://www.zaobao.com/forum/editorial?page=1&_t=${ts}`, `https://www.zaobao.com/forum/editorial?page=2&_t=${ts}`, `https://www.zaobao.com/forum/commentary?page=1&_t=${ts}`], 'zaobao', '《联合早报》', '早报社论', '联合早报社论', /zaobao\.com(?:\.sg)?\/forum\/(?:editorial|commentary)\/story/i, /\/forum\/(?:editorial|commentary)\/?$|\/202[0-5]/i, 'https://www.zaobao.com', MAX_PER_SOURCE_ARTICLES)],
+    ['zaobao', () => scanSource([`https://www.zaobao.com/forum/editorial/page/1`, `https://www.zaobao.com/forum/editorial?page=1`, `https://www.zaobao.com/forum/editorial/page/2`, `https://www.zaobao.com/forum/editorial?page=2`], 'zaobao', '《联合早报》', '早报社论', '联合早报社论', /zaobao\.com(?:\.sg)?\/forum\/editorial\/story/i, /\/forum\/editorial\/?$|\/202[0-5]/i, 'https://www.zaobao.com/forum/editorial', MAX_PER_SOURCE_ARTICLES)],
     ['lifeweek', fetchLifeweek],
     ['liaowang', fetchLiaowang],
     ['yicai', fetchYicai],

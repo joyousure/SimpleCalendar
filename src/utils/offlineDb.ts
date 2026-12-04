@@ -1579,8 +1579,8 @@ function computeNextOpinionsPageState(
     };
   }
 
-  // Subsequent manual refreshes increment each source's independent page (1..20)
-  const advance = (p: number) => (p % 20) + 1;
+  // Subsequent manual refreshes increment each source's independent page (1..100)
+  const advance = (p: number) => (p % 100) + 1;
   const nextSourcePages: Record<OpinionSourceId, number> = {
     qiushi: advance(current.sourcePages.qiushi),
     zjxc: advance(current.sourcePages.zjxc),
@@ -1820,6 +1820,14 @@ export async function harvestLiveOpinionsIdb(
     return { ok: false, articles: [], syncedAt: Date.now(), latencyMs: 0 };
   };
 
+  // Build set of normalized URLs that already have cached full bodies so deep pagination skips duplicates
+  const knownFullUrlKeys = new Set<string>();
+  for (const art of existingLive?.articles || []) {
+    if (art.sourceUrl && (art.paragraphs.length >= 2 || Boolean(art.cleanHtml))) {
+      knownFullUrlKeys.add(normalizeSourceUrlKey(art.sourceUrl));
+    }
+  }
+
   // Dual-Engine 2: Native On-Device Direct Concurrent Scraping across ALL 6 outlets (with page & timestamp)
   const shouldRunNativeEngine =
     force ||
@@ -1833,6 +1841,7 @@ export async function harvestLiveOpinionsIdb(
       ? scrapeAllOpinionsConcurrent({
           page: activePage,
           sourcePages: targetSourcePages,
+          knownUrlKeys: knownFullUrlKeys,
           timestamp: syncTs,
         })
       : Promise.resolve({ articles: [], channelStatuses: [] }),
