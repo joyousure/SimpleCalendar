@@ -1,4 +1,4 @@
-name: Auto Scrape 6 Opinions
+name: Auto Scrape Opinions & Macro
 
 on:
   schedule:
@@ -23,32 +23,39 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Run scraper with backup & integrity guard
+      - name: Run opinions & macro scrapers with integrity guard
         run: |
           set -e
           git fetch origin data 2>/dev/null || true
-          git checkout origin/data -- opinions.json 2>/dev/null || true
+          git checkout origin/data -- opinions.json macro.json 2>/dev/null || true
 
           node scripts/scrape.mjs
+          node scripts/scrape-macro.mjs
 
           node -e '
             const fs = require("fs");
-            const data = JSON.parse(fs.readFileSync("opinions.json", "utf8"));
-            if (!data || !Array.isArray(data.articles) || data.articles.length === 0) {
-              throw new Error("Invalid or empty articles array, aborting push to protect existing data branch.");
+            const op = JSON.parse(fs.readFileSync("opinions.json", "utf8"));
+            if (!op || !Array.isArray(op.articles) || op.articles.length === 0) {
+              throw new Error("Invalid or empty opinions.json, aborting push.");
             }
-            console.log("Verified opinions.json successfully. Articles count:", data.articles.length);
+            const mc = JSON.parse(fs.readFileSync("macro.json", "utf8"));
+            if (!mc || typeof mc !== "object") {
+              throw new Error("Invalid macro.json, aborting push.");
+            }
+            console.log("Verified opinions:", op.articles.length, "macro sources:", (mc.sourcesUsed || []).join(","));
           '
 
           cp opinions.json /tmp/opinions.final.json
+          cp macro.json /tmp/macro.final.json
           git checkout --orphan data
           git rm -rf . 2>/dev/null || true
           git clean -fd 2>/dev/null || true
           cp /tmp/opinions.final.json opinions.json
-          ls -lh opinions.json
+          cp /tmp/macro.final.json macro.json
+          ls -lh opinions.json macro.json
 
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@https://github.com"
-          git add opinions.json
-          git diff --cached --quiet || git commit -m "chore: update opinions.json ($(date -u +'%Y-%m-%d %H:%M UTC'))"
+          git add opinions.json macro.json
+          git diff --cached --quiet || git commit -m "chore: update opinions.json & macro.json ($(date -u +'%Y-%m-%d %H:%M UTC'))"
           git push -f origin data
