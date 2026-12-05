@@ -69,7 +69,7 @@ async function fetchDirect(url, referer) {
 
 async function fetchViaReader(url, retry = 1) {
   for (let attempt = 0; attempt <= retry; attempt++) {
-    await sleep(attempt === 0 ? 3500 : 7000);
+    await sleep(attempt === 0 ? 3000 : 6500);
     try {
       const res = await fetch('https://jina.ai' + url, {
         headers: { 'User-Agent': UA, 'X-Return-Format': 'markdown' },
@@ -96,7 +96,7 @@ function cleanTextToParagraphs(raw, isMarkdown = false) {
       .replace(/<[^>]+>/g, '');
   }
   const lines = decodeHtmlEntities(text).split(/\r?\n/);
-  const paragraphs = [];
+  const paragraphs = new Array();
   const seen = new Set();
   for (const line of lines) {
     const trimmed = line.trim();
@@ -114,7 +114,8 @@ function cleanTextToParagraphs(raw, isMarkdown = false) {
 
 async function fetchZaobaoCloud(prevMap) {
   const seen = new Set();
-  const links = [];
+  const links = new Array();
+  let mode = 'direct';
 
   try {
     const html = await fetchDirect('https://zaobao.com', 'https://zaobao.com');
@@ -129,134 +130,107 @@ async function fetchZaobaoCloud(prevMap) {
     }
   } catch {}
 
-  const extraPages = new Array(2, 3);
-  for (const p of extraPages) {
+  if (links.length === 0) {
+    mode = 'reader';
     try {
-      const apiText = await fetchDirect('https://zaobao.com' + p + '&limit=20', 'https://zaobao.com');
-      const j = JSON.parse(apiText);
-      const arr = j.data || j.articles || j.items || new Array();
-      for (const item of arr) {
-        const rawPath = item.url || item.path || item.link || '';
-        if (!rawPath) continue;
-        const fullUrl = normalizeUrl(rawPath.startsWith('http') ? rawPath : 'https://zaobao.com' + rawPath);
-        const title = decodeHtmlEntities(item.title || '').replace(/^社论[:：]\s*/, '').trim();
-        if (fullUrl.includes('/story') && title.length >= 8 && !seen.has(fullUrl)) {
-          seen.add(fullUrl);
-          links.push({ url: fullUrl, title });
-        }
+      const md = await fetchViaReader('https://zaobao.com', 1);
+      const mdRe = /\[([^\]]{8,100})\]\((https?:\/\/www\.zaobao\.com\/forum\/editorial\/story[^\s)]+)\)/g;
+      let m;
+      while ((m = mdRe.exec(md))) {
+        const fullUrl = normalizeUrl(m[2]);
+        const title = decodeHtmlEntities(m[1]).replace(/\s+/g, ' ').replace(/^社论[:：]\s*/, '').trim();
+        if (fullUrl && title.length >= 8 && !seen.has(fullUrl)) { seen.add(fullUrl); links.push({ url: fullUrl, title }); }
       }
     } catch {}
   }
 
   const items = new Array();
-  const needFetch = new Array();
-  for (const lk of links.slice(0, 45)) {
+  let fetchedNew = 0;
+  for (const lk of links.slice(0, 12)) {
     const existing = prevMap.get(lk.url);
     if (existing && Array.isArray(existing.paragraphs) && existing.paragraphs.length >= 3) {
       items.push(existing);
-    } else {
-      needFetch.push(lk);
+      continue;
     }
-  }
+    let paragraphs = new Array();
+    let pubDate = normalizeDate(null, null, lk.url);
+    try {
+      const detailHtml = await fetchDirect(lk.url, 'https://zaobao.com');
+      paragraphs = cleanTextToParagraphs(detailHtml, false);
+      pubDate = normalizeDate(null, detailHtml, lk.url);
+    } catch {}
 
-  let fetchedNew = 0;
-  for (let i = 0; i < needFetch.length; i += 3) {
-    const batch = needFetch.slice(i, i + 3);
-    const batchResults = await Promise.all(
-      batch.map(async (lk) => {
-        try {
-          const detailHtml = await fetchDirect(lk.url, 'https://zaobao.com');
-          const paragraphs = cleanTextToParagraphs(detailHtml, false);
-          const pubDate = normalizeDate(null, detailHtml, lk.url);
-          const slugMatch = lk.url.match(/story(\d+-\d+)/i);
-          const stableId = slugMatch ? 'zb-' + slugMatch[1] : 'zb-' + pubDate + '-' + Buffer.from(lk.url).toString('base64').slice(0, 10);
-          if (paragraphs.length >= 3) {
-            return {
-              id: stableId,
-              sourceId: 'zaobao', sourceName: '《联合早报》', column: '早报社论', author: '联合早报社论',
-              title: lk.title, publishedAt: pubDate, issueLabel: pubDate + ' 早报社论',
-              summary: paragraphs.join(' ').slice(0, 120),
-              paragraphs, cleanHtml: paragraphs.map((p) => '<p>' + p + '</p>').join(''),
-              sourceUrl: lk.url,
-            };
-          }
-        } catch {}
-        return null;
-      })
-    );
-    for (const art of batchResults) {
-      if (art) {
-        fetchedNew++;
-        items.push(art);
-      }
+    if (paragraphs.length < 3) {
+      try {
+        const detailMd = await fetchViaReader(lk.url, 1);
+        paragraphs = cleanTextToParagraphs(detailMd, true);
+      } catch {}
+    }
+
+    if (paragraphs.length >= 3) {
+      fetchedNew++;
+      const slugMatch = lk.url.match(/story(\d+-\d+)/i);
+      const stableId = slugMatch ? 'zb-' + slugMatch[1] : 'zb-' + pubDate + '-' + Buffer.from(lk.url).toString('base64').slice(0, 10);
+      items.push({
+        id: stableId, sourceId: 'zaobao', sourceName: '《联合早报》', column: '早报社论', author: '联合早报社论',
+        title: lk.title, publishedAt: pubDate, issueLabel: pubDate + ' 早报社论',
+        summary: paragraphs.join(' ').slice(0, 120),
+        paragraphs, cleanHtml: paragraphs.map((p) => '<p>' + p + '</p>').join(''),
+        sourceUrl: lk.url,
+      });
     }
   }
-  return { items, fetchedNew, mode: 'html+api', linksFound: links.length };
+  return { items, fetchedNew, mode, linksFound: links.length };
 }
 
 async function fetchLifeweekCloud(prevMap) {
   const seen = new Set();
   const links = new Array();
 
-  for (const kw of new Array('卷首语', '专栏', '评论')) {
+  for (const entry of new Array('https://lifeweek.com.cn', 'https://lifeweek.com.cn')) {
     try {
-      const apiRes = await fetchDirect('https://lifeweek.com.cn' + encodeURIComponent(kw) + '&page=1&size=15', 'https://lifeweek.com.cn');
-      const j = JSON.parse(apiRes);
-      const list = j.model?.list || j.data?.list || j.list || new Array();
-      for (const r of list) {
-        const id = String(r.id || r.articleId || '');
-        if (!id || seen.has(id)) continue;
-        seen.add(id);
-        links.push({ id, url: normalizeUrl('https://lifeweek.com.cn' + id), title: decodeHtmlEntities(r.title || '').trim() });
+      const md = await fetchViaReader(entry, 1);
+      const re = /\[([^\]]{6,100})\]\((https?:\/\/(?:www\.|m\.)?lifeweek\.com\.cn\/article\/(\d+))\)/g;
+      let m;
+      while ((m = re.exec(md))) {
+        const id = m[3];
+        if (!seen.has(id)) {
+          seen.add(id);
+          links.push({ id, url: normalizeUrl('https://lifeweek.com.cn' + id), title: decodeHtmlEntities(m[1]).replace(/\s+/g, ' ').trim() });
+        }
       }
     } catch {}
   }
 
-  if (links.length < 5) {
-    for (const entry of new Array('https://lifeweek.com.cn', 'https://lifeweek.com.cn')) {
-      try {
-        const md = await fetchViaReader(entry, 1);
-        const re = /\[([^\]]{6,80})\]\((https?:\/\/(?:www\.|m\.)?lifeweek\.com\.cn\/article\/(\d+))\)/g;
-        let m;
-        while ((m = re.exec(md))) {
-          const id = m[3];
-          if (!seen.has(id)) {
-            seen.add(id);
-            links.push({ id, url: normalizeUrl('https://lifeweek.com.cn' + id), title: decodeHtmlEntities(m[1]).replace(/\s+/g, ' ').trim() });
-          }
-        }
-      } catch {}
-    }
-  }
-
   const items = new Array();
-let fetchedNew = 0;
-for (const lk of links.slice(0, 20)) {
-const existing = prevMap.get(lk.url);
-if (existing && Array.isArray(existing.paragraphs) && existing.paragraphs.length >= 2) {
-items.push(existing);
-continue;
-}
-let success = false;
-try {
-const j = JSON.parse(await fetchDirect('lifeweek.com.cn' + lk.id, 'lifeweek.com.cn'));
-const mod = j.model || {};
-const paragraphs = cleanTextToParagraphs(mod.content || '', false);
-const pubDate = normalizeDate(mod.publishTime, null, lk.url);
-if (paragraphs.length >= 2) {
-fetchedNew++;
-success = true;
-items.push({
-id: 'lw-' + lk.id, sourceId: 'lifeweek', sourceName: '《三联生活周刊》',
-column: mod.tagName || '卷首语 · 专栏', author: mod.aritcleAuthors || '三联生活周刊',
-title: decodeHtmlEntities(mod.title || lk.title).trim(),
-publishedAt: pubDate, issueLabel: pubDate + ' 三联生活周刊',
-summary: paragraphs.join(' ').slice(0, 120),
-paragraphs, cleanHtml: paragraphs.map((p) => '' + p + '').join(''),
-sourceUrl: lk.url,
-});
-}
-} catch {}
+  let fetchedNew = 0;
+  for (const lk of links.slice(0, 10)) {
+    const existing = prevMap.get(lk.url);
+    if (existing && Array.isArray(existing.paragraphs) && existing.paragraphs.length >= 2) {
+      items.push(existing);
+      continue;
+    }
+    let success = false;
+    try {
+      const j = JSON.parse(await fetchDirect('https://lifeweek.com.cn' + lk.id, 'https://lifeweek.com.cn'));
+      const mod = j.model || {};
+      const paragraphs = cleanTextToParagraphs(mod.content || '', false);
+      const pubDate = normalizeDate(mod.publishTime, null, lk.url);
+      if (paragraphs.length >= 2) {
+        fetchedNew++;
+        success = true;
+        items.push({
+          id: 'lw-' + lk.id, sourceId: 'lifeweek', sourceName: '《三联生活周刊》',
+          column: mod.tagName || '卷首语 · 专栏', author: mod.aritcleAuthors || '三联生活周刊',
+          title: decodeHtmlEntities(mod.title || lk.title).trim(),
+          publishedAt: pubDate, issueLabel: pubDate + ' 三联生活周刊',
+          summary: paragraphs.join(' ').slice(0, 120),
+          paragraphs, cleanHtml: paragraphs.map((p) => '<p>' + p + '</p>').join(''),
+          sourceUrl: lk.url,
+        });
+      }
+    } catch {}
+
 if (!success) {
 try {
 const articleMd = await fetchViaReader(lk.url, 1);
@@ -277,7 +251,7 @@ sourceUrl: lk.url,
 } catch {}
 }
 }
-return { items, fetchedNew, mode: 'search+reader+api', linksFound: links.length };
+return { items, fetchedNew, mode: 'reader+api', linksFound: links.length };
 }
 process.on('unhandledRejection', (err) => console.error('Unhandled rejection:', err));
 async function main() {
