@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 
+const PROTO = 'https://';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 async function fetchText(url, referer) {
@@ -60,6 +61,7 @@ async function fetchInternationalMacro() {
   const series = {};
   const sourcesUsed = new Array();
 
+  const fredHost = PROTO + 'fred.stlouisfed.org';
   const fredTasks = new Array(
     new Array('cn_cpi_yoy', 'CPALTT01CNM659N', false),
     new Array('cn_m2_yoy', 'MYAGM2CNM189S', false),
@@ -70,7 +72,8 @@ async function fetchInternationalMacro() {
 
   for (const [key, fredId, needYoY] of fredTasks) {
     try {
-      const csv = await fetchText('https://stlouisfed.org' + fredId, 'https://stlouisfed.org');
+      const csvUrl = fredHost + '/graph/fredgraph.csv?id=' + fredId;
+      const csv = await fetchText(csvUrl, fredHost + '/');
       const parsed = parseFredCsv(csv, needYoY);
       if (parsed.size > 0) {
         const entries = Array.from(parsed.entries()).slice(-24);
@@ -86,15 +89,18 @@ async function fetchInternationalMacro() {
 
   const headlines = new Array();
   const seenTitles = new Set();
+  const gnewsBase = PROTO + 'news.google.com/rss/search?q=';
+  const gnewsSuffix = '&hl=en-US&gl=US&ceid=US:en';
+
   const rssTasks = new Array(
-    new Array('Reuters', 'https://google.com'),
-    new Array('Bloomberg', 'https://google.com'),
-    new Array('WSJ', 'https://dj.com')
+    new Array('Reuters', gnewsBase + encodeURIComponent('China economy PMI OR CPI OR PBOC when:7d') + gnewsSuffix),
+    new Array('Bloomberg', gnewsBase + encodeURIComponent('China macro economy Bloomberg when:7d') + gnewsSuffix),
+    new Array('WSJ', PROTO + 'feeds.a.dj.com/rss/RSSMarketsMain.xml')
   );
 
   for (const [mediaName, rssUrl] of rssTasks) {
     try {
-      const xml = await fetchText(rssUrl, 'https://google.com');
+      const xml = await fetchText(rssUrl, PROTO + 'news.google.com/');
       const itemRe = /<item\b[^>]*>([\s\S]*?)<\/item>/gi;
       let m;
       let count = 0;
