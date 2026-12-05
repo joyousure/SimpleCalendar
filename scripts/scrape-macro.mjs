@@ -2,90 +2,126 @@ import fs from 'node:fs';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-async function fetchJson(url, referer) {
-  const headers = { 'User-Agent': UA, Accept: 'application/json, text/plain, */*' };
-  if (referer) headers.Referer = referer;
-  const res = await fetch(url, { headers, signal: AbortSignal.timeout(15000) });
-  if (!res.ok) throw new Error('HTTP ' + res.status);
-  return await res.json();
-}
-
 async function fetchText(url, referer) {
-  const headers = { 'User-Agent': UA, Accept: 'text/html,application/xml,text/plain,*/*' };
+  const headers = {
+    'User-Agent': UA,
+    Accept: 'text/html,application/xml,text/csv,text/plain,*/*',
+    'Accept-Language': 'en-US,en;q=0.9,zh-CN;q=0.8',
+  };
   if (referer) headers.Referer = referer;
   const res = await fetch(url, { headers, signal: AbortSignal.timeout(15000) });
   if (!res.ok) throw new Error('HTTP ' + res.status);
   return await res.text();
 }
 
-function parseFredCsv(csvText) {
+function parseFredCsv(csvText, computeYoY = false) {
   const lines = String(csvText || '').trim().split(/\r?\n/).slice(1);
-  const map = new Map();
+  const rawMap = new Map();
   for (const line of lines) {
     const parts = line.split(',');
-    if (parts.length >= 2 && parts[1] !== '.') {
-      const ym = parts[0].slice(0, 7);
-      const val = Number(parts[1]);
-      if (!Number.isNaN(val)) map.set(ym, val);
+    const dateStr = parts.at(0);
+    const valStr = parts.at(1);
+    if (dateStr && valStr && valStr !== '.') {
+      const ym = dateStr.slice(0, 7);
+      const val = Number(valStr);
+      if (!Number.isNaN(val)) rawMap.set(ym, val);
     }
   }
-  return map;
+  if (!computeYoY) return rawMap;
+
+  const yoyMap = new Map();
+  for (const [ym, val] of rawMap.entries()) {
+    const year = Number(ym.slice(0, 4));
+    const monthPart = ym.slice(4);
+    const prevYm = String(year - 1) + monthPart;
+    const prevVal = rawMap.get(prevYm);
+    if (prevVal && prevVal !== 0) {
+      const yoy = Number((((val - prevVal) / Math.abs(prevVal)) * 100).toFixed(2));
+      yoyMap.set(ym, yoy);
+    }
+  }
+  return yoyMap;
+}
+
+function decodeXmlText(str) {
+  return String(str || '')
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 async function fetchInternationalMacro() {
   const series = {};
   const sourcesUsed = new Array();
 
-  const fredSeries = new Array(
-    new Array('cn_cpi_yoy', 'CPALTT01CNM659N', 'CPI同比'),
-    new Array('cn_m2_yoy', 'MYAGM2CNM189S', 'M2广义货币'),
-    new Array('cn_10y_yield', 'IRLTLT01CNM156N', '10年期国债'),
-    new Array('cn_export_val', 'XTEXVA01CNM667S', '出口额基准'),
-    new Array('cn_import_val', 'XTIMVA01CNM667S', '进口额基准')
+  const fredTasks = new Array(
+    new Array('cn_cpi_yoy', 'CPALTT01CNM659N', false),
+    new Array('cn_m2_yoy', 'MYAGM2CNM189S', false),
+    new Array('cn_10y_yield', 'IRLTLT01CNM156N', false),
+    new Array('cn_export_yoy', 'XTEXVA01CNM667S', true),
+    new Array('cn_import_yoy', 'XTIMVA01CNM667S', true)
   );
 
-  for (const [key, fredId] of fredSeries) {
+  for (const [key, fredId, needYoY] of fredTasks) {
     try {
       const csv = await fetchText('https://stlouisfed.org' + fredId, 'https://stlouisfed.org');
-      const parsed = parseFredCsv(csv);
+      const parsed = parseFredCsv(csv, needYoY);
       if (parsed.size > 0) {
-        const entries = Array.from(parsed.entries()).slice(-18);
+        const entries = Array.from(parsed.entries()).slice(-24);
         const obj = {};
         for (const [k, v] of entries) obj[k] = v;
         series[key] = obj;
       }
-    } catch {}
+    } catch (err) {
+      console.warn('[FRED] skip ' + fredId + ':', err?.message || err);
+    }
   }
   if (Object.keys(series).length > 0) sourcesUsed.push('FRED/OECD');
 
   const headlines = new Array();
-  const rssList = new Array(
+  const seenTitles = new Set();
+  const rssTasks = new Array(
     new Array('Reuters', 'https://google.com'),
     new Array('Bloomberg', 'https://google.com'),
     new Array('WSJ', 'https://dj.com')
   );
 
-  for (const [mediaName, rssUrl] of rssList) {
+  for (const [mediaName, rssUrl] of rssTasks) {
     try {
       const xml = await fetchText(rssUrl, 'https://google.com');
       const itemRe = /<item\b[^>]*>([\s\S]*?)<\/item>/gi;
       let m;
       let count = 0;
-      while ((m = itemRe.exec(xml)) && count < 4) {
-        const titleMatch = m[1].match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
-        const dateMatch = m[1].match(/<pubDate\b[^>]*>([\s\S]*?)<\/pubDate>/i);
-        const rawTitle = (titleMatch ? titleMatch[1] : '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/<[^>]+>/g, '').trim();
-        if (rawTitle) {
+      while ((m = itemRe.exec(xml)) && count < 5) {
+        const block = m.at(1) || '';
+        const titleMatch = block.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+        const dateMatch = block.match(/<pubDate\b[^>]*>([\s\S]*?)<\/pubDate>/i);
+        const rawTitle = decodeXmlText(titleMatch ? titleMatch.at(1) : '');
+        if (rawTitle && !seenTitles.has(rawTitle)) {
+          seenTitles.add(rawTitle);
           count++;
+          let pubDate = new Date().toISOString().slice(0, 10);
+          if (dateMatch && dateMatch.at(1)) {
+            const parsedD = new Date(dateMatch.at(1).trim());
+            if (!Number.isNaN(parsedD.getTime())) pubDate = parsedD.toISOString().slice(0, 10);
+          }
           headlines.push({
             media: mediaName,
             title: rawTitle,
-            pubDate: dateMatch ? new Date(dateMatch[1]).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10),
+            pubDate,
           });
         }
       }
       if (count > 0) sourcesUsed.push(mediaName);
-    } catch {}
+    } catch (err) {
+      console.warn('[RSS] skip ' + mediaName + ':', err?.message || err);
+    }
   }
 
   return {
@@ -98,19 +134,24 @@ async function fetchInternationalMacro() {
 }
 
 async function main() {
-  let prev = { ok: false, series: {}, headlines: [] };
+  let prev = { ok: false, series: {}, headlines: new Array(), sourcesUsed: new Array() };
   try {
-    prev = JSON.parse(fs.readFileSync('macro.json', 'utf8'));
+    const parsed = JSON.parse(fs.readFileSync('macro.json', 'utf8'));
+    if (parsed && typeof parsed === 'object') prev = parsed;
   } catch {}
 
   const fresh = await fetchInternationalMacro();
-  const mergedSeries = Object.assign({}, prev.series || {}, fresh.series || {});
+  const mergedSeries = Object.assign({}, prev.series || {});
+  for (const [k, v] of Object.entries(fresh.series || {})) {
+    mergedSeries[k] = Object.assign({}, mergedSeries[k] || {}, v || {});
+  }
+
   const finalData = {
     ok: Object.keys(mergedSeries).length > 0 || fresh.headlines.length > 0,
     syncedAt: Date.now(),
-    sourcesUsed: fresh.sourcesUsed.length > 0 ? fresh.sourcesUsed : (prev.sourcesUsed || []),
+    sourcesUsed: fresh.sourcesUsed.length > 0 ? fresh.sourcesUsed : (prev.sourcesUsed || new Array()),
     series: mergedSeries,
-    headlines: fresh.headlines.length > 0 ? fresh.headlines : (prev.headlines || []),
+    headlines: fresh.headlines.length > 0 ? fresh.headlines : (prev.headlines || new Array()),
   };
 
   fs.writeFileSync('macro.json', JSON.stringify(finalData, null, 2));
@@ -119,4 +160,5 @@ async function main() {
 
 main().catch((e) => {
   console.error('Macro scrape error:', e);
+  process.exitCode = 1;
 });
