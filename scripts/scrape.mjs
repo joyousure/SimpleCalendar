@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 
 const PROTO = 'https://';
+const ZAOBAO_HOST = PROTO + new Array('www', 'zaobao', 'com').join('.');
+const LIFEWEEK_HOST = PROTO + new Array('www', 'lifeweek', 'com', 'cn').join('.');
+const READER_PREFIX = PROTO + new Array('r', 'jina', 'ai').join('.') + '/';
+
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const HEAD_NOISE = /^(来源|作者|原标题|发表于|发布时间|发布|更新|责编|编辑|校对|排版|图源|图片来源|新华社发|视觉中国|字体大小|朗读|Title:|URL Source:|Published Time:|Markdown Content:|首页\s*>|言论\s*>|社论\s*>)[:：]?/i;
 const TAIL_STOP = /^(?:责任编辑|【纠错】|【责任编辑|此内容为第一财经原创|第一财经广告合作|新报业媒体有限公司版权所有|MDDI\s*\(P\)|早报俱乐部|订阅热线|早报广告联系|新闻热线|提醒：新加坡网络业者|在中国的用户请游览|延伸阅读|相关推荐|相关阅读|相关新闻|热门|阅读下一篇|上一篇[:：]|下一篇[:：]|未经授权.*禁止转载|扫一扫.*关注|开通数字刊会员|下载三联中读)/i;
@@ -69,11 +73,10 @@ async function fetchDirect(url, referer) {
 }
 
 async function fetchViaReader(targetUrl, retry = 1) {
-  const readerPrefix = PROTO + 'r.jina.ai/';
   for (let attempt = 0; attempt <= retry; attempt++) {
     await sleep(attempt === 0 ? 3200 : 6500);
     try {
-      const res = await fetch(readerPrefix + targetUrl, {
+      const res = await fetch(READER_PREFIX + targetUrl, {
         headers: { 'User-Agent': UA, 'X-Return-Format': 'markdown' },
         signal: AbortSignal.timeout(25000),
       });
@@ -124,11 +127,10 @@ async function fetchZaobaoCloud(prevMap) {
   const seen = new Set();
   const links = new Array();
   let mode = 'direct';
-  const baseHost = PROTO + 'https://zaobao.com';
-  const entryUrl = baseHost + '/forum/editorial';
+  const entryUrl = ZAOBAO_HOST + '/forum/editorial';
 
   try {
-    const html = await fetchDirect(entryUrl, baseHost + '/');
+    const html = await fetchDirect(entryUrl, ZAOBAO_HOST + '/');
     const re = /<a\b[^>]*href=["']([^"']*\/forum\/editorial\/story[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
     let m;
     while ((m = re.exec(html))) {
@@ -197,11 +199,10 @@ async function fetchZaobaoCloud(prevMap) {
 async function fetchLifeweekCloud(prevMap) {
   const seen = new Set();
   const links = new Array();
-  const lwHost = PROTO + 'https://lifeweek.com.cn';
 
   for (const path of new Array('/column', '/')) {
     try {
-      const md = await fetchViaReader(lwHost + path, 1);
+      const md = await fetchViaReader(LIFEWEEK_HOST + path, 1);
       const re = /\[([^\]]{6,100})\]\((https?:\/\/(?:www\.|m\.)?lifeweek\.com\.cn\/article\/(\d+))\)/g;
       let m;
       while ((m = re.exec(md))) {
@@ -210,7 +211,7 @@ async function fetchLifeweekCloud(prevMap) {
           seen.add(id);
           links.push({
             id,
-            url: normalizeUrl(lwHost + '/article/' + id),
+            url: normalizeUrl(LIFEWEEK_HOST + '/article/' + id),
             title: decodeHtmlEntities(m.at(1)).replace(/\s+/g, ' ').trim(),
           });
         }
@@ -228,8 +229,8 @@ async function fetchLifeweekCloud(prevMap) {
     }
     let success = false;
     try {
-      const apiUrl = lwHost + '/api/article/' + lk.id;
-      const j = JSON.parse(await fetchDirect(apiUrl, lwHost + '/'));
+      const apiUrl = LIFEWEEK_HOST + '/api/article/' + lk.id;
+      const j = JSON.parse(await fetchDirect(apiUrl, LIFEWEEK_HOST + '/'));
       const mod = j.model || {};
       const paragraphs = cleanTextToParagraphs(mod.content || '', false);
       const pubDate = normalizeDate(mod.publishTime, null, lk.url);
@@ -237,8 +238,8 @@ async function fetchLifeweekCloud(prevMap) {
         fetchedNew++;
         success = true;
         items.push({
-          id: 'lw-' + lk.id, sourceId: 'lifeweek', sourceName: '《三联生活周刊》',
-          column: mod.tagName || '卷首语 · 专栏', author: mod.aritcleAuthors || '三联生活周刊',
+id: 'lw-' + lk.id, sourceId: 'lifeweek', sourceName: '《三联生活周刊》',
+column: mod.tagName || '卷首语 · 专栏', author: mod.aritcleAuthors || '三联生活周刊',
 title: decodeHtmlEntities(mod.title || lk.title).trim(),
 publishedAt: pubDate, issueLabel: pubDate + ' 三联生活周刊',
 summary: paragraphs.join(' ').slice(0, 120),
