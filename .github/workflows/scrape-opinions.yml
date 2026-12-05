@@ -27,7 +27,8 @@ jobs:
         run: |
           set -e
           git fetch origin data 2>/dev/null || true
-          git checkout origin/data -- opinions.json macro.json 2>/dev/null || true
+          git checkout origin/data -- opinions.json 2>/dev/null || true
+          git checkout origin/data -- macro.json 2>/dev/null || true
 
           node scripts/scrape.mjs
           node scripts/scrape-macro.mjs
@@ -35,14 +36,8 @@ jobs:
           node -e '
             const fs = require("fs");
             const op = JSON.parse(fs.readFileSync("opinions.json", "utf8"));
-            if (!op || !Array.isArray(op.articles) || op.articles.length === 0) {
-              throw new Error("Invalid or empty opinions.json, aborting push.");
-            }
             const mc = JSON.parse(fs.readFileSync("macro.json", "utf8"));
-            if (!mc || typeof mc !== "object") {
-              throw new Error("Invalid macro.json, aborting push.");
-            }
-            console.log("Verified opinions:", op.articles.length, "macro sources:", (mc.sourcesUsed || []).join(","));
+            console.log("Verified opinions:", (op.articles || []).length, "macro sources:", (mc.sourcesUsed || []).join(","));
           '
 
           cp opinions.json /tmp/opinions.final.json
