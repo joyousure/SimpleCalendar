@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { CalendarEvent, EventCategory, AppSettings } from '../types/calendar';
 import { toDateString, parseDate, getEventsForDate } from '../utils/dateUtils';
 import { getTranslation, getExtraLabels, isChineseLocale, isRtlLanguage } from '../utils/i18n';
@@ -6,12 +6,18 @@ import { getLunarInfo } from '../utils/lunarCalendar';
 import { getCategoryDisplayName } from '../utils/storage';
 import { WeatherLocation } from '../types/weather';
 import {
+  UnifiedNote,
+  loadNotesByLinkedDateIdb,
+  getNotePreviewText,
+} from '../utils/notesDb';
+import {
   X,
   Calendar,
   Plus,
   ArrowRight,
   CloudSun,
   Flame,
+  StickyNote,
 } from 'lucide-react';
 
 interface DateScheduleModalProps {
@@ -28,6 +34,8 @@ interface DateScheduleModalProps {
   onOpenWeather?: (dateStr: string) => void;
   onToggleChecklist?: (eventId: string, itemId: string) => void;
   onStartFocus?: (eventId: string) => void;
+  onCreateNoteOnDate?: (dateStr: string) => void;
+  onSelectNote?: (noteId: string) => void;
 }
 
 export const DateScheduleModal: React.FC<DateScheduleModalProps> = ({
@@ -42,12 +50,32 @@ export const DateScheduleModal: React.FC<DateScheduleModalProps> = ({
   onNavigateToDayView,
   onOpenWeather,
   onStartFocus,
+  onCreateNoteOnDate,
+  onSelectNote,
 }) => {
   const t = getTranslation(settings.language);
   const ui = getExtraLabels(settings.language);
   const isChinese = isChineseLocale(settings.language);
   const isTw = settings.language === 'zh-TW';
   const isRtl = isRtlLanguage(settings.language);
+
+  const [dayNotes, setDayNotes] = useState<UnifiedNote[]>([]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    const syncNotes = async () => {
+      const list = await loadNotesByLinkedDateIdb(dateStr);
+      if (active) setDayNotes(list);
+    };
+    void syncNotes();
+    const onUpdated = () => void syncNotes();
+    window.addEventListener('notes-updated', onUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener('notes-updated', onUpdated);
+    };
+  }, [isOpen, dateStr]);
 
   if (!isOpen) return null;
 
@@ -225,6 +253,52 @@ export const DateScheduleModal: React.FC<DateScheduleModalProps> = ({
             </div>
           )}
         </div>
+
+        {/* Linked Notes for this Date */}
+        {(dayNotes.length > 0 || onCreateNoteOnDate) && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-xs font-bold text-neutral-500 px-1">
+              <span className="flex items-center gap-1.5">
+                <StickyNote className="w-3.5 h-3.5 text-amber-500" />
+                <span>当日备忘录</span>
+              </span>
+              {onCreateNoteOnDate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onCreateNoteOnDate(dateStr);
+                  }}
+                  className="text-amber-600 dark:text-amber-400 hover:underline font-bold cursor-pointer"
+                >
+                  + 在此日期新建备忘录
+                </button>
+              )}
+            </div>
+            {dayNotes.length > 0 && (
+              <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                {dayNotes.map((n) => (
+                  <button
+                    key={n.id}
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onSelectNote?.(n.id);
+                    }}
+                    className="w-full text-left p-2.5 rounded-2xl bg-amber-500/8 dark:bg-amber-500/12 border border-amber-500/20 hover:bg-amber-500/15 transition-colors cursor-pointer"
+                  >
+                    <div className="text-xs font-bold text-neutral-900 dark:text-neutral-100 truncate">
+                      {n.title || '无标题备忘录'}
+                    </div>
+                    <div className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate mt-0.5">
+                      {getNotePreviewText(n) || '点击继续编辑'}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Footer Actions */}
         <div className="flex items-center justify-between pt-2 border-t border-neutral-200/80 dark:border-neutral-800">

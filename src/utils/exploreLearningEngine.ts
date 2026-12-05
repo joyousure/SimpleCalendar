@@ -3,6 +3,7 @@
  * with live GitHub repository sync-update support to IndexedDB offline storage.
  */
 import { fetchWithTimeout } from './network';
+import { openAppDB } from './offlineDb';
 
 export type TaxonomySubject =
   | 'math'
@@ -824,33 +825,8 @@ function isSameCommitSha(a: string, b: string): boolean {
   return ca === cb || ca.startsWith(cb) || cb.startsWith(ca);
 }
 
-async function openExploreIdb(): Promise<IDBDatabase | null> {
-  if (typeof window === 'undefined' || !('indexedDB' in window)) return null;
-  return new Promise((resolve) => {
-    try {
-      const req = window.indexedDB.open('smartcal_offline_v1', 1);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains('resource_packs')) {
-          db.createObjectStore('resource_packs', { keyPath: 'id' });
-        }
-        if (!db.objectStoreNames.contains('law_fulltexts')) {
-          db.createObjectStore('law_fulltexts', { keyPath: 'id' });
-        }
-        if (!db.objectStoreNames.contains('user_progress')) {
-          db.createObjectStore('user_progress', { keyPath: 'id' });
-        }
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
-}
-
 async function readPackFromIdb<T>(id: string, expectedVersion: string = TAXONOMY_DATASET_VERSION): Promise<T | null> {
-  const db = await openExploreIdb();
+  const db = await openAppDB();
   if (!db) return null;
   return new Promise((resolve) => {
     try {
@@ -877,7 +853,7 @@ async function writePackToIdb<T>(
   payload: T,
   versionLabel: string = TAXONOMY_DATASET_VERSION
 ): Promise<void> {
-  const db = await openExploreIdb();
+  const db = await openAppDB();
   if (!db) return;
   return new Promise((resolve) => {
     try {
@@ -898,7 +874,7 @@ async function writePackToIdb<T>(
 }
 
 async function purgeLegacyTaxonomyIdbKeys(): Promise<void> {
-  const db = await openExploreIdb();
+  const db = await openAppDB();
   if (!db) return;
   try {
     const tx = db.transaction('resource_packs', 'readwrite');
@@ -911,7 +887,7 @@ async function purgeLegacyTaxonomyIdbKeys(): Promise<void> {
 }
 
 async function purgeSyncedTaxonomyIdbKeys(): Promise<void> {
-  const db = await openExploreIdb();
+  const db = await openAppDB();
   if (!db) return;
   return new Promise((resolve) => {
     try {

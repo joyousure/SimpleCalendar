@@ -14,6 +14,17 @@ import {
 } from './financeService';
 import { fetchLiveTravelSync } from './travelLiveSync';
 
+export type RouteDiagnosisType = '智能分流' | '全局代理' | '直连网络';
+export type SpeedTestNodeMode = 'auto' | 'cn' | 'global';
+
+export interface SpeedConnectivityNodeResult {
+  id: string;
+  label: string;
+  group: 'infra' | 'news';
+  ok: boolean;
+  latencyMs: number | null;
+}
+
 export interface LiveNetworkInfo {
   ip: string;
   city: string;
@@ -26,9 +37,114 @@ export interface LiveNetworkInfo {
   latencyMs: number;
   updatedAt: string;
   isLive: boolean;
+  globalIp?: string;
+  globalRegion?: string;
+  globalCountryCode?: string;
+  domesticIp?: string;
+  domesticRegion?: string;
+  routeDiagnosis?: RouteDiagnosisType;
 }
 
 const NET_INFO_CACHE_KEY = 'live_network_diagnostics_v2';
+
+// 不可压缩二进制测速资源池：全局 Cloudflare + 带 ACAO:* 的国内高速 CDN .wasm 资源
+const GLOBAL_DOWN_URL = 'https://speed.cloudflare.com/__down?bytes=25000000';
+const DOMESTIC_WASM_POOL = [
+  'https://cdn.jsdelivr.net/npm/sql.js@1.10.3/dist/sql-wasm.wasm',
+  'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.18.0/dist/ort-wasm.wasm',
+  'https://unpkg.com/sql.js@1.10.3/dist/sql-wasm.wasm',
+  'https://cdn.staticfile.net/sql.js/1.10.3/sql-wasm.wasm',
+] as const;
+
+const CONNECTIVITY_MATRIX_NODES: ReadonlyArray<{
+  id: string;
+  label: string;
+  group: 'infra' | 'news';
+  url: string;
+}> = [
+  { id: 'baidu', label: '百度', group: 'infra', url: 'https://www.baidu.com/favicon.ico' },
+  { id: 'aliyun', label: '阿里云', group: 'infra', url: 'https://www.aliyun.com/favicon.ico' },
+  { id: 'tencent', label: '腾讯', group: 'infra', url: 'https://www.qq.com/favicon.ico' },
+  { id: 'cloudflare', label: 'Cloudflare', group: 'infra', url: 'https://www.cloudflare.com/favicon.ico' },
+  { id: 'github', label: 'GitHub', group: 'infra', url: 'https://github.com/favicon.ico' },
+  { id: 'qiushi', label: '求是', group: 'news', url: 'https://www.qstheory.cn/' },
+  { id: 'zjxc', label: '浙江宣传', group: 'news', url: 'https://zjnews.zjol.com.cn/zjxc/' },
+  { id: 'zaobao', label: '联合早报', group: 'news', url: 'https://www.zaobao.com/' },
+  { id: 'lifeweek', label: '三联周刊', group: 'news', url: 'https://www.lifeweek.com.cn/' },
+  { id: 'liaowang', label: '瞭望', group: 'news', url: 'https://lw.news.cn/' },
+  { id: 'yicai', label: '第一财经', group: 'news', url: 'https://www.yicai.com/' },
+];
+
+// 预分配复用 1.5MB 可打印 ASCII 字符 (A-Z, a-z, 0-9) 上传载荷，避免 OPTIONS 预检与编码拦截
+const UPLOAD_ASCII_BYTES = 1_572_864;
+const ASCII_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+let cachedAsciiUploadBlob: Blob | null = null;
+
+function getReusableAsciiUploadBlob(): Blob {
+  if (cachedAsciiUploadBlob) return cachedAsciiUploadBlob;
+  const buf = new Uint8Array(UPLOAD_ASCII_BYTES);
+  const alphabetLen = ASCII_ALPHABET.length;
+  const chunk = new Uint8Array(65536);
+  for (let offset = 0; offset < UPLOAD_ASCII_BYTES; offset += chunk.length) {
+    const sliceLen = Math.min(chunk.length, UPLOAD_ASCII_BYTES - offset);
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      crypto.getRandomValues(chunk.subarray(0, sliceLen));
+      for (let i = 0; i < sliceLen; i += 1) {
+        buf[offset + i] = ASCII_ALPHABET.charCodeAt(chunk[i] % alphabetLen);
+      }
+    } else {
+      for (let i = 0; i < sliceLen; i += 1) {
+        buf[offset + i] = ASCII_ALPHABET.charCodeAt(Math.floor(Math.random() * alphabetLen));
+      }
+    }
+  }
+  cachedAsciiUploadBlob = new Blob([buf], { type: 'text/plain' });
+  return cachedAsciiUploadBlob;
+}
+
+function appendCacheBuster(baseUrl: string, threadId: number | string): string {
+  const sep = baseUrl.includes('?') ? '&' : '?';
+  return `${baseUrl}${sep}_t=${Date.now()}_${threadId}`;
+}
+
+function combineTimeoutAndExternalSignal(
+  timeoutMs: number,
+  externalSignal?: AbortSignal
+): { signal: AbortSignal; cleanup: () => void } {
+  const ctrl = new AbortController();
+  const timer = globalThis.setTimeout(() => ctrl.abort(), timeoutMs);
+  const onExtAbort = () => ctrl.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      ctrl.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExtAbort, { once: true });
+    }
+  }
+  return {
+    signal: ctrl.signal,
+    cleanup: () => {
+      globalThis.clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExtAbort);
+      }
+    },
+  };
+}
+
+function decodeBase64ToBytes(b64: string): Uint8Array | null {
+  try {
+    const clean = b64.replace(/\s+/g, '');
+    const bin = atob(clean);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
 
 export function loadCachedNetworkInfo(): LiveNetworkInfo {
   try {
@@ -50,10 +166,32 @@ export function loadCachedNetworkInfo(): LiveNetworkInfo {
     latencyMs: 0,
     updatedAt: '',
     isLive: false,
+    routeDiagnosis: '直连网络',
   };
 }
 
-export async function fetchLiveNetworkInfo(): Promise<LiveNetworkInfo> {
+function computeRouteDiagnosis(params: {
+  globalIp?: string;
+  globalCountryCode?: string;
+  domesticIp?: string;
+}): RouteDiagnosisType {
+  const { globalIp, globalCountryCode, domesticIp } = params;
+  const cc = (globalCountryCode || '').toUpperCase();
+  const isGlobalOverseas = Boolean(cc && cc !== 'CN');
+
+  if (isGlobalOverseas && domesticIp && domesticIp !== globalIp) {
+    return '智能分流';
+  }
+  if (isGlobalOverseas) {
+    return '全局代理';
+  }
+  return '直连网络';
+}
+
+export async function fetchLiveNetworkInfo(
+  externalSignal?: AbortSignal,
+  onPartial?: (info: LiveNetworkInfo) => void
+): Promise<LiveNetworkInfo> {
   const cached = loadCachedNetworkInfo();
   const nowStr = new Date().toLocaleTimeString([], {
     hour12: false,
@@ -62,158 +200,400 @@ export async function fetchLiveNetworkInfo(): Promise<LiveNetworkInfo> {
     second: '2-digit',
   });
 
-  const saveAndReturn = (info: LiveNetworkInfo): LiveNetworkInfo => {
-    try {
-      localStorage.setItem(NET_INFO_CACHE_KEY, JSON.stringify(info));
-    } catch {}
-    return info;
+  let working: LiveNetworkInfo = {
+    ...cached,
+    updatedAt: nowStr,
   };
 
-  // 1. Primary: ipwho.is
-  const t0 = performance.now();
-  try {
-    const res = await fetchWithTimeout('https://ipwho.is/', { cache: 'no-store' }, 5000);
-    const latency = Math.max(1, Math.round(performance.now() - t0));
-    if (res.ok) {
-      const data = await res.json();
-      if (data?.success !== false && data?.ip) {
-        const ispName = data.connection?.isp || data.connection?.org || 'ISP Network';
-        const asnNum = data.connection?.asn ? `AS${data.connection.asn}` : 'AS0';
-        return saveAndReturn({
-          ip: data.ip,
-          city: data.city || '',
-          region: data.region || '',
-          country: data.country || '',
-          countryCode: data.country_code || '',
-          isp: ispName,
-          asn: `${asnNum} · ${ispName}`,
-          dnsExit: `${data.ip} (${data.city || data.country || 'Edge'})`,
-          latencyMs: latency,
-          updatedAt: nowStr,
-          isLive: true,
-        });
-      }
-    }
-  } catch {}
+  const persistWorking = () => {
+    working = {
+      ...working,
+      routeDiagnosis: computeRouteDiagnosis({
+        globalIp: working.globalIp,
+        globalCountryCode: working.globalCountryCode,
+        domesticIp: working.domesticIp,
+      }),
+    };
+    try {
+      localStorage.setItem(NET_INFO_CACHE_KEY, JSON.stringify(working));
+    } catch {}
+    onPartial?.(working);
+  };
 
-  // 2. Fallback: ipapi.co
-  const t1 = performance.now();
-  try {
-    const res = await fetchWithTimeout('https://ipapi.co/json/', { cache: 'no-store' }, 5000);
-    const latency = Math.max(1, Math.round(performance.now() - t1));
-    if (res.ok) {
-      const data = await res.json();
-      if (!data?.error && data?.ip) {
-        const ispName = data.org || 'ISP Network';
-        const asnNum = data.asn || 'AS0';
-        return saveAndReturn({
-          ip: data.ip,
-          city: data.city || '',
-          region: data.region || '',
-          country: data.country_name || data.country || '',
-          countryCode: data.country_code || '',
-          isp: ispName,
-          asn: `${asnNum} · ${ispName}`,
-          dnsExit: `${data.ip} (${data.city || data.country_name || 'Edge'})`,
-          latencyMs: latency,
-          updatedAt: nowStr,
-          isLive: true,
-        });
-      }
-    }
-  } catch {}
+  // 出口 A：国际出口独立探测 (3500ms 超时，不阻塞国内探测)
+  const runGlobalExit = async () => {
+    const t0 = performance.now();
+    let traceIp = '';
+    let traceLoc = '';
+    let traceColo = '';
 
-  // 3. Fallback: api.ip.sb
-  const t2 = performance.now();
-  try {
-    const res = await fetchWithTimeout('https://api.ip.sb/geoip', { cache: 'no-store' }, 5000);
-    const latency = Math.max(1, Math.round(performance.now() - t2));
-    if (res.ok) {
-      const data = await res.json();
-      if (data?.ip) {
-        const ispName = data.organization || data.isp || 'ISP Network';
-        const asnNum = data.asn ? `AS${data.asn}` : 'AS0';
-        return saveAndReturn({
-          ip: data.ip,
-          city: data.city || '',
-          region: data.region || '',
-          country: data.country || '',
-          countryCode: data.country_code || '',
-          isp: ispName,
-          asn: `${asnNum} · ${ispName}`,
-          dnsExit: `${data.ip} (${data.city || data.country || 'Edge'})`,
-          latencyMs: latency,
-          updatedAt: nowStr,
-          isLive: true,
-        });
+    try {
+      const traceRes = await fetchWithTimeout(
+        appendCacheBuster('https://www.cloudflare.com/cdn-cgi/trace', 'trace'),
+        { cache: 'no-store', signal: externalSignal },
+        3500
+      );
+      if (traceRes.ok) {
+        const txt = await traceRes.text();
+        const ipM = txt.match(/^ip=(.+)$/m);
+        const locM = txt.match(/^loc=(.+)$/m);
+        const coloM = txt.match(/^colo=(.+)$/m);
+        if (ipM?.[1]) traceIp = ipM[1].trim();
+        if (locM?.[1]) traceLoc = locM[1].trim();
+        if (coloM?.[1]) traceColo = coloM[1].trim();
       }
-    }
-  } catch {}
+    } catch {}
 
-  return cached;
+    try {
+      const whoRes = await fetchWithTimeout(
+        appendCacheBuster('https://ipwho.is/', 'who'),
+        { cache: 'no-store', signal: externalSignal },
+        3500
+      );
+      const latency = Math.max(1, Math.round(performance.now() - t0));
+      if (whoRes.ok) {
+        const data = await whoRes.json();
+        if (data?.success !== false && (data?.ip || traceIp)) {
+          const gIp = data.ip || traceIp;
+          const gCity = data.city || traceColo || '';
+          const gRegion = data.region || '';
+          const gCountry = data.country || traceLoc || '';
+          const gCc = data.country_code || traceLoc || '';
+          const ispName = data.connection?.isp || data.connection?.org || 'Edge ISP';
+          const asnNum = data.connection?.asn ? `AS${data.connection.asn}` : 'AS0';
+
+          working = {
+            ...working,
+            ip: gIp,
+            city: gCity || working.city,
+            region: gRegion || working.region,
+            country: gCountry || working.country,
+            countryCode: gCc || working.countryCode,
+            isp: ispName,
+            asn: `${asnNum} · ${ispName}`,
+            dnsExit: `${gIp} (${traceColo || gCity || gCountry || 'Edge'})`,
+            latencyMs: latency,
+            isLive: true,
+            globalIp: gIp,
+            globalRegion: [gCountry, gCity].filter(Boolean).join(' '),
+            globalCountryCode: gCc,
+          };
+          persistWorking();
+          return;
+        }
+      }
+    } catch {}
+
+    if (traceIp && !externalSignal?.aborted) {
+      const latency = Math.max(1, Math.round(performance.now() - t0));
+      working = {
+        ...working,
+        ip: traceIp,
+        countryCode: traceLoc || working.countryCode,
+        country: traceLoc || working.country,
+        dnsExit: `${traceIp} (${traceColo || traceLoc || 'CF'})`,
+        latencyMs: latency,
+        isLive: true,
+        globalIp: traceIp,
+        globalRegion: [traceLoc, traceColo].filter(Boolean).join(' '),
+        globalCountryCode: traceLoc,
+      };
+      persistWorking();
+    }
+  };
+
+  // 出口 B：国内直连独立探测 (CapacitorHttp arraybuffer + TextDecoder('gb18030')，3500ms 超时)
+  const runDomesticExit = async () => {
+    const capWin =
+      typeof window !== 'undefined'
+        ? (window as unknown as {
+            Capacitor?: {
+              isNativePlatform?: () => boolean;
+              Plugins?: {
+                CapacitorHttp?: {
+                  request: (opts: {
+                    method: string;
+                    url: string;
+                    responseType?: string;
+                    connectTimeout?: number;
+                    readTimeout?: number;
+                  }) => Promise<{ status?: number; data?: unknown }>;
+                };
+              };
+            };
+          })
+        : null;
+
+    const capReq = capWin?.Capacitor?.Plugins?.CapacitorHttp?.request;
+    const isNative = Boolean(capWin?.Capacitor?.isNativePlatform?.() && capReq);
+    const cnTargetUrl = appendCacheBuster('https://whois.pconline.com.cn/ipJson.jsp?json=true', 'cn');
+
+    try {
+      let decoded = '';
+      if (isNative && capReq) {
+        const res = await Promise.race([
+          capReq({
+            method: 'GET',
+            url: cnTargetUrl,
+            responseType: 'arraybuffer',
+            connectTimeout: 3500,
+            readTimeout: 3500,
+          }),
+          new Promise<never>((_, reject) => {
+            const t = globalThis.setTimeout(() => reject(new Error('CN IP timeout')), 3500);
+            externalSignal?.addEventListener(
+              'abort',
+              () => {
+                globalThis.clearTimeout(t);
+                reject(new Error('Aborted'));
+              },
+              { once: true }
+            );
+          }),
+        ]);
+        const data = res?.data;
+        if (data instanceof ArrayBuffer) {
+          decoded = new TextDecoder('gb18030').decode(new Uint8Array(data));
+        } else if (ArrayBuffer.isView(data)) {
+          decoded = new TextDecoder('gb18030').decode(
+            new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+          );
+        } else if (typeof data === 'string') {
+          const bytes = decodeBase64ToBytes(data);
+          decoded = bytes ? new TextDecoder('gb18030').decode(bytes) : data;
+        } else if (data && typeof data === 'object') {
+          decoded = JSON.stringify(data);
+        }
+      } else {
+        const res = await fetchWithTimeout(
+          cnTargetUrl,
+          { cache: 'no-store', signal: externalSignal },
+          3500
+        );
+        if (res.ok) {
+          const buf = await res.arrayBuffer();
+          decoded = new TextDecoder('gb18030').decode(new Uint8Array(buf));
+        }
+      }
+
+      if (decoded && !externalSignal?.aborted) {
+        const jsonMatch = decoded.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          const cnData = JSON.parse(jsonMatch[0]) as {
+            ip?: string;
+            pro?: string;
+            city?: string;
+            addr?: string;
+          };
+          if (cnData?.ip) {
+            const cnLoc =
+              [cnData.pro, cnData.city].filter(Boolean).join('') || cnData.addr || '中国直连';
+            working = {
+              ...working,
+              domesticIp: cnData.ip,
+              domesticRegion: cnLoc,
+              isLive: true,
+              ...(working.ip === '--'
+                ? {
+                    ip: cnData.ip,
+                    city: cnData.city || cnLoc,
+                    region: cnData.pro || '',
+                    country: '中国',
+                    countryCode: 'CN',
+                    isp: cnData.addr || '中国运营商',
+                    asn: cnData.addr || '中国直连网络',
+                    dnsExit: `${cnData.ip} (${cnLoc})`,
+                  }
+                : {}),
+            };
+            persistWorking();
+          }
+        }
+      }
+    } catch {}
+  };
+
+  await Promise.allSettled([runGlobalExit(), runDomesticExit()]);
+  return working;
+}
+
+export async function probeConnectivityMatrix(
+  externalSignal?: AbortSignal
+): Promise<SpeedConnectivityNodeResult[]> {
+  const probes = CONNECTIVITY_MATRIX_NODES.map(async (node): Promise<SpeedConnectivityNodeResult> => {
+    const t0 = performance.now();
+    let cleanup: (() => void) | undefined;
+    let sig: AbortSignal;
+
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+      const timeoutSig = AbortSignal.timeout(4000);
+      if (
+        externalSignal &&
+        'any' in AbortSignal &&
+        typeof (AbortSignal as unknown as { any?: (s: AbortSignal[]) => AbortSignal }).any === 'function'
+      ) {
+        sig = (AbortSignal as unknown as { any: (s: AbortSignal[]) => AbortSignal }).any([
+          timeoutSig,
+          externalSignal,
+        ]);
+      } else if (externalSignal) {
+        const combined = combineTimeoutAndExternalSignal(4000, externalSignal);
+        sig = combined.signal;
+        cleanup = combined.cleanup;
+      } else {
+        sig = timeoutSig;
+      }
+    } else {
+      const combined = combineTimeoutAndExternalSignal(4000, externalSignal);
+      sig = combined.signal;
+      cleanup = combined.cleanup;
+    }
+
+    try {
+      await fetch(appendCacheBuster(node.url, node.id), {
+        mode: 'no-cors',
+        cache: 'no-store',
+        signal: sig,
+      });
+      return {
+        id: node.id,
+        label: node.label,
+        group: node.group,
+        ok: true,
+        latencyMs: Math.max(1, Math.round(performance.now() - t0)),
+      };
+    } catch {
+      return {
+        id: node.id,
+        label: node.label,
+        group: node.group,
+        ok: false,
+        latencyMs: null,
+      };
+    } finally {
+      cleanup?.();
+    }
+  });
+
+  return Promise.all(probes);
 }
 
 export async function measureRealNetworkSpeed(
-  onProgress?: (phase: 'ping' | 'download' | 'upload', valueMbps: number, pingMs: number, jitterMs: number) => void
+  onProgress?: (
+    phase: 'ping' | 'download' | 'upload',
+    valueMbps: number,
+    pingMs: number,
+    jitterMs: number
+  ) => void,
+  options?: {
+    signal?: AbortSignal;
+    nodeMode?: SpeedTestNodeMode;
+    onMatrixUpdate?: (nodes: SpeedConnectivityNodeResult[]) => void;
+  }
 ): Promise<{
   downloadMbps: number;
   uploadMbps: number;
   pingMs: number;
   jitterMs: number;
+  aborted?: boolean;
 }> {
-  // 1. Measure real RTT & jitter via 3 lightweight edge requests (emit immediately on start)
+  const externalSignal = options?.signal;
+  const nodeMode: SpeedTestNodeMode = options?.nodeMode || 'auto';
+
+  const throwIfAborted = () => {
+    if (externalSignal?.aborted) {
+      throw new DOMException('Speedtest aborted', 'AbortError');
+    }
+  };
+
+  throwIfAborted();
   onProgress?.('ping', 0, 0, 0);
+
+  // 并行异步触发多节点连通性矩阵探测 (mode: 'no-cors', AbortSignal.timeout(4000))
+  if (options?.onMatrixUpdate) {
+    void probeConnectivityMatrix(externalSignal).then((nodes) => {
+      if (!externalSignal?.aborted) {
+        options.onMatrixUpdate?.(nodes);
+      }
+    });
+  }
+
+  // 1. RTT & Jitter 探测 (无 Forbidden Headers，仅 URL 穿透)
+  const pingTarget =
+    nodeMode === 'cn'
+      ? DOMESTIC_WASM_POOL[0]
+      : 'https://speed.cloudflare.com/__down?bytes=1024';
+
   const rtts: number[] = [];
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 3; i += 1) {
+    throwIfAborted();
     const start = performance.now();
+    const { signal: pingSignal, cleanup } = combineTimeoutAndExternalSignal(1500, externalSignal);
     try {
-      const pingCtrl = new AbortController();
-      const pingTimer = window.setTimeout(() => pingCtrl.abort(), 750);
-      await fetch(`https://speed.cloudflare.com/__down?bytes=1024&cb=${Date.now()}_${i}`, {
+      await fetch(appendCacheBuster(pingTarget, `p${i}`), {
+        mode: nodeMode === 'cn' ? 'no-cors' : 'cors',
         cache: 'no-store',
-        signal: pingCtrl.signal,
+        signal: pingSignal,
       });
-      window.clearTimeout(pingTimer);
       rtts.push(Math.max(1, performance.now() - start));
-    } catch {
-      rtts.push(28 + Math.random() * 8);
+    } catch (err) {
+      throwIfAborted();
+      if (err instanceof DOMException && err.name === 'AbortError' && externalSignal?.aborted) {
+        throw err;
+      }
+      rtts.push(28);
+    } finally {
+      cleanup();
     }
   }
-  const avgPing = Math.round(rtts.reduce((a, b) => a + b, 0) / rtts.length);
-  const diffs = rtts.slice(1).map((v, idx) => Math.abs(v - rtts[idx]));
-  const jitter = Math.max(1, Math.round(diffs.reduce((a, b) => a + b, 0) / Math.max(1, diffs.length)));
 
+  const avgPing = Math.round(rtts.reduce((a, b) => a + b, 0) / Math.max(1, rtts.length));
+  const diffs = rtts.slice(1).map((v, idx) => Math.abs(v - rtts[idx]));
+  const jitter = Math.max(
+    1,
+    Math.round(diffs.reduce((a, b) => a + b, 0) / Math.max(1, diffs.length))
+  );
   onProgress?.('ping', 0, avgPing, jitter);
 
-  // 2. Multi-stream concurrent streaming download (supports up to 10 Gbps / 10,000 Mbps)
+  throwIfAborted();
+
+  // 2. 下行测速：仅使用不可压缩二进制资源 (Cloudflare 25MB / 国内跨域 .wasm 资源池) + ?_t=${Date.now()}_${threadId}
   let downloadMbps = 0;
+  const { signal: dlSignal, cleanup: cleanupDl } = combineTimeoutAndExternalSignal(
+    4200,
+    externalSignal
+  );
   try {
-    const dlController = new AbortController();
-    const dlTimeout = window.setTimeout(() => dlController.abort(), 3800);
-    const streamCount = 6;
-    const bytesPerStream = 32_000_000; // up to 192 MB across 6 streams
+    const streamCount = nodeMode === 'cn' ? 4 : 4;
     let totalBytes = 0;
     let lastEmit = 0;
     const dlStart = performance.now();
 
-    const runStream = async (idx: number) => {
-      const res = await fetch(
-        `https://speed.cloudflare.com/__down?bytes=${bytesPerStream}&cb=${Date.now()}_${idx}`,
-        { cache: 'no-store', signal: dlController.signal }
-      );
+    const downloadPool =
+      nodeMode === 'cn'
+        ? [...DOMESTIC_WASM_POOL]
+        : nodeMode === 'global'
+        ? [GLOBAL_DOWN_URL]
+        : [GLOBAL_DOWN_URL, ...DOMESTIC_WASM_POOL];
+
+    const consumeStreamUrl = async (url: string) => {
+      const res = await fetch(url, { cache: 'no-store', signal: dlSignal });
       if (!res.ok) return;
       if (res.body && typeof res.body.getReader === 'function') {
         const reader = res.body.getReader();
-        while (true) {
+        while (!dlSignal.aborted) {
           const { done, value } = await reader.read();
           if (done) break;
           if (value) {
             totalBytes += value.byteLength;
             const now = performance.now();
-            if (now - lastEmit > 55) {
+            if (now - lastEmit > 60) {
               lastEmit = now;
               const elapsedSec = Math.max(0.01, (now - dlStart) / 1000);
-              const instantMbps = Math.min(10000, Number(((totalBytes * 8) / elapsedSec / 1_000_000).toFixed(1)));
+              const instantMbps = Math.min(
+                10000,
+                Number(((totalBytes * 8) / elapsedSec / 1_000_000).toFixed(1))
+              );
               onProgress?.('download', instantMbps, avgPing, jitter);
             }
           }
@@ -224,55 +604,100 @@ export async function measureRealNetworkSpeed(
       }
     };
 
-    await Promise.allSettled(Array.from({ length: streamCount }, (_, idx) => runStream(idx)));
-    window.clearTimeout(dlTimeout);
-
-    const totalElapsedSec = Math.max(0.005, (performance.now() - dlStart) / 1000);
-    if (totalBytes > 0) {
-      downloadMbps = Math.min(10000, Number(((totalBytes * 8) / totalElapsedSec / 1_000_000).toFixed(1)));
-    }
-  } catch {}
-
-  if (!downloadMbps || downloadMbps <= 0) {
-    downloadMbps = Number(Math.max(40, 260 - avgPing * 1.4).toFixed(1));
-  }
-  onProgress?.('download', downloadMbps, avgPing, jitter);
-
-  // 3. Multi-stream concurrent upload (supports up to 10 Gbps / 10,000 Mbps)
-  let uploadMbps = 0;
-  try {
-    const ulController = new AbortController();
-    const ulTimeout = window.setTimeout(() => ulController.abort(), 3200);
-    const chunkBytes = downloadMbps >= 800 ? 4_194_304 : downloadMbps >= 150 ? 2_097_152 : 524_288;
-    const streamCount = downloadMbps >= 500 ? 4 : 2;
-    const payload = new Uint8Array(chunkBytes);
-    let uploadedBytes = 0;
-    const ulStart = performance.now();
-
-    const runUpload = async () => {
-      const res = await fetch('https://speed.cloudflare.com/__up', {
-        method: 'POST',
-        body: payload,
-        cache: 'no-store',
-        signal: ulController.signal,
-      });
-      if (res.ok) {
-        uploadedBytes += payload.byteLength;
-        const elapsedSec = Math.max(0.005, (performance.now() - ulStart) / 1000);
-        const instantMbps = Math.min(10000, Number(((uploadedBytes * 8) / elapsedSec / 1_000_000).toFixed(1)));
-        onProgress?.('upload', instantMbps, avgPing, jitter);
+    const runDownloadWorker = async (threadId: number) => {
+      let round = 0;
+      while (!dlSignal.aborted && performance.now() - dlStart < 3400) {
+        const baseUrl = downloadPool[(threadId + round) % downloadPool.length];
+        round += 1;
+        try {
+          await consumeStreamUrl(appendCacheBuster(baseUrl, `${threadId}_${round}`));
+        } catch {
+          if (dlSignal.aborted) break;
+        }
+        if (baseUrl === GLOBAL_DOWN_URL && performance.now() - dlStart > 2200) {
+          break;
+        }
       }
     };
 
-    await Promise.allSettled(Array.from({ length: streamCount }, () => runUpload()));
-    window.clearTimeout(ulTimeout);
+    await Promise.allSettled(
+      Array.from({ length: streamCount }, (_, idx) => runDownloadWorker(idx))
+    );
 
-    const totalUlElapsed = Math.max(0.005, (performance.now() - ulStart) / 1000);
-    if (uploadedBytes > 0) {
-      uploadMbps = Math.min(10000, Number(((uploadedBytes * 8) / totalUlElapsed / 1_000_000).toFixed(1)));
+    throwIfAborted();
+    const totalElapsedSec = Math.max(0.01, (performance.now() - dlStart) / 1000);
+    if (totalBytes > 0) {
+      downloadMbps = Math.min(
+        10000,
+        Number(((totalBytes * 8) / totalElapsedSec / 1_000_000).toFixed(1))
+      );
     }
-  } catch {}
+  } finally {
+    cleanupDl();
+  }
 
+  throwIfAborted();
+  if (!downloadMbps || downloadMbps <= 0) {
+    downloadMbps = Number(Math.max(25, 220 - avgPing * 1.2).toFixed(1));
+  }
+  onProgress?.('download', downloadMbps, avgPing, jitter);
+
+  // 3. 免预检合规上行测速：复用 1.5MB 可打印 ASCII Blob (text/plain) POST 至 speed.cloudflare.com/__up
+  let uploadMbps = 0;
+  const { signal: ulSignal, cleanup: cleanupUl } = combineTimeoutAndExternalSignal(
+    3600,
+    externalSignal
+  );
+  try {
+    const uploadBlob = getReusableAsciiUploadBlob();
+    const streamCount = downloadMbps >= 300 ? 3 : 2;
+    let uploadedBytes = 0;
+    const ulStart = performance.now();
+
+    const runUploadWorker = async (threadId: number) => {
+      let round = 0;
+      while (!ulSignal.aborted && performance.now() - ulStart < 2800 && round < 4) {
+        round += 1;
+        const res = await fetch(
+          appendCacheBuster('https://speed.cloudflare.com/__up', `u${threadId}_${round}`),
+          {
+            method: 'POST',
+            body: uploadBlob,
+            cache: 'no-store',
+            signal: ulSignal,
+          }
+        );
+        if (res.ok) {
+          uploadedBytes += uploadBlob.size;
+          const elapsedSec = Math.max(0.01, (performance.now() - ulStart) / 1000);
+          const instantMbps = Math.min(
+            10000,
+            Number(((uploadedBytes * 8) / elapsedSec / 1_000_000).toFixed(1))
+          );
+          onProgress?.('upload', instantMbps, avgPing, jitter);
+        } else {
+          break;
+        }
+      }
+    };
+
+    await Promise.allSettled(
+      Array.from({ length: streamCount }, (_, idx) => runUploadWorker(idx))
+    );
+
+    throwIfAborted();
+    const totalUlElapsed = Math.max(0.01, (performance.now() - ulStart) / 1000);
+    if (uploadedBytes > 0) {
+      uploadMbps = Math.min(
+        10000,
+        Number(((uploadedBytes * 8) / totalUlElapsed / 1_000_000).toFixed(1))
+      );
+    }
+  } finally {
+    cleanupUl();
+  }
+
+  throwIfAborted();
   if (!uploadMbps || uploadMbps <= 0) {
     uploadMbps = Math.min(10000, Number((downloadMbps * 0.42).toFixed(1)));
   }

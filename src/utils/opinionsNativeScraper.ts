@@ -14,8 +14,6 @@ import { fetchWithTimeout } from './network';
 export const NATIVE_SCRAPE_SOURCES: OpinionSourceId[] = [
   'qiushi',
   'zjxc',
-  'zaobao',
-  'lifeweek',
   'liaowang',
   'yicai',
 ];
@@ -62,7 +60,7 @@ interface CapacitorHttpWindowLike {
 }
 
 const MIN_TARGET_YEAR = 2026;
-const MAX_PER_SOURCE_ARTICLES = 300;
+const MAX_PER_SOURCE_ARTICLES = 360;
 
 const HEAD_NOISE_RE =
   /^(来源|作者|原标题|发表于|发布时间|责编|编辑|校对|排版|图源|图片来源|新华社发|视觉中国|点击量|阅读量|分享到|字体[:：]|微信扫一扫|原标题[:：]|Title:|URL Source:|Published Time:|Markdown Content:)[:：]?/i;
@@ -118,17 +116,9 @@ export function normalizeSourceUrlKey(rawUrl?: string): string {
       .replace(/^m\./, '')
       .replace(/zaobao\.com\.sg$/, 'zaobao.com');
     const path = u.pathname.replace(/\/+$/, '') || '/';
-    const keepParams = new URLSearchParams();
-    u.searchParams.forEach((val, key) => {
-      const k = key.toLowerCase();
-      if (!k.startsWith('utm_') && k !== 'from' && k !== 'spm' && k !== '_t' && k !== 't') {
-        keepParams.set(key, val);
-      }
-    });
-    const qs = keepParams.toString();
-    return `${host}${path}${qs ? `?${qs}` : ''}`;
+    return `${host}${path}`;
   } catch {
-    return rawUrl.trim().toLowerCase();
+    return rawUrl.trim().split('#')[0].split('?')[0].replace(/^https?:\/\//i, '').toLowerCase();
   }
 }
 
@@ -906,7 +896,7 @@ function extractAnchorLinks(
     if (options.excludeRe && options.excludeRe.test(fullUrl)) return;
 
     const title = cleanSingleLine(rawTitle.replace(/<[^>]+>/g, ''))
-      .replace(/^(?:【?瞭望评】?|早报社论[:：]?|社论[:：]|一财社论[:：])\s*/, '')
+      .replace(/^(?:【?瞭望评】?|早报社论[:：]?|社论[:：]|一财社论[:：]|浙江宣传\s*[|丨｜:：]\s*)\s*/, '')
       .trim();
 
     if (title.length < 7 || title.length > 120) return;
@@ -1108,8 +1098,8 @@ async function scrapeQiushi(page = 1, ts = Date.now()): Promise<OpinionArticle[]
     return db.localeCompare(da);
   });
 
-  // Paginate sequentially through past issue catalogs: 3 issues per refresh batch
-  const batchSize = 3;
+  // Paginate sequentially through past issue catalogs: 5 issues per refresh batch (4~6 issues)
+  const batchSize = 5;
   const targetIssues: string[] = [];
   if (issueCatalogUrls.length > 0) {
     const startIdx = ((Math.max(1, page) - 1) * batchSize) % issueCatalogUrls.length;
@@ -1154,15 +1144,14 @@ async function scrapeQiushi(page = 1, ts = Date.now()): Promise<OpinionArticle[]
   catalogArticleLinks.sort((a, b) => scoreQiushiLink(b) - scoreQiushiLink(a));
   directHomeLinks.sort((a, b) => scoreQiushiLink(b) - scoreQiushiLink(a));
 
-  // On page > 1 prioritize newly paginated issue catalog articles first so refresh advances cleanly
   const collectedLinks =
     page > 1
       ? [...catalogArticleLinks, ...directHomeLinks]
-      : [...directHomeLinks, ...catalogArticleLinks];
+      : [...catalogArticleLinks, ...directHomeLinks];
 
-  // Expand candidate inspection pool to top 25 links
-  const picked = collectedLinks.slice(0, 25);
-  const articles = await mapWithConcurrency(picked, 6, async (lk) => {
+  // Expand candidate inspection pool to top 40 links across 4~6 issues
+  const picked = collectedLinks.slice(0, 40);
+  const articles = await mapWithConcurrency(picked, 8, async (lk) => {
     try {
       const html = await nativeFetchText(lk.url, {
         referer: 'https://www.qstheory.cn/',
@@ -1206,16 +1195,37 @@ async function scrapeQiushi(page = 1, ts = Date.now()): Promise<OpinionArticle[]
 }
 
 // -----------------------------------------------------------------------------
-// Source 2: 浙江宣传 (zjxc) — 保持稳定逻辑
+// Source 2: 浙江宣传 (zjxc) — 严格限定在专属专栏 /zjxc/ 内采集并支持分页扩量
 // -----------------------------------------------------------------------------
+function stripZjxcBottomAndTopicNoise(html: string): string {
+  let cleaned = html
+    .replace(/<(header|nav|footer|aside)\b[^>]*>[\s\S]*?<\/\1>/gi, '\n')
+    .replace(
+      /<(div|section|ul)\b[^>]*class=["'][^"']*(?:recommend|jingpin|zhuanti|topic|special|hot|footer|bottom|link)[^"']*["'][^>]*>[\s\S]*?<\/\1>/gi,
+      '\n'
+    );
+  const cutoffMatch = cleaned.match(/(?:精品推荐|专题推荐|热点专题|更多专题)/);
+  if (cutoffMatch && typeof cutoffMatch.index === 'number' && cutoffMatch.index > 300) {
+    cleaned = cleaned.slice(0, cutoffMatch.index);
+  }
+  return cleaned;
+}
+
+function cleanZjxcTitle(raw: string): string {
+  return cleanSingleLine(raw)
+    .replace(/^浙江宣传\s*[|丨｜:：]\s*/, '')
+    .trim();
+}
+
 async function scrapeZjxc(page = 1, ts = Date.now()): Promise<OpinionArticle[]> {
-  const listCandidates = [
-    page > 1
-      ? `https://zjnews.zjol.com.cn/zjxc/index_${page - 1}.shtml`
-      : 'https://zjnews.zjol.com.cn/zjxc/index.shtml',
-    'https://zjnews.zjol.com.cn/zjxc/index.shtml',
-    'https://zjnews.zjol.com.cn/',
-  ];
+  const p = Math.max(1, page);
+  const listCandidates =
+    p <= 1
+      ? [
+          'https://zjnews.zjol.com.cn/zjxc/',
+          'https://zjnews.zjol.com.cn/zjxc/index.shtml',
+        ]
+      : [`https://zjnews.zjol.com.cn/zjxc/index_${p - 1}.shtml`];
 
   const collectedLinks: DiscoveredLink[] = [];
   const seenKeys = new Set<string>();
@@ -1223,43 +1233,50 @@ async function scrapeZjxc(page = 1, ts = Date.now()): Promise<OpinionArticle[]> 
   for (const listUrl of listCandidates) {
     try {
       const html = await nativeFetchText(appendCacheBust(listUrl, ts), {
-        referer: 'https://zjnews.zjol.com.cn/',
+        referer: 'https://zjnews.zjol.com.cn/zjxc/',
+        origin: 'https://zjnews.zjol.com.cn',
         userAgent: DESKTOP_NATIVE_UA,
         timeoutMs: 11000,
       });
-      const links = extractAnchorLinks(html, listUrl, {
-        matchRe: /zjol\.com\.cn\/.*(?:2026\d{2}|\/2026\/|zjxc).*\.(?:s?html)|浙江宣传/i,
-        excludeRe: /\/202[0-5]|index(?:_\d+)?\.shtml|about|contact|video/i,
-        preferRe: /zjxc|浙江宣传/i,
+      const columnHtml = stripZjxcBottomAndTopicNoise(html);
+      const links = extractAnchorLinks(columnHtml, listUrl, {
+        matchRe: /zjol\.com\.cn\/zjxc\/.*\/\d+\.html$/i,
+        excludeRe: /\/202[0-5]|index(?:_\d+)?\.shtml|about|contact|video|zhuanti|topic/i,
+        preferRe: /zjol\.com\.cn\/zjxc\/.*\/\d+\.html$/i,
       });
       for (const lk of links) {
+        if (!/zjol\.com\.cn\/zjxc\/.*\/\d+\.html$/i.test(lk.url)) continue;
+        const cleanedTitle = cleanZjxcTitle(lk.title);
+        if (cleanedTitle.length < 5) continue;
         const key = normalizeSourceUrlKey(lk.url);
         if (!seenKeys.has(key)) {
           seenKeys.add(key);
-          collectedLinks.push(lk);
+          collectedLinks.push({ ...lk, title: cleanedTitle });
         }
       }
-      if (collectedLinks.length >= MAX_PER_SOURCE_ARTICLES) break;
+      if (collectedLinks.length >= 35) break;
     } catch {}
   }
 
   const picked = collectedLinks.slice(0, MAX_PER_SOURCE_ARTICLES);
-  const articles = await mapWithConcurrency(picked, 4, async (lk) => {
+  const articles = await mapWithConcurrency(picked, 6, async (lk) => {
     try {
       const html = await nativeFetchText(lk.url, {
-        referer: 'https://zjnews.zjol.com.cn/zjxc/index.shtml',
+        referer: 'https://zjnews.zjol.com.cn/zjxc/',
+        origin: 'https://zjnews.zjol.com.cn',
         userAgent: DESKTOP_NATIVE_UA,
         timeoutMs: 11000,
       });
       const parsed = extractDenoisedParagraphs(html, 'zjxc');
       const finalDate = parsed.extractedDate || lk.publishedAt;
-      if (!isYear2026OrLater(finalDate, lk.url, parsed.extractedTitle || lk.title)) {
+      const finalTitle = cleanZjxcTitle(lk.title || parsed.extractedTitle || '浙江宣传评论');
+      if (!isYear2026OrLater(finalDate, lk.url, finalTitle)) {
         return null;
       }
       if (parsed.paragraphs.length < 2) return null;
       return buildArticleRecord({
         sourceId: 'zjxc',
-        title: lk.title || parsed.extractedTitle || '浙江宣传评论',
+        title: finalTitle,
         url: lk.url,
         publishedAt: finalDate,
         author: parsed.extractedAuthor || '浙江宣传',
@@ -1307,84 +1324,11 @@ function cleanLifeweekCandidateTitle(raw: string): string {
     .trim();
 }
 
-async function fetchLifeweekArticleDetail(
+async function fetchLifeweekArticleDetailViaJina(
   id: string,
-  hint?: Partial<LifeweekApiCandidate>,
-  ts = Date.now()
+  hint?: Partial<LifeweekApiCandidate>
 ): Promise<OpinionArticle | null> {
   const canonicalUrl = `https://www.lifeweek.com.cn/article/${id}`;
-
-  // 1. Primary: Direct JSON detail endpoint https://www.lifeweek.com.cn/api/article/${id}
-  try {
-    const rawJson = await nativeFetchText(
-      appendCacheBust(`https://www.lifeweek.com.cn/api/article/${id}`, ts),
-      {
-        referer: 'https://www.lifeweek.com.cn/',
-        origin: 'https://www.lifeweek.com.cn',
-        accept: 'application/json, text/plain, */*',
-        userAgent: DESKTOP_NATIVE_UA,
-        timeoutMs: 11000,
-      }
-    );
-    if (rawJson && (rawJson.trim().startsWith('{') || rawJson.trim().startsWith('['))) {
-      const parsedJson = JSON.parse(rawJson) as {
-        model?: Record<string, unknown>;
-        data?: Record<string, unknown> & { model?: Record<string, unknown> };
-      };
-      const mod = (parsedJson?.data?.model ||
-        parsedJson?.model ||
-        parsedJson?.data ||
-        parsedJson) as Record<string, unknown>;
-      const titleStr = cleanSingleLine(String(mod?.title || hint?.title || ''));
-      const htmlContent = String(
-        mod?.content || mod?.articleContent || mod?.articleHtml || ''
-      );
-      const modSourceUrl =
-        typeof mod?.sourceUrl === 'string' && isSafeRemoteHttpUrl(mod.sourceUrl)
-          ? mod.sourceUrl.trim()
-          : canonicalUrl;
-
-      if (titleStr && htmlContent) {
-        const pubDate =
-          parseDateToYmd(
-            (mod.publishTime ?? mod.createTime ?? mod.pubDate ?? hint?.publishedAt) as
-              | string
-              | number
-              | undefined
-          ) || undefined;
-        if (!isYear2026OrLater(pubDate, modSourceUrl, titleStr)) {
-          return null;
-        }
-        const extracted = extractDenoisedParagraphs(htmlContent, 'lifeweek');
-        if (extracted.paragraphs.length >= 2) {
-          return buildArticleRecord({
-            id: `lw-${id}`,
-            sourceId: 'lifeweek',
-            title: titleStr,
-            url: modSourceUrl,
-            publishedAt: pubDate || extracted.extractedDate,
-            column:
-              cleanSingleLine(
-                String(mod.tagName || mod.columnName || mod.categoryName || hint?.tagName || '')
-              ) || '卷首语 · 专栏',
-            author:
-              cleanSingleLine(
-                String(
-                  mod.aritcleAuthors || mod.articleAuthors || mod.author || hint?.author || ''
-                )
-              ) || '三联生活周刊',
-            summary:
-              cleanSingleLine(String(mod.summary || mod.intro || hint?.summary || '')) ||
-              undefined,
-            paragraphs: extracted.paragraphs,
-            cleanHtml: extracted.cleanHtml,
-          });
-        }
-      }
-    }
-  } catch {}
-
-  // 2. Fallback: Headless-rendered markdown via r.jina.ai/${articleUrl}
   try {
     const jinaMd = await nativeFetchText(`https://r.jina.ai/${canonicalUrl}`, {
       accept: 'text/plain, text/markdown, */*',
@@ -1392,7 +1336,8 @@ async function fetchLifeweekArticleDetail(
       timeoutMs: 22000,
     });
     const extracted = extractDenoisedFromJinaMarkdown(jinaMd, 'lifeweek');
-    const finalTitle = hint?.title || extracted.extractedTitle || extracted.paragraphs[0]?.slice(0, 48) || '';
+    const finalTitle =
+      hint?.title || extracted.extractedTitle || extracted.paragraphs[0]?.slice(0, 48) || '';
     const pubDate = extracted.extractedDate || hint?.publishedAt;
     if (!isYear2026OrLater(pubDate, canonicalUrl, finalTitle)) {
       return null;
@@ -1412,29 +1357,27 @@ async function fetchLifeweekArticleDetail(
       });
     }
   } catch {}
-
   return null;
 }
 
-async function scrapeLifeweek(
-  _page = 1,
-  ts = Date.now(),
+/**
+ * Local fallback ONLY when Cloud JSON has no/insufficient lifeweek articles:
+ * queries `https://r.jina.ai/https://www.lifeweek.com.cn/column` without touching `lifeweek.com.cn` directly.
+ */
+export async function scrapeLifeweekJinaFallback(
   knownUrlKeys?: Set<string>
 ): Promise<OpinionArticle[]> {
-  const proxyEntries = [
-    'https://r.jina.ai/https://www.lifeweek.com.cn/',
-    'https://r.jina.ai/https://www.lifeweek.com.cn/column',
-  ];
-
-  const settled = await Promise.allSettled(
-    proxyEntries.map((proxyUrl) =>
-      nativeFetchText(proxyUrl, {
-        accept: 'text/plain, text/markdown, */*',
-        userAgent: DESKTOP_NATIVE_UA,
-        timeoutMs: 22000,
-      })
-    )
-  );
+  let rawText = '';
+  try {
+    rawText = await nativeFetchText('https://r.jina.ai/https://www.lifeweek.com.cn/column', {
+      accept: 'text/plain, text/markdown, */*',
+      userAgent: DESKTOP_NATIVE_UA,
+      timeoutMs: 22000,
+    });
+  } catch {
+    return [];
+  }
+  if (!rawText) return [];
 
   const candMap = new Map<string, LifeweekApiCandidate>();
 
@@ -1474,28 +1417,21 @@ async function scrapeLifeweek(
     }
   };
 
-  for (const res of settled) {
-    if (res.status !== 'fulfilled' || !res.value) continue;
-    const rawText = res.value;
+  const mdLinkRe =
+    /\[([^\]]{2,260})\]\((https?:\/\/(?:www\.)?lifeweek\.com\.cn\/article\/(\d+)(?:[^)\s]*))\)/gi;
+  let mm: RegExpExecArray | null;
+  while ((mm = mdLinkRe.exec(rawText))) {
+    const idx = mm.index;
+    const snippet = rawText.slice(Math.max(0, idx - 120), Math.min(rawText.length, idx + mm[0].length + 120));
+    upsertCand(mm[3], mm[2], mm[1], snippet);
+  }
 
-    // 1) Extract markdown links [title](https://www.lifeweek.com.cn/article/123456)
-    const mdLinkRe =
-      /\[([^\]]{2,260})\]\((https?:\/\/(?:www\.)?lifeweek\.com\.cn\/article\/(\d+)(?:[^)\s]*))\)/gi;
-    let mm: RegExpExecArray | null;
-    while ((mm = mdLinkRe.exec(rawText))) {
-      const idx = mm.index;
-      const snippet = rawText.slice(Math.max(0, idx - 120), Math.min(rawText.length, idx + mm[0].length + 120));
-      upsertCand(mm[3], mm[2], mm[1], snippet);
-    }
-
-    // 2) Extract bare URLs matching https?:\/\/www\.lifeweek\.com\.cn\/article\/(\d+)
-    const urlRe = /https?:\/\/www\.lifeweek\.com\.cn\/article\/(\d+)/gi;
-    let um: RegExpExecArray | null;
-    while ((um = urlRe.exec(rawText))) {
-      const idx = um.index;
-      const snippet = rawText.slice(Math.max(0, idx - 140), Math.min(rawText.length, idx + 140));
-      upsertCand(um[1], um[0], '', snippet);
-    }
+  const urlRe = /https?:\/\/www\.lifeweek\.com\.cn\/article\/(\d+)/gi;
+  let um: RegExpExecArray | null;
+  while ((um = urlRe.exec(rawText))) {
+    const idx = um.index;
+    const snippet = rawText.slice(Math.max(0, idx - 140), Math.min(rawText.length, idx + 140));
+    upsertCand(um[1], um[0], '', snippet);
   }
 
   const candidates = Array.from(candMap.values()).sort(
@@ -1505,19 +1441,14 @@ async function scrapeLifeweek(
     ? candidates.filter((c) => !knownUrlKeys.has(normalizeSourceUrlKey(c.url)))
     : candidates;
 
-  const picked = freshCandidates.slice(0, MAX_PER_SOURCE_ARTICLES);
+  const picked = freshCandidates.slice(0, 12);
   const results = await mapWithConcurrency(picked, 4, (cand) =>
-    fetchLifeweekArticleDetail(cand.id, cand, ts)
+    fetchLifeweekArticleDetailViaJina(cand.id, cand)
   );
 
-  const valid = results.filter((a): a is OpinionArticle => Boolean(a));
-  valid.sort((a, b) => {
-    const aPri = LIFEWEEK_PRIORITY_COL_RE.test(`${a.column} ${a.title}`) ? 1 : 0;
-    const bPri = LIFEWEEK_PRIORITY_COL_RE.test(`${b.column} ${b.title}`) ? 1 : 0;
-    return bPri - aPri;
-  });
-
-  return dedupArticlesDualKey(valid).slice(0, MAX_PER_SOURCE_ARTICLES);
+  return dedupArticlesDualKey(
+    results.filter((a): a is OpinionArticle => Boolean(a))
+  ).slice(0, MAX_PER_SOURCE_ARTICLES);
 }
 
 // -----------------------------------------------------------------------------
@@ -1688,10 +1619,11 @@ async function scrapeLiaowang(page = 1, ts = Date.now()): Promise<OpinionArticle
 }
 
 // -----------------------------------------------------------------------------
-// Source 5: 《第一财经》 (yicai) — 3通道并发拉取 + 严格限定“商业评论 / 评论”板块 (宁缺毋滥)
+// Source 5: 《第一财经》 (yicai) — 4通道双页并发拉取 + 严格限定“商业评论 / 评论”板块 (宁缺毋滥)
 // 通道 A: https://www.yicai.com/comment/
-// 通道 B: https://dt.yicai.com/api/getNewsList?page=${page}&pagesize=20 (链接 https://dt.yicai.com/news/${r.newsid}.html)
-// 通道 C: https://www.yicai.com/api/ajax/getlatest?page=${page}&pagesize=30
+// 通道 B: https://www.yicai.com/api/ajax/getlistbycid?cid=102&type=1&page=${p}&pagesize=25
+// 通道 C: https://www.yicai.com/api/ajax/getlatest?page=${p}&pagesize=40
+// 通道 D: https://dt.yicai.com/api/getNewsList?page=${p}&pagesize=30
 // -----------------------------------------------------------------------------
 interface YicaiRowCandidate {
   id: string;
@@ -1702,14 +1634,17 @@ interface YicaiRowCandidate {
   publishedAt?: string;
   url: string;
   fromCommentChannelPage?: boolean;
+  fromCid102?: boolean;
 }
 
 const YICAI_CHANNEL_EXACT_RE = /^(?:商业评论|评论)$/;
+const YICAI_NON_COMMENT_CHANNEL_RE = /^(?:快讯|滚动|股市|公司|宏观|金融|科创|财经|消费|汽车|地产|全球|视频|直播)$/;
 const YICAI_COMMENT_TEXT_RE = /(?:商业评论|一财社论|编者按|评论员)/;
 
 function isYicaiStrictCommentMeta(channelName?: string, text?: string): boolean {
   const ch = cleanSingleLine(channelName || '');
   if (ch && YICAI_CHANNEL_EXACT_RE.test(ch)) return true;
+  if (ch && YICAI_NON_COMMENT_CHANNEL_RE.test(ch)) return false;
   if (text && YICAI_COMMENT_TEXT_RE.test(text)) return true;
   return false;
 }
@@ -1803,37 +1738,67 @@ async function scrapeYicai(
     allRows.push(row);
   };
 
-  // Channel A: 评论频道页 HTML
-  const commentHtmlUrl = appendCacheBust('https://www.yicai.com/comment/', ts);
-  // Channel B: DT 商业观察 API
-  const dtUrl = `https://dt.yicai.com/api/getNewsList?page=${page}&pagesize=20&_t=${ts}`;
-  // Channel C: 全站最新流筛选 API
-  const latestUrl = `https://www.yicai.com/api/ajax/getlatest?page=${page}&pagesize=30&_t=${ts}`;
+  // Pull 2 consecutive pages per sync batch so refresh #1 pulls p1+p2, refresh #2 pulls p3+p4, etc.
+  const basePage = (Math.max(1, page) - 1) * 2 + 1;
+  const pagePair = [basePage, basePage + 1];
 
-  const [commentHtmlSettled, dtSettled, latestSettled] = await Promise.allSettled([
+  const commentHtmlUrl = appendCacheBust('https://www.yicai.com/comment/', ts);
+  const cid102Urls = pagePair.map(
+    (p) => `https://www.yicai.com/api/ajax/getlistbycid?cid=102&type=1&page=${p}&pagesize=25&_t=${ts}`
+  );
+  const latestUrls = pagePair.map(
+    (p) => `https://www.yicai.com/api/ajax/getlatest?page=${p}&pagesize=40&_t=${ts}`
+  );
+  const dtUrls = pagePair.map(
+    (p) => `https://dt.yicai.com/api/getNewsList?page=${p}&pagesize=30&_t=${ts}`
+  );
+
+  const [commentHtmlSettled, cid102Settled, latestSettled, dtSettled] = await Promise.all([
     nativeFetchText(commentHtmlUrl, {
       referer: 'https://www.yicai.com/',
       origin: 'https://www.yicai.com',
       userAgent: DESKTOP_NATIVE_UA,
       timeoutMs: 11000,
-    }),
-    nativeFetchText(dtUrl, {
-      referer: 'https://www.yicai.com/comment/',
-      origin: 'https://www.yicai.com',
-      accept: 'application/json,text/plain,*/*',
-      userAgent: DESKTOP_NATIVE_UA,
-      timeoutMs: 10000,
-    }),
-    nativeFetchText(latestUrl, {
-      referer: 'https://www.yicai.com/',
-      origin: 'https://www.yicai.com',
-      accept: 'application/json,text/plain,*/*',
-      userAgent: DESKTOP_NATIVE_UA,
-      timeoutMs: 11000,
-    }),
+    }).then(
+      (v) => ({ ok: true as const, value: v }),
+      () => ({ ok: false as const, value: '' })
+    ),
+    Promise.allSettled(
+      cid102Urls.map((u) =>
+        nativeFetchText(u, {
+          referer: 'https://www.yicai.com/comment/',
+          origin: 'https://www.yicai.com',
+          accept: 'application/json,text/plain,*/*',
+          userAgent: DESKTOP_NATIVE_UA,
+          timeoutMs: 11000,
+        })
+      )
+    ),
+    Promise.allSettled(
+      latestUrls.map((u) =>
+        nativeFetchText(u, {
+          referer: 'https://www.yicai.com/',
+          origin: 'https://www.yicai.com',
+          accept: 'application/json,text/plain,*/*',
+          userAgent: DESKTOP_NATIVE_UA,
+          timeoutMs: 11000,
+        })
+      )
+    ),
+    Promise.allSettled(
+      dtUrls.map((u) =>
+        nativeFetchText(u, {
+          referer: 'https://www.yicai.com/comment/',
+          origin: 'https://www.yicai.com',
+          accept: 'application/json,text/plain,*/*',
+          userAgent: DESKTOP_NATIVE_UA,
+          timeoutMs: 10000,
+        })
+      )
+    ),
   ]);
 
-  if (commentHtmlSettled.status === 'fulfilled' && commentHtmlSettled.value) {
+  if (commentHtmlSettled.ok && commentHtmlSettled.value) {
     const cleanedListHtml = stripYicaiNavNoise(commentHtmlSettled.value);
     const links = extractAnchorLinks(cleanedListHtml, 'https://www.yicai.com/comment/', {
       matchRe: /\/news\/\d+\.html/i,
@@ -1852,28 +1817,40 @@ async function scrapeYicai(
     });
   }
 
-  if (dtSettled.status === 'fulfilled' && dtSettled.value) {
-    const text = dtSettled.value.trim();
-    if (text.startsWith('{') || text.startsWith('[')) {
-      try {
-        const rows = normalizeYicaiRows(JSON.parse(text), 'https://dt.yicai.com');
-        rows
-          .filter((r) => isYicaiStrictCommentMeta(r.channelName, `${r.title} ${r.notes || ''}`))
-          .forEach(pushRow);
-      } catch {}
-    }
+  for (const res of cid102Settled) {
+    if (res.status !== 'fulfilled' || !res.value) continue;
+    const text = res.value.trim();
+    if (!text.startsWith('{') && !text.startsWith('[')) continue;
+    try {
+      const rows = normalizeYicaiRows(JSON.parse(text), 'https://www.yicai.com');
+      rows
+        .filter((r) => !YICAI_NON_COMMENT_CHANNEL_RE.test(cleanSingleLine(r.channelName || '')))
+        .forEach((r) => pushRow({ ...r, fromCid102: true }));
+    } catch {}
   }
 
-  if (latestSettled.status === 'fulfilled' && latestSettled.value) {
-    const text = latestSettled.value.trim();
-    if (text.startsWith('{') || text.startsWith('[')) {
-      try {
-        const rows = normalizeYicaiRows(JSON.parse(text), 'https://www.yicai.com');
-        rows
-          .filter((r) => isYicaiStrictCommentMeta(r.channelName, `${r.title} ${r.notes || ''}`))
-          .forEach(pushRow);
-      } catch {}
-    }
+  for (const res of latestSettled) {
+    if (res.status !== 'fulfilled' || !res.value) continue;
+    const text = res.value.trim();
+    if (!text.startsWith('{') && !text.startsWith('[')) continue;
+    try {
+      const rows = normalizeYicaiRows(JSON.parse(text), 'https://www.yicai.com');
+      rows
+        .filter((r) => isYicaiStrictCommentMeta(r.channelName, `${r.title} ${r.notes || ''}`))
+        .forEach(pushRow);
+    } catch {}
+  }
+
+  for (const res of dtSettled) {
+    if (res.status !== 'fulfilled' || !res.value) continue;
+    const text = res.value.trim();
+    if (!text.startsWith('{') && !text.startsWith('[')) continue;
+    try {
+      const rows = normalizeYicaiRows(JSON.parse(text), 'https://dt.yicai.com');
+      rows
+        .filter((r) => isYicaiStrictCommentMeta(r.channelName, `${r.title} ${r.notes || ''}`))
+        .forEach(pushRow);
+    } catch {}
   }
 
   if (allRows.length === 0) {
@@ -1884,7 +1861,8 @@ async function scrapeYicai(
     ? allRows.filter((r) => !knownUrlKeys.has(normalizeSourceUrlKey(r.url)))
     : allRows;
 
-  const picked = freshRows.slice(0, MAX_PER_SOURCE_ARTICLES);
+  // Fetch complete bodies for top 15 fresh commentary articles
+  const picked = freshRows.slice(0, 15);
   const articles = await mapWithConcurrency(picked, 6, async (row) => {
     try {
       const html = await nativeFetchText(row.url, {
@@ -1903,10 +1881,15 @@ async function scrapeYicai(
 
       // Strict commentary check across ChannelName/channelname, page breadcrumb, title, notes, and body opening
       const bodyStart = (parsed.rawBodyHead || parsed.paragraphs.slice(0, 3).join(' ')).slice(0, 600);
+      const leafCrumb = (parsed.channelHint || '').replace(/^.*>\s*/, '').trim();
+      if (leafCrumb && YICAI_NON_COMMENT_CHANNEL_RE.test(leafCrumb)) {
+        return null;
+      }
       const passedStrictCheck =
         isYicaiStrictCommentMeta(row.channelName, `${finalTitle} ${row.notes || ''} ${bodyStart}`) ||
-        Boolean(parsed.channelHint && YICAI_CHANNEL_EXACT_RE.test(parsed.channelHint.replace(/^.*>\s*/, '').trim())) ||
-        (parsed.channelHint ? /商业评论|一财评论|评论频道/.test(parsed.channelHint) : false);
+        Boolean(leafCrumb && YICAI_CHANNEL_EXACT_RE.test(leafCrumb)) ||
+        (parsed.channelHint ? /商业评论|一财评论|评论频道/.test(parsed.channelHint) : false) ||
+        Boolean(row.fromCid102 && !leafCrumb);
 
       if (!passedStrictCheck) {
         return null;
@@ -1919,99 +1902,11 @@ async function scrapeYicai(
         url: row.url,
         publishedAt: finalDate,
         column:
-          (row.channelName && YICAI_CHANNEL_EXACT_RE.test(row.channelName)
+          row.channelName && YICAI_CHANNEL_EXACT_RE.test(row.channelName)
             ? row.channelName
-            : '商业评论 · 评论'),
+            : '商业评论 · 评论',
         author: parsed.extractedAuthor || row.author || '第一财经',
         summary: row.notes || undefined,
-        paragraphs: parsed.paragraphs,
-        cleanHtml: parsed.cleanHtml,
-      });
-    } catch {
-      return null;
-    }
-  });
-
-  return dedupArticlesDualKey(
-    articles.filter((a): a is OpinionArticle => Boolean(a))
-  ).slice(0, MAX_PER_SOURCE_ARTICLES);
-}
-
-// -----------------------------------------------------------------------------
-// Source 6: 《联合早报》 (zaobao) — 路径分页 (/forum/editorial/page/${page}) 与查询分页 (?page=${page}) 并发抓取，突破 24 篇限制
-// -----------------------------------------------------------------------------
-async function scrapeZaobaoNative(
-  page = 1,
-  ts = Date.now(),
-  knownUrlKeys?: Set<string>
-): Promise<OpinionArticle[]> {
-  const p = Math.max(1, page);
-  const listUrls = [
-    `https://www.zaobao.com/forum/editorial/page/${p}`,
-    `https://www.zaobao.com/forum/editorial?page=${p}`,
-    ...(p <= 1 ? [`https://www.zaobao.com/forum/editorial?_t=${ts}`] : []),
-  ];
-
-  const htmlSettled = await Promise.allSettled(
-    listUrls.map((u) =>
-      nativeFetchText(u, {
-        referer: 'https://www.zaobao.com/forum/editorial',
-        origin: 'https://www.zaobao.com',
-        userAgent: DESKTOP_NATIVE_UA,
-        timeoutMs: 12000,
-      }).then((html) => ({ url: u, html }))
-    )
-  );
-
-  const collectedLinks: DiscoveredLink[] = [];
-  const seenUrls = new Set<string>();
-  const seenTitles = new Set<string>();
-
-  for (const res of htmlSettled) {
-    if (res.status !== 'fulfilled') continue;
-    const { url, html } = res.value;
-    const links = extractAnchorLinks(html, url, {
-      matchRe: /zaobao\.com(?:\.sg)?\/forum\/editorial\/story/i,
-      excludeRe: /\/forum\/editorial\/?$|\/202[0-5]|\/subscribe/i,
-      preferRe: /\/forum\/editorial\/story/i,
-    });
-    for (const lk of links) {
-      const uKey = normalizeSourceUrlKey(lk.url);
-      const tKey = normalizeTitleKey(lk.title);
-      if (seenUrls.has(uKey) || (tKey && seenTitles.has(tKey))) continue;
-      seenUrls.add(uKey);
-      if (tKey) seenTitles.add(tKey);
-      collectedLinks.push(lk);
-    }
-  }
-
-  // Skip already-cached full-text editorial URLs so page 2/3... only fetches truly new stories
-  const freshLinks = knownUrlKeys?.size
-    ? collectedLinks.filter((lk) => !knownUrlKeys.has(normalizeSourceUrlKey(lk.url)))
-    : collectedLinks;
-
-  const picked = freshLinks.slice(0, MAX_PER_SOURCE_ARTICLES);
-  const articles = await mapWithConcurrency(picked, 6, async (lk) => {
-    try {
-      const html = await nativeFetchText(lk.url, {
-        referer: 'https://www.zaobao.com/forum/editorial',
-        origin: 'https://www.zaobao.com',
-        userAgent: DESKTOP_NATIVE_UA,
-        timeoutMs: 11000,
-      });
-      const parsed = extractDenoisedParagraphs(html, 'zaobao');
-      const finalDate = parsed.extractedDate || lk.publishedAt;
-      if (!isYear2026OrLater(finalDate, lk.url, parsed.extractedTitle || lk.title)) {
-        return null;
-      }
-      if (parsed.paragraphs.length < 2) return null;
-      return buildArticleRecord({
-        sourceId: 'zaobao',
-        title: lk.title || parsed.extractedTitle || '联合早报社论',
-        url: lk.url,
-        publishedAt: finalDate,
-        column: '早报社论',
-        author: parsed.extractedAuthor || '联合早报社论',
         paragraphs: parsed.paragraphs,
         cleanHtml: parsed.cleanHtml,
       });
@@ -2043,11 +1938,13 @@ export interface ScrapeAllOpinionsOptions {
   sourcePages?: Partial<Record<OpinionSourceId, number>>;
   knownUrlKeys?: Set<string>;
   timestamp?: number;
+  includeLifeweekJinaFallback?: boolean;
 }
 
 /**
- * Concurrently scrapes all 6 commentary sources on-device via `nativeFetchText`,
- * supporting independent per-source pagination, `knownUrlKeys` dedup skip, and up to 300 per source.
+ * Concurrently scrapes the 4 domestic outlets (`qiushi`, `zjxc`, `liaowang`, `yicai`) directly
+ * on-device via `nativeFetchText`, WITHOUT directly hitting `zaobao.com` or `lifeweek.com.cn`.
+ * Optionally runs `r.jina.ai/https://www.lifeweek.com.cn/column` only when Cloud JSON lacks `lifeweek`.
  */
 export async function scrapeAllOpinionsConcurrent(
   options: ScrapeAllOpinionsOptions = {}
@@ -2060,10 +1957,11 @@ export async function scrapeAllOpinionsConcurrent(
   const jobs: Array<{ id: OpinionSourceId; run: () => Promise<OpinionArticle[]> }> = [
     { id: 'qiushi', run: () => scrapeQiushi(getPage('qiushi'), ts) },
     { id: 'zjxc', run: () => scrapeZjxc(getPage('zjxc'), ts) },
-    { id: 'zaobao', run: () => scrapeZaobaoNative(getPage('zaobao'), ts, knownUrlKeys) },
-    { id: 'lifeweek', run: () => scrapeLifeweek(getPage('lifeweek'), ts, knownUrlKeys) },
     { id: 'liaowang', run: () => scrapeLiaowang(getPage('liaowang'), ts) },
     { id: 'yicai', run: () => scrapeYicai(getPage('yicai'), ts, knownUrlKeys) },
+    ...(options.includeLifeweekJinaFallback
+      ? [{ id: 'lifeweek' as OpinionSourceId, run: () => scrapeLifeweekJinaFallback(knownUrlKeys) }]
+      : []),
   ];
 
   const settled = await Promise.allSettled(
@@ -2112,8 +2010,8 @@ export async function scrapeAllOpinionsConcurrent(
 }
 
 /**
- * Dynamically fetches & denoises a single article's full text on card click.
- * Uses source-specific API + HTML extraction rules via `nativeFetchText`.
+ * Dynamically fetches & denoises a single domestic article's full text on card click.
+ * Never directly hits `zaobao.com` or `lifeweek.com.cn` (uses `r.jina.ai` only for lifeweek fallback).
  */
 export async function fetchOpinionDetailNative(
   article: OpinionArticle
@@ -2127,10 +2025,14 @@ export async function fetchOpinionDetailNative(
     return null;
   }
 
+  if (article.sourceId === 'zaobao') {
+    return null;
+  }
+
   if (article.sourceId === 'lifeweek') {
     const idMatch = article.sourceUrl.match(/\/article\/(\d+)/i);
     if (idMatch?.[1]) {
-      const detail = await fetchLifeweekArticleDetail(idMatch[1], {
+      const detail = await fetchLifeweekArticleDetailViaJina(idMatch[1], {
         title: article.title,
         author: article.author,
         publishedAt: article.publishedAt,
@@ -2144,13 +2046,12 @@ export async function fetchOpinionDetailNative(
         };
       }
     }
+    return null;
   }
 
-  const refererMap: Record<OpinionSourceId, string> = {
+  const refererMap: Record<'qiushi' | 'zjxc' | 'liaowang' | 'yicai', string> = {
     qiushi: 'https://www.qstheory.cn/',
-    zjxc: 'https://zjnews.zjol.com.cn/',
-    zaobao: 'https://www.zaobao.com/forum/editorial',
-    lifeweek: 'https://www.lifeweek.com.cn/',
+    zjxc: 'https://zjnews.zjol.com.cn/zjxc/',
     liaowang: 'https://lw.news.cn/',
     yicai: 'https://www.yicai.com/',
   };
@@ -2159,7 +2060,7 @@ export async function fetchOpinionDetailNative(
     const html = await nativeFetchText(article.sourceUrl, {
       referer: refererMap[article.sourceId],
       origin: new URL(refererMap[article.sourceId]).origin,
-      userAgent: article.sourceId === 'lifeweek' ? DEFAULT_NATIVE_UA : DESKTOP_NATIVE_UA,
+      userAgent: DESKTOP_NATIVE_UA,
       timeoutMs: 12000,
     });
     const parsed = extractDenoisedParagraphs(html, article.sourceId);

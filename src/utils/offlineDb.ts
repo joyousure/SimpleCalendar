@@ -44,12 +44,17 @@ import type { MacroOfflineArchiveJson } from '../data/macroOfflineArchive';
 import type { MacroIndicator } from './financeService';
 import { fetchWithTimeout } from './network';
 
-const DB_NAME = 'smartcal_offline_v1';
-const DB_VERSION = 1;
+export const DB_NAME = 'smartcal_offline_v1';
+export const DB_VERSION = 4;
 
 const STORE_RESOURCE_PACKS = 'resource_packs';
 const STORE_LAW_FULLTEXTS = 'law_fulltexts';
 const STORE_USER_PROGRESS = 'user_progress';
+export const STORE_SPEED_TESTS = 'speed_tests';
+export const STORE_NOTES_WORKSPACE = 'notes_workspace';
+export const STORE_NOTES = 'notes';
+export const STORE_NOTE_FOLDERS = 'note_folders';
+export const STORE_MARKET_QUOTES = 'market_quotes';
 
 export interface ResourcePackRecord<T = unknown> {
   id: string;
@@ -71,9 +76,22 @@ export interface UserProgressRecord<T = unknown> {
   payload: T;
 }
 
+export interface SpeedTestHistoryRecord {
+  id: string;
+  timestamp: number;
+  nodeMode: 'auto' | 'cn' | 'global';
+  downloadMbps: number;
+  uploadMbps: number;
+  pingMs: number;
+  jitterMs: number;
+  routeDiagnosis: '智能分流' | '全局代理' | '直连网络';
+  globalIp?: string;
+  domesticIp?: string;
+}
+
 let dbOpenPromise: Promise<IDBDatabase | null> | null = null;
 
-function openOfflineDb(forceReopen = false): Promise<IDBDatabase | null> {
+export function openAppDB(forceReopen = false): Promise<IDBDatabase | null> {
   if (typeof window === 'undefined' || !('indexedDB' in window)) {
     return Promise.resolve(null);
   }
@@ -87,6 +105,7 @@ function openOfflineDb(forceReopen = false): Promise<IDBDatabase | null> {
       const req = window.indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
+        const tx = req.transaction;
         if (!db.objectStoreNames.contains(STORE_RESOURCE_PACKS)) {
           db.createObjectStore(STORE_RESOURCE_PACKS, { keyPath: 'id' });
         }
@@ -95,6 +114,32 @@ function openOfflineDb(forceReopen = false): Promise<IDBDatabase | null> {
         }
         if (!db.objectStoreNames.contains(STORE_USER_PROGRESS)) {
           db.createObjectStore(STORE_USER_PROGRESS, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(STORE_SPEED_TESTS)) {
+          db.createObjectStore(STORE_SPEED_TESTS, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(STORE_NOTES_WORKSPACE)) {
+          db.createObjectStore(STORE_NOTES_WORKSPACE, { keyPath: 'id' });
+        }
+        const notesStore = !db.objectStoreNames.contains(STORE_NOTES)
+          ? db.createObjectStore(STORE_NOTES, { keyPath: 'id' })
+          : tx?.objectStore(STORE_NOTES) || null;
+        if (notesStore) {
+          if (!notesStore.indexNames.contains('folderId')) {
+            notesStore.createIndex('folderId', 'folderId', { unique: false });
+          }
+          if (!notesStore.indexNames.contains('linkedDate')) {
+            notesStore.createIndex('linkedDate', 'linkedDate', { unique: false });
+          }
+          if (!notesStore.indexNames.contains('updatedAt')) {
+            notesStore.createIndex('updatedAt', 'updatedAt', { unique: false });
+          }
+        }
+        if (!db.objectStoreNames.contains(STORE_NOTE_FOLDERS)) {
+          db.createObjectStore(STORE_NOTE_FOLDERS, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(STORE_MARKET_QUOTES)) {
+          db.createObjectStore(STORE_MARKET_QUOTES, { keyPath: 'symbol' });
         }
       };
       req.onsuccess = () => {
@@ -128,7 +173,7 @@ function openOfflineDb(forceReopen = false): Promise<IDBDatabase | null> {
 
 async function withDbRetry<T>(fn: (db: IDBDatabase) => Promise<T>, fallback: T): Promise<T> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const db = await openOfflineDb(attempt > 0);
+    const db = await openAppDB(attempt > 0);
     if (!db) return fallback;
     try {
       return await fn(db);
@@ -1203,9 +1248,9 @@ export async function syncAndLoadOpinionsArchiveIdb(): Promise<OpinionsOfflineAr
 const OPINIONS_LS_FALLBACK_KEY = 'smartcal_opinions_json_fallback_v1';
 
 export const OPINIONS_JSON_PRIMARY_URL =
-  'https://raw.githubusercontent.com/joyousure/SimpleCalendar/data/opinions.json';
-export const OPINIONS_JSON_BACKUP_URL =
   'https://cdn.jsdelivr.net/gh/joyousure/SimpleCalendar@data/opinions.json';
+export const OPINIONS_JSON_BACKUP_URL =
+  'https://raw.githubusercontent.com/joyousure/SimpleCalendar/data/opinions.json';
 
 function saveOpinionsLocalStorageFallback(pack: OpinionsLiveCachePack): void {
   if (typeof localStorage === 'undefined') return;
@@ -1650,7 +1695,7 @@ export async function harvestLiveOpinionsIdb(
   ]);
 
   const hasExistingDomestic = (existingLive?.articles || []).some(
-    (a) => a.sourceId !== 'zaobao'
+    (a) => a.sourceId !== 'zaobao' && a.sourceId !== 'lifeweek'
   );
   const { nextState: plannedPageState, activePage: computedPage } =
     computeNextOpinionsPageState(savedPageState, force, hasExistingDomestic);
@@ -1673,6 +1718,7 @@ export async function harvestLiveOpinionsIdb(
     normalizeTitleKey,
     isYear2026OrLater,
     scrapeAllOpinionsConcurrent,
+    scrapeLifeweekJinaFallback,
     nativeFetchText,
     paragraphsToSafeCleanHtml,
   } = scraperMod;
@@ -1731,7 +1777,8 @@ export async function harvestLiveOpinionsIdb(
           const r = raw as Record<string, unknown>;
           const id = typeof r.id === 'string' ? r.id.trim().slice(0, 140) : '';
           const rawSourceId = typeof r.sourceId === 'string' ? r.sourceId.trim() : '';
-          if (!id || !OPINIONS_ALLOWED_SOURCES.has(rawSourceId as OpinionSourceId)) continue;
+          // Cloud JSON channel is exclusively responsible for zaobao & lifeweek
+          if (!id || (rawSourceId !== 'zaobao' && rawSourceId !== 'lifeweek')) continue;
           const sourceId = rawSourceId as OpinionSourceId;
           const sourceMeta = mod.OPINION_SOURCE_MAP[sourceId];
           const title = typeof r.title === 'string' ? r.title.trim() : '';
@@ -1761,7 +1808,8 @@ export async function harvestLiveOpinionsIdb(
             htmlParagraphs.length > rawParagraphs.length ? htmlParagraphs : rawParagraphs;
           const paragraphs = sanitizeOpinionParagraphsBySource(mergedRawParagraphs, sourceId);
           const safeCleanHtml =
-            paragraphs.length > 0 ? paragraphsToSafeCleanHtml(paragraphs) : undefined;
+            incomingCleanHtml ||
+            (paragraphs.length > 0 ? paragraphsToSafeCleanHtml(paragraphs) : undefined);
 
           const summary =
             typeof r.summary === 'string' && r.summary.trim()
@@ -1855,6 +1903,28 @@ export async function harvestLiveOpinionsIdb(
     nativeSettled.status === 'fulfilled'
       ? nativeSettled.value
       : { articles: [], channelStatuses: [] };
+
+  // Lifeweek fallback via r.jina.ai ONLY when Cloud JSON fails or lacks lifeweek articles (never hits lifeweek.com.cn directly)
+  const hasCloudOrCachedLifeweek =
+    cloudResult.articles.some((a) => a.sourceId === 'lifeweek') ||
+    (existingLive?.articles || []).filter((a) => a.sourceId === 'lifeweek').length >= 3;
+
+  if (!hasCloudOrCachedLifeweek && shouldRunNativeEngine) {
+    try {
+      const tJina = Date.now();
+      const lifeweekFallback = await scrapeLifeweekJinaFallback(knownFullUrlKeys);
+      if (lifeweekFallback.length > 0) {
+        nativeResult.articles.push(...lifeweekFallback);
+        nativeResult.channelStatuses.push({
+          sourceId: 'lifeweek',
+          sourceName: mod.OPINION_SOURCE_MAP.lifeweek.name,
+          ok: true,
+          fetchedCount: lifeweekFallback.length,
+          latencyMs: Date.now() - tJina,
+        });
+      }
+    } catch {}
+  }
 
   const anyEngineSucceeded =
     cloudResult.ok || nativeResult.articles.length > 0;
@@ -1975,8 +2045,9 @@ export async function harvestLiveOpinionsIdb(
       }
     }
 
-    // Put newly discovered non-duplicate articles at the top of the merged list
-    const mergedLive = Array.from(canonicalRecords.values()).sort((a, b) => {
+    // Put newly discovered non-duplicate articles at the top and enforce 360-article cap per source
+    const MAX_PER_SOURCE_CAP = 360;
+    const sortedMerged = Array.from(canonicalRecords.values()).sort((a, b) => {
       const aIsNew = newArrivalIdSet.has(a.id) ? 1 : 0;
       const bIsNew = newArrivalIdSet.has(b.id) ? 1 : 0;
       if (aIsNew !== bIsNew) return bIsNew - aIsNew;
@@ -1984,6 +2055,14 @@ export async function harvestLiveOpinionsIdb(
       if (dateCmp !== 0) return dateCmp;
       return (b.cachedAt || 0) - (a.cachedAt || 0);
     });
+    const perSourceCount = new Map<OpinionSourceId, number>();
+    const mergedLive: OpinionArticle[] = [];
+    for (const art of sortedMerged) {
+      const count = perSourceCount.get(art.sourceId) || 0;
+      if (count >= MAX_PER_SOURCE_CAP) continue;
+      perSourceCount.set(art.sourceId, count + 1);
+      mergedLive.push(art);
+    }
 
     const nowSyncedAt = Math.max(Date.now(), cloudResult.syncedAt || 0);
 
@@ -2055,7 +2134,12 @@ export async function fetchAndCacheOpinionDetailIdb(
 }> {
   const existingMap = await loadOpinionsFullTextsMapIdb();
   const cached = existingMap[article.id];
-  if (!forceRefresh && cached && cached.paragraphs.length >= 3) {
+  if (
+    !forceRefresh &&
+    ((cached && cached.paragraphs.length >= 2) ||
+      (article.paragraphs.length >= 2 && Boolean(article.cleanHtml)) ||
+      (article.sourceId === 'zaobao' && article.paragraphs.length >= 2))
+  ) {
     return { ok: true, fromCache: true, fullTextMap: existingMap };
   }
 
@@ -2971,3 +3055,67 @@ export function scheduleIdleOfflineDbPrewarm(): void {
     }, 1600);
   }
 }
+
+export async function saveSpeedTestRecordIdb(
+  record: SpeedTestHistoryRecord
+): Promise<boolean> {
+  return idbPut<SpeedTestHistoryRecord>(STORE_SPEED_TESTS, record);
+}
+
+export async function loadSpeedTestHistoryIdb(
+  limit = 20
+): Promise<SpeedTestHistoryRecord[]> {
+  const all = await idbGetAll<SpeedTestHistoryRecord>(STORE_SPEED_TESTS);
+  return all.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0)).slice(0, limit);
+}
+
+export async function loadEnergyPackIdb<T>(packId: string): Promise<T | null> {
+  const rec = await idbGet<ResourcePackRecord<T>>(STORE_RESOURCE_PACKS, packId);
+  return rec?.payload ?? null;
+}
+
+export async function saveEnergyPackIdb<T>(
+  packId: string,
+  version: string,
+  itemCount: number,
+  payload: T
+): Promise<boolean> {
+  return idbPut<ResourcePackRecord<T>>(STORE_RESOURCE_PACKS, {
+    id: packId,
+    version,
+    updatedAt: Date.now(),
+    itemCount,
+    payload,
+  });
+}
+
+export async function loadAllMarketQuotesStoreIdb<T>(): Promise<T[]> {
+  return idbGetAll<T>(STORE_MARKET_QUOTES);
+}
+
+export async function saveMarketQuotesBatchStoreIdb<T extends { symbol: string; price: number }>(
+  records: T[]
+): Promise<boolean> {
+  const valid = records.filter(
+    (r) => r && typeof r.symbol === 'string' && r.symbol.length > 0 && Number.isFinite(r.price) && r.price > 0
+  );
+  if (valid.length === 0) return false;
+  return withDbRetry<boolean>(
+    (db) =>
+      new Promise((resolve, reject) => {
+        try {
+          const tx = db.transaction(STORE_MARKET_QUOTES, 'readwrite');
+          const store = tx.objectStore(STORE_MARKET_QUOTES);
+          valid.forEach((rec) => store.put(rec));
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+          tx.onabort = () => resolve(false);
+        } catch (err) {
+          reject(err);
+        }
+      }),
+    false
+  );
+}
+
+

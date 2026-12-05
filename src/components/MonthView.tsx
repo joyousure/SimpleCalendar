@@ -40,7 +40,22 @@ import {
   Flame,
   ArrowRight,
   Calendar as CalendarIcon,
+  StickyNote,
+  Newspaper,
+  BellRing,
 } from 'lucide-react';
+import {
+  UnifiedNote,
+  SYSTEM_FOLDER_IDS,
+  getNotePreviewText,
+  loadAllNotesIdb,
+  getNoteColorConfig,
+} from '../utils/notesDb';
+import { OpinionArticle, OFFLINE_ARCHIVED_OPINIONS } from '../data/opinionsArchivePack';
+import {
+  syncAndLoadOpinionsArchiveIdb,
+  loadOpinionsLiveCacheIdb,
+} from '../utils/offlineDb';
 
 interface MonthViewProps {
   currentDate: Date;
@@ -61,6 +76,9 @@ interface MonthViewProps {
   onOpenCountdowns?: () => void;
   onStartFocusForTask?: (taskId: string) => void;
   onUpdateSettings?: (settings: AppSettings) => void;
+  onOpenNoteForDate?: (dateStr: string) => void;
+  onOpenNoteById?: (noteId: string) => void;
+  onOpenOpinionArticle?: (articleId: string) => void;
   onPrev?: () => void;
   onNext?: () => void;
 }
@@ -80,6 +98,9 @@ export const MonthView: React.FC<MonthViewProps> = ({
   onOpenAgenda,
   onOpenCountdowns,
   onStartFocusForTask,
+  onOpenNoteForDate,
+  onOpenNoteById,
+  onOpenOpinionArticle,
   onPrev,
   onNext,
 }) => {
@@ -109,16 +130,45 @@ export const MonthView: React.FC<MonthViewProps> = ({
   const [swipeDragX, setSwipeDragX] = useState(0);
   const [monthTransitionDir, setMonthTransitionDir] = useState<'next' | 'prev' | null>(null);
   const [scrollParallaxY, setScrollParallaxY] = useState(0);
+  const [allNotes, setAllNotes] = useState<UnifiedNote[]>([]);
+  const [allOpinions, setAllOpinions] = useState<OpinionArticle[]>(OFFLINE_ARCHIVED_OPINIONS);
 
   useEffect(() => {
+    let active = true;
+    const refreshNotes = async () => {
+      const list = await loadAllNotesIdb();
+      if (active) setAllNotes(list);
+    };
+    const refreshOpinions = async () => {
+      const [arch, live] = await Promise.all([
+        syncAndLoadOpinionsArchiveIdb(),
+        loadOpinionsLiveCacheIdb(),
+      ]);
+      if (!active) return;
+      const map = new Map<string, OpinionArticle>();
+      (arch?.articles || OFFLINE_ARCHIVED_OPINIONS).forEach((a) => map.set(a.id, a));
+      (live?.articles || []).forEach((a) => map.set(a.id, a));
+      setAllOpinions(Array.from(map.values()));
+    };
+    void refreshNotes();
+    void refreshOpinions();
+
     const handleWeatherUpdate = () => setWeatherRevision((prev) => prev + 1);
+    const handleNotesUpdated = () => void refreshNotes();
+    const handleLiveSync = () => {
+      handleWeatherUpdate();
+      void refreshOpinions();
+    };
     window.addEventListener('weather-updated', handleWeatherUpdate);
     window.addEventListener('holiday-cn-updated', handleWeatherUpdate);
-    window.addEventListener('app-live-sync', handleWeatherUpdate);
+    window.addEventListener('app-live-sync', handleLiveSync);
+    window.addEventListener('notes-updated', handleNotesUpdated);
     return () => {
+      active = false;
       window.removeEventListener('weather-updated', handleWeatherUpdate);
       window.removeEventListener('holiday-cn-updated', handleWeatherUpdate);
-      window.removeEventListener('app-live-sync', handleWeatherUpdate);
+      window.removeEventListener('app-live-sync', handleLiveSync);
+      window.removeEventListener('notes-updated', handleNotesUpdated);
     };
   }, []);
 
@@ -144,6 +194,48 @@ export const MonthView: React.FC<MonthViewProps> = ({
   const month = currentDate.getMonth();
   const selectedDateStr = toDateString(currentDate);
   const todayDate = useMemo(() => parseDate(todayStr), [todayStr]);
+
+  const notesByDate = useMemo(() => {
+    const map = new Map<string, UnifiedNote[]>();
+    for (const n of allNotes) {
+      if (n.archived || n.folderId === SYSTEM_FOLDER_IDS.TRASH || !n.linkedDate) continue;
+      const arr = map.get(n.linkedDate) || [];
+      arr.push(n);
+      map.set(n.linkedDate, arr);
+    }
+    map.forEach((arr, key) => {
+      arr.sort((a, b) => (a.pinned !== b.pinned ? (a.pinned ? -1 : 1) : b.updatedAt - a.updatedAt));
+      map.set(key, arr);
+    });
+    return map;
+  }, [allNotes]);
+
+  const reminderDateMap = useMemo(() => {
+    const map = new Map<string, UnifiedNote[]>();
+    for (const n of allNotes) {
+      if (n.archived || n.folderId === SYSTEM_FOLDER_IDS.TRASH || !n.reminderAt) continue;
+      const remDateStr = toDateString(new Date(n.reminderAt));
+      const keys = new Set<string>([remDateStr]);
+      if (n.linkedDate) keys.add(n.linkedDate);
+      keys.forEach((k) => {
+        const arr = map.get(k) || [];
+        arr.push(n);
+        map.set(k, arr);
+      });
+    }
+    return map;
+  }, [allNotes]);
+
+  const selectedDayNotes = useMemo(
+    () => notesByDate.get(selectedDateStr) || [],
+    [notesByDate, selectedDateStr]
+  );
+
+  const selectedDayOpinions = useMemo(() => {
+    return allOpinions
+      .filter((art) => (art.publishedAt || '').slice(0, 10) === selectedDateStr)
+      .slice(0, 6);
+  }, [allOpinions, selectedDateStr]);
 
   const monthGrid = useMemo(
     () => generateMonthGrid(year, month, settings.firstDayOfWeek),
@@ -642,6 +734,8 @@ export const MonthView: React.FC<MonthViewProps> = ({
               const firstTimeChip = firstTimedEvent?.startTime
                 ? formatTimeDisplay(firstTimedEvent.startTime, settings.use24HourFormat)
                 : null;
+              const hasDayNotes = (notesByDate.get(dateStr)?.length || 0) > 0;
+              const hasDayReminder = reminderDateMap.has(dateStr);
 
               return (
                 <button
@@ -661,11 +755,23 @@ export const MonthView: React.FC<MonthViewProps> = ({
                   } ${
                     !cell.isCurrentMonth && isMonthExpanded
                       ? 'opacity-40'
+                      : hasDayReminder && !isSelected
+                      ? 'bg-rose-500/[0.07] dark:bg-rose-400/[0.1] ring-1 ring-rose-400/35 dark:ring-rose-400/30 hover:bg-rose-500/[0.12]'
                       : isStatutoryOff && !isSelected
                       ? 'bg-amber-500/[0.06] dark:bg-amber-400/[0.08] hover:bg-amber-500/[0.11]'
                       : 'hover:bg-neutral-100/80 dark:hover:bg-neutral-800/60'
                   }`}
                 >
+                  {/* Top-left highlighted reminder indicator */}
+                  {hasDayReminder && (
+                    <span
+                      className="absolute top-0.5 start-0.5 sm:start-1 z-10 pointer-events-none inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-rose-500/15 dark:bg-rose-400/20 text-rose-600 dark:text-rose-300"
+                      title="含备忘录闹钟提醒"
+                    >
+                      <BellRing className="w-2.5 h-2.5" />
+                    </span>
+                  )}
+
                   {/* Top-right daily micro weather icon */}
                   {weather && (
                     <span
@@ -764,19 +870,53 @@ export const MonthView: React.FC<MonthViewProps> = ({
                     </>
                   )}
 
-                  {/* Event Time Chip or Dot Indicator */}
+                  {/* Event Time Chip & Note/Event Dot Indicators */}
                   {firstTimeChip ? (
-                    <span
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDateClick(dateStr);
-                      }}
-                      className="mt-1 px-1.5 py-[1px] rounded bg-[#E08A3C] dark:bg-amber-600 text-white text-[9px] font-mono tabular-nums font-bold leading-tight truncate max-w-full shadow-2xs"
-                    >
-                      {firstTimeChip}
-                    </span>
-                  ) : dayEvents.length > 0 && !isSelected ? (
-                    <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-[#689F38] dark:bg-emerald-400" />
+                    <div className="mt-1 flex items-center justify-center gap-1 max-w-full">
+                      <span
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDateClick(dateStr);
+                        }}
+                        className="px-1.5 py-[1px] rounded bg-[#E08A3C] dark:bg-amber-600 text-white text-[9px] font-mono tabular-nums font-bold leading-tight truncate max-w-full shadow-2xs"
+                      >
+                        {firstTimeChip}
+                      </span>
+                      {hasDayReminder ? (
+                        <span
+                          className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0 ring-2 ring-rose-400/35"
+                          title="含备忘录闹钟提醒"
+                        />
+                      ) : hasDayNotes ? (
+                        <span
+                          className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
+                          title="含备忘录"
+                        />
+                      ) : null}
+                    </div>
+                  ) : (dayEvents.length > 0 && !isSelected) || hasDayNotes || hasDayReminder ? (
+                    <div className="mt-1.5 flex items-center justify-center gap-1">
+                      {dayEvents.length > 0 && !isSelected && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#689F38] dark:bg-emerald-400" />
+                      )}
+                      {hasDayReminder ? (
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            isSelected
+                              ? 'bg-rose-300 ring-2 ring-white/90'
+                              : 'bg-rose-500 ring-2 ring-rose-400/35'
+                          }`}
+                          title="含备忘录闹钟提醒"
+                        />
+                      ) : hasDayNotes ? (
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            isSelected ? 'bg-amber-300 ring-1 ring-white/80' : 'bg-amber-500'
+                          }`}
+                          title="含备忘录"
+                        />
+                      ) : null}
+                    </div>
                   ) : null}
 
                   {/* Expanded month ISO week micro badge on Mondays */}
@@ -1196,6 +1336,157 @@ export const MonthView: React.FC<MonthViewProps> = ({
             </section>
           </div>
         </div>
+
+        {/* ==================== SECTION 3: 当日媒体评论 & 我的备忘录聚合卡片 ==================== */}
+        <section className="rounded-3xl bg-white/85 dark:bg-white/[0.06] backdrop-blur-2xl border border-white/85 dark:border-white/12 shadow-2xs p-4 sm:p-5 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-neutral-100/90 dark:border-white/10">
+            <div className="flex items-center gap-2 min-w-0">
+              <StickyNote className="w-4 h-4 text-amber-500 shrink-0" />
+              <h3 className="text-sm font-extrabold text-neutral-900 dark:text-neutral-100 truncate">
+                {isChinese ? `${selectedDateStr} · 备忘录与媒体评论` : `${selectedDateStr} · Notes & Opinions`}
+              </h3>
+            </div>
+            {onOpenNoteForDate && (
+              <button
+                type="button"
+                onClick={() => onOpenNoteForDate(selectedDateStr)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 text-xs font-bold transition-colors cursor-pointer shrink-0 active:scale-95"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>在此日期新建备忘录</span>
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+            {/* 我的备忘录 */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs font-bold text-neutral-500 dark:text-neutral-400 px-1">
+                <span className="flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                  我的备忘录
+                </span>
+                <span className="font-mono tabular-nums">{selectedDayNotes.length}</span>
+              </div>
+
+              {selectedDayNotes.length === 0 ? (
+                <div className="px-3.5 py-4 rounded-2xl bg-neutral-100/70 dark:bg-white/[0.04] text-xs text-neutral-400 dark:text-neutral-500 flex items-center justify-between gap-2">
+                  <span>该日期暂无关联备忘录</span>
+                  {onOpenNoteForDate && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenNoteForDate(selectedDateStr)}
+                      className="text-amber-600 dark:text-amber-400 font-bold hover:underline cursor-pointer shrink-0"
+                    >
+                      去记录 →
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {selectedDayNotes.map((note) => {
+                    const colorCfg = getNoteColorConfig(note.color);
+                    const reminderTimeText = note.reminderAt
+                      ? `${String(new Date(note.reminderAt).getHours()).padStart(2, '0')}:${String(
+                          new Date(note.reminderAt).getMinutes()
+                        ).padStart(2, '0')}`
+                      : null;
+                    return (
+                      <button
+                        key={note.id}
+                        type="button"
+                        onClick={() => onOpenNoteById?.(note.id)}
+                        className="w-full text-left px-3 py-2.5 rounded-2xl bg-neutral-100/75 dark:bg-white/[0.05] hover:bg-amber-500/10 dark:hover:bg-amber-500/15 transition-colors cursor-pointer space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 text-xs font-bold text-neutral-900 dark:text-neutral-100 truncate min-w-0">
+                            {note.color !== 'default' && (
+                              <span
+                                className="w-2.5 h-2.5 rounded-full border border-black/15 shrink-0"
+                                style={{ backgroundColor: colorCfg.swatchHex }}
+                              />
+                            )}
+                            <span className="truncate">{note.title || '无标题备忘录'}</span>
+                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {reminderTimeText && (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-rose-600 dark:text-rose-300 font-mono tabular-nums">
+                                <BellRing className="w-2.5 h-2.5" />
+                                {reminderTimeText}
+                              </span>
+                            )}
+                            {note.sourceArticle && (
+                              <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                                {note.sourceArticle.sourceName}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
+                          {getNotePreviewText(note) || '点击继续编辑'}
+                        </p>
+                        {note.labels.length > 0 && (
+                          <div className="flex flex-wrap gap-1 pt-0.5">
+                            {note.labels.slice(0, 3).map((lb) => (
+                              <span
+                                key={lb}
+                                className="text-[10px] font-medium text-neutral-500 dark:text-neutral-400"
+                              >
+                                #{lb}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* 媒体评论 */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs font-bold text-neutral-500 dark:text-neutral-400 px-1">
+                <span className="flex items-center gap-1.5">
+                  <Newspaper className="w-3.5 h-3.5 text-[#991B1B] dark:text-[#FCA5A5]" />
+                  媒体评论
+                </span>
+                <span className="font-mono tabular-nums">{selectedDayOpinions.length}</span>
+              </div>
+
+              {selectedDayOpinions.length === 0 ? (
+                <div className="px-3.5 py-4 rounded-2xl bg-neutral-100/70 dark:bg-white/[0.04] text-xs text-neutral-400 dark:text-neutral-500">
+                  当日暂无对应发布日期的已收录评论
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {selectedDayOpinions.map((art) => (
+                    <button
+                      key={art.id}
+                      type="button"
+                      onClick={() => onOpenOpinionArticle?.(art.id)}
+                      className="w-full text-left px-3 py-2.5 rounded-2xl bg-neutral-100/75 dark:bg-white/[0.05] hover:bg-stone-200/75 dark:hover:bg-white/[0.1] transition-colors cursor-pointer space-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-serif font-bold text-neutral-900 dark:text-neutral-100 truncate">
+                          {art.title}
+                        </span>
+                        <span className="text-[10px] font-bold text-[#991B1B] dark:text-[#FCA5A5] shrink-0">
+                          {art.sourceName}
+                        </span>
+                      </div>
+                      {art.summary && (
+                        <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
+                          {art.summary}
+                        </p>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
       </div>
 
     </div>

@@ -20,6 +20,7 @@ import {
   Trash2,
   ArrowUp,
   X,
+  StickyNote,
 } from 'lucide-react';
 import {
   OpinionArticle,
@@ -46,10 +47,13 @@ import {
   OpinionFullTextEntry,
 } from '../utils/offlineDb';
 import { saveFileToDevice, pickFileFromDevice } from '../utils/fileTransfer';
+import { createExcerptNoteFromArticle } from '../utils/notesDb';
 
 interface OpinionsHubPanelProps {
   closeButton: React.ReactNode;
   onToast: (msg: string) => void;
+  onJumpToNote?: (noteId: string) => void;
+  requestedArticleId?: { id: string; seq: number } | null;
 }
 
 type TierFilter = 'all' | 'offline_archive' | 'live_cache' | 'bookmarks';
@@ -285,6 +289,8 @@ function renderCleanHtmlNodes(
 export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
   closeButton,
   onToast,
+  onJumpToNote,
+  requestedArticleId = null,
 }) => {
   const [archivedArticles, setArchivedArticles] = useState<OpinionArticle[]>(OFFLINE_ARCHIVED_OPINIONS);
   const [livePack, setLivePack] = useState<OpinionsLiveCachePack | null>(null);
@@ -317,9 +323,12 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
   const [showChannelBoard, setShowChannelBoard] = useState(false);
   const [confirmClearCache, setConfirmClearCache] = useState(false);
   const [isBackupBusy, setIsBackupBusy] = useState(false);
+  const [excerptToast, setExcerptToast] = useState<{ noteId: string; text: string } | null>(null);
 
   const hydratedRef = useRef(false);
   const readerScrollRef = useRef<HTMLDivElement | null>(null);
+  const excerptToastTimerRef = useRef<number | null>(null);
+  const handledRequestedArticleSeqRef = useRef<number>(-1);
 
   // Persist reading typography preferences
   useEffect(() => {
@@ -546,6 +555,83 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
     },
     [hydrateArticleFullText]
   );
+
+  // Deep-link jump from Calendar or Note sourceArticle card
+  useEffect(() => {
+    if (!requestedArticleId || !requestedArticleId.id) return;
+    if (handledRequestedArticleSeqRef.current === requestedArticleId.seq) return;
+    const found = allArticles.find((a) => a.id === requestedArticleId.id);
+    if (found) {
+      handledRequestedArticleSeqRef.current = requestedArticleId.seq;
+      handleSelectArticle(found);
+    } else if (hydratedRef.current) {
+      // Even if filters/archive mismatch temporarily, set selectedArticleId & mobilePane
+      handledRequestedArticleSeqRef.current = requestedArticleId.seq;
+      setSelectedArticleId(requestedArticleId.id);
+      setMobilePane('reader');
+    }
+  }, [requestedArticleId, allArticles, handleSelectArticle]);
+
+  const handleExcerptToNote = useCallback(
+    async (art: OpinionArticle) => {
+      let selectedText = '';
+      try {
+        selectedText = window.getSelection()?.toString().trim() || '';
+      } catch {}
+
+      let excerptParagraphs: string[] = [];
+      if (selectedText) {
+        excerptParagraphs = selectedText
+          .split(/\n+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+      } else {
+        const htmlParas = art.cleanHtml ? cleanHtmlToParagraphs(art.cleanHtml) : [];
+        const baseParas = htmlParas.length > art.paragraphs.length ? htmlParas : art.paragraphs;
+        excerptParagraphs = baseParas
+          .map((p) => p.replace(/^##\s*/, '').replace(/^>\s*/, '').trim())
+          .filter((p) => p.length > 8)
+          .slice(0, 3);
+        if (excerptParagraphs.length === 0 && art.summary) {
+          excerptParagraphs = [art.summary];
+        }
+      }
+
+      const saved = await createExcerptNoteFromArticle({
+        articleId: art.id,
+        title: art.title,
+        sourceName: art.sourceName,
+        sourceUrl: art.sourceUrl || '',
+        excerptParagraphs,
+      });
+
+      const msg = selectedText
+        ? '已将选中摘录存入「研读摘录」'
+        : '已将核心段落摘录至「研读摘录」';
+
+      if (onJumpToNote) {
+        setExcerptToast({ noteId: saved.id, text: msg });
+        if (excerptToastTimerRef.current !== null) {
+          window.clearTimeout(excerptToastTimerRef.current);
+        }
+        excerptToastTimerRef.current = window.setTimeout(() => {
+          setExcerptToast(null);
+          excerptToastTimerRef.current = null;
+        }, 6500);
+      } else {
+        onToast(msg);
+      }
+    },
+    [onJumpToNote, onToast]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (excerptToastTimerRef.current !== null) {
+        window.clearTimeout(excerptToastTimerRef.current);
+      }
+    };
+  }, []);
 
   // Reset scroll cleanly when switching articles (full body renders directly from static JSON cache)
   useEffect(() => {
@@ -1491,6 +1577,17 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
 
                     <button
                       type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => void handleExcerptToNote(activeArticle)}
+                      title="将当前选中文字或核心段落摘录到备忘录「研读摘录」"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-lg border border-amber-500/40 bg-amber-500/12 text-amber-800 dark:text-amber-300 hover:bg-amber-500/20 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <StickyNote className="w-3.5 h-3.5" />
+                      <span>摘录到备忘录</span>
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => handleCopyArticle(activeArticle)}
                       className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border border-stone-200 dark:border-white/15 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
@@ -1915,6 +2012,43 @@ export const OpinionsHubPanel: React.FC<OpinionsHubPanelProps> = ({
           </div>
         </section>
       </div>
+
+      {/* Excerpt Created Toast with One-Click Jump to Editor */}
+      {excerptToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-[calc(88px+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-[120] w-[min(92vw,400px)] px-3.5 py-2.5 rounded-2xl bg-neutral-900/95 dark:bg-white/95 text-white dark:text-neutral-900 shadow-2xl border border-white/15 dark:border-black/10 flex items-center justify-between gap-2.5"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <StickyNote className="w-4 h-4 text-amber-400 dark:text-amber-600 shrink-0" />
+            <span className="text-xs font-semibold truncate">{excerptToast.text}</span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onJumpToNote && (
+              <button
+                type="button"
+                onClick={() => {
+                  const nid = excerptToast.noteId;
+                  setExcerptToast(null);
+                  onJumpToNote(nid);
+                }}
+                className="px-2.5 py-1 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-extrabold cursor-pointer active:scale-95 transition-transform"
+              >
+                立即编辑
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setExcerptToast(null)}
+              aria-label="关闭"
+              className="p-1 rounded-lg text-white/60 dark:text-neutral-500 hover:text-white dark:hover:text-neutral-900 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

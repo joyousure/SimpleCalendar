@@ -37,11 +37,16 @@ import {
 } from '../utils/financeService';
 import {
   LiveNetworkInfo,
+  SpeedTestNodeMode,
+  SpeedConnectivityNodeResult,
   fetchLiveNetworkInfo,
   loadCachedNetworkInfo,
   measureRealNetworkSpeed,
+  probeConnectivityMatrix,
 } from '../utils/liveDataSync';
+import { saveSpeedTestRecordIdb } from '../utils/offlineDb';
 import { BACK_PRIORITY, useSystemBackLayer } from '../utils/systemBack';
+import type { NoteOpenIntent } from '../utils/notesDb';
 
 const MarketAnalysisModal = lazy(() =>
   import('./MarketAnalysisModal').then((m) => ({ default: m.MarketAnalysisModal }))
@@ -54,6 +59,15 @@ const OpinionsHubPanel = lazy(() =>
 );
 const LifeGuidePanel = lazy(() =>
   import('./LifeGuidePanel').then((m) => ({ default: m.LifeGuidePanel }))
+);
+const MetalArbitrageTerminal = lazy(() =>
+  import('./MetalArbitrageTerminal').then((m) => ({ default: m.MetalArbitrageTerminal }))
+);
+const AppleNotesWorkspace = lazy(() =>
+  import('./AppleNotesWorkspace').then((m) => ({ default: m.AppleNotesWorkspace }))
+);
+const EnergyMarketPanel = lazy(() =>
+  import('./EnergyMarketPanel').then((m) => ({ default: m.EnergyMarketPanel }))
 );
 import { saveFileToDevice } from '../utils/fileTransfer';
 import {
@@ -90,7 +104,6 @@ import {
   Copy,
   Check,
   TrendingUp,
-  Plus,
 } from 'lucide-react';
 import {
   LoanMethod,
@@ -136,7 +149,12 @@ interface ToolsViewProps {
   onOpenWeather: () => void;
   onNavigateToCalendar: () => void;
   onOpenSettings: () => void;
-  requestedSubTab?: { tab: ToolSubTab; seq: number } | null;
+  requestedSubTab?: {
+    tab: ToolSubTab;
+    seq: number;
+    noteIntent?: NoteOpenIntent;
+    articleId?: string;
+  } | null;
   toolsResetSeq?: number;
 }
 
@@ -167,16 +185,6 @@ interface AccountingRecord {
   note: string;
 }
 
-interface MemoItem {
-  id: string;
-  title: string;
-  content: string;
-  isPinned: boolean;
-  color: string;
-  date: string;
-  tags: string[];
-}
-
 export const ToolsView: React.FC<ToolsViewProps> = ({
   settings,
   countdowns = [],
@@ -195,6 +203,17 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   const [activeTab, setActiveTab] = useState<ToolSubTab>(() => requestedSubTab?.tab || 'stocks');
   const [viewMode, setViewMode] = useState<'hub' | 'detail'>(() => (requestedSubTab?.tab ? 'detail' : 'hub'));
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [notesInitialIntent, setNotesInitialIntent] = useState<NoteOpenIntent | null>(
+    () => requestedSubTab?.noteIntent || null
+  );
+  const [opinionsRequestedArticle, setOpinionsRequestedArticle] = useState<{
+    id: string;
+    seq: number;
+  } | null>(() =>
+    requestedSubTab?.articleId
+      ? { id: requestedSubTab.articleId, seq: requestedSubTab.seq }
+      : null
+  );
 
   const openToolDetail = useCallback((tab: ToolSubTab) => {
     runSharedTransition(
@@ -217,6 +236,12 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
 
   useEffect(() => {
     if (requestedSubTab?.tab) {
+      if (requestedSubTab.noteIntent) {
+        setNotesInitialIntent(requestedSubTab.noteIntent);
+      }
+      if (requestedSubTab.articleId) {
+        setOpinionsRequestedArticle({ id: requestedSubTab.articleId, seq: requestedSubTab.seq });
+      }
       openToolDetail(requestedSubTab.tab);
     }
   }, [requestedSubTab, openToolDetail]);
@@ -254,6 +279,15 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   const [marketCategoryTab, setMarketCategoryTab] = useState<MarketCategory>('index');
   const [marketRegionTab, setMarketRegionTab] = useState<MarketRegion>('cn');
   const [isStockRefreshing, setIsStockRefreshing] = useState(false);
+  const [isEnergySyncing, setIsEnergySyncing] = useState(false);
+  const [isEnergyOverlayOpen, setIsEnergyOverlayOpen] = useState(false);
+  const [energyRefreshSeq, setEnergyRefreshSeq] = useState(0);
+  const [lastEnergyUpdateTime, setLastEnergyUpdateTime] = useState<string>('');
+  useEffect(() => {
+    if (viewMode !== 'detail' || activeTab !== 'stocks' || marketCategoryTab !== 'energy') {
+      setIsEnergyOverlayOpen(false);
+    }
+  }, [viewMode, activeTab, marketCategoryTab]);
   const [isGlobalSyncing, setIsGlobalSyncing] = useState(false);
   const [lastStockUpdateTime, setLastStockUpdateTime] = useState<string>(() => {
     const cached = loadCachedMarketQuotes();
@@ -285,6 +319,10 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   }, [showToast, ui.toolToastMarketsSynced]);
 
   const handleRefreshStockMarket = () => {
+    if (marketCategoryTab === 'energy') {
+      setEnergyRefreshSeq((seq) => seq + 1);
+      return;
+    }
     refreshLiveMarkets(true);
   };
 
@@ -479,7 +517,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     } else if (activeTab === 'travel') {
       fetchLiveTravelSync(false).then(setTravelSync);
     } else if (activeTab === 'speedtest') {
-      fetchLiveNetworkInfo().then(setNetInfo);
+      refreshDualExitNetInfo();
     }
   }, [activeTab, refreshLiveMarkets, refreshBenchmarkRates, refreshLiveMacro]);
 
@@ -492,8 +530,12 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     return () => clearInterval(timer);
   }, [activeTab, refreshLiveMarkets]);
 
-  const energyQuotes = useMemo(() => liveQuotes.filter((q) => q.category === 'energy'), [liveQuotes]);
-  const metalsQuotes = useMemo(() => liveQuotes.filter((q) => q.category === 'metal'), [liveQuotes]);
+  const handleEnergySyncMetaChange = useCallback((syncing: boolean, updatedAt?: string) => {
+    setIsEnergySyncing(syncing);
+    if (updatedAt) {
+      setLastEnergyUpdateTime(updatedAt);
+    }
+  }, []);
 
   // -------------------------------------------------------------
   // Tool 3: 💰 存贷测算 (商业/公积金/组合贷 + LPR基点 + 提前还贷 + 明细导出 + 复利/定存)
@@ -2048,9 +2090,11 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   };
 
   // -------------------------------------------------------------
-  // Tool 7: ⚡ 网络测速 (真实全双工测速 + 公网节点实时识别)
+  // Tool 7: ⚡ 网络测速 (W3C Fetch 合规 + 双出口异步探测 + 严格 AbortController 熔断)
   // -------------------------------------------------------------
   const [netInfo, setNetInfo] = useState<LiveNetworkInfo>(() => loadCachedNetworkInfo());
+  const [speedNodeMode, setSpeedNodeMode] = useState<SpeedTestNodeMode>('auto');
+  const [connectivityMatrix, setConnectivityMatrix] = useState<SpeedConnectivityNodeResult[]>([]);
   const [isSpeedTesting, setIsSpeedTesting] = useState(false);
   const [speedProgress, setSpeedProgress] = useState(100);
   const [speedPhase, setSpeedPhase] = useState<'idle' | 'ping' | 'download' | 'upload' | 'done'>('idle');
@@ -2064,12 +2108,78 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     statusGrade: '--',
   });
 
-  useEffect(() => {
-    fetchLiveNetworkInfo().then(setNetInfo);
+  const speedAbortCtrlRef = useRef<AbortController | null>(null);
+  const netInfoAbortCtrlRef = useRef<AbortController | null>(null);
+
+  const refreshDualExitNetInfo = useCallback(() => {
+    netInfoAbortCtrlRef.current?.abort();
+    const ctrl = new AbortController();
+    netInfoAbortCtrlRef.current = ctrl;
+    void fetchLiveNetworkInfo(ctrl.signal, (partial) => {
+      if (!ctrl.signal.aborted) {
+        setNetInfo(partial);
+      }
+    }).then((finalInfo) => {
+      if (!ctrl.signal.aborted) {
+        setNetInfo(finalInfo);
+      }
+    });
+    void probeConnectivityMatrix(ctrl.signal).then((nodes) => {
+      if (!ctrl.signal.aborted) {
+        setConnectivityMatrix(nodes);
+      }
+    });
   }, []);
+
+  const abortAllSpeedRequests = useCallback(() => {
+    if (speedAbortCtrlRef.current) {
+      speedAbortCtrlRef.current.abort();
+      speedAbortCtrlRef.current = null;
+    }
+    if (netInfoAbortCtrlRef.current) {
+      netInfoAbortCtrlRef.current.abort();
+      netInfoAbortCtrlRef.current = null;
+    }
+    setIsSpeedTesting(false);
+    setSpeedPhase((prev) => (prev === 'done' ? 'done' : 'idle'));
+  }, []);
+
+  const handleSwitchSpeedNodeMode = useCallback(
+    (nextMode: SpeedTestNodeMode) => {
+      if (speedAbortCtrlRef.current) {
+        speedAbortCtrlRef.current.abort();
+        speedAbortCtrlRef.current = null;
+      }
+      setIsSpeedTesting(false);
+      setSpeedPhase('idle');
+      setSpeedNodeMode(nextMode);
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (activeTab !== 'speedtest' || viewMode !== 'detail') {
+      abortAllSpeedRequests();
+      return;
+    }
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        abortAllSpeedRequests();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      abortAllSpeedRequests();
+    };
+  }, [activeTab, viewMode, abortAllSpeedRequests]);
 
   const runSpeedTest = async () => {
     if (isSpeedTesting) return;
+    speedAbortCtrlRef.current?.abort();
+    const ctrl = new AbortController();
+    speedAbortCtrlRef.current = ctrl;
+
     setIsSpeedTesting(true);
     setSpeedProgress(12);
     setSpeedPhase('ping');
@@ -2083,24 +2193,49 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
       statusGrade: '--',
     }));
 
-    fetchLiveNetworkInfo().then(setNetInfo);
+    let latestNetInfo = netInfo;
+    void fetchLiveNetworkInfo(ctrl.signal, (partial) => {
+      if (!ctrl.signal.aborted) {
+        latestNetInfo = partial;
+        setNetInfo(partial);
+      }
+    }).then((finalInfo) => {
+      if (!ctrl.signal.aborted) {
+        latestNetInfo = finalInfo;
+        setNetInfo(finalInfo);
+      }
+    });
 
     try {
-      const result = await measureRealNetworkSpeed((phase, valueMbps, pingMs, jitterMs) => {
-        setSpeedPhase(phase);
-        if (phase === 'ping') {
-          setSpeedProgress(30);
-          setSpeedMetrics((prev) => ({ ...prev, ping: pingMs, jitter: jitterMs }));
-        } else if (phase === 'download') {
-          setSpeedProgress(68);
-          setLiveGaugeMbps(valueMbps);
-          setSpeedMetrics((prev) => ({ ...prev, download: valueMbps, ping: pingMs, jitter: jitterMs }));
-        } else if (phase === 'upload') {
-          setSpeedProgress(95);
-          setLiveGaugeMbps(valueMbps);
-          setSpeedMetrics((prev) => ({ ...prev, upload: valueMbps }));
+      const result = await measureRealNetworkSpeed(
+        (phase, valueMbps, pingMs, jitterMs) => {
+          if (ctrl.signal.aborted) return;
+          setSpeedPhase(phase);
+          if (phase === 'ping') {
+            setSpeedProgress(30);
+            setSpeedMetrics((prev) => ({ ...prev, ping: pingMs, jitter: jitterMs }));
+          } else if (phase === 'download') {
+            setSpeedProgress(68);
+            setLiveGaugeMbps(valueMbps);
+            setSpeedMetrics((prev) => ({ ...prev, download: valueMbps, ping: pingMs, jitter: jitterMs }));
+          } else if (phase === 'upload') {
+            setSpeedProgress(95);
+            setLiveGaugeMbps(valueMbps);
+            setSpeedMetrics((prev) => ({ ...prev, upload: valueMbps }));
+          }
+        },
+        {
+          signal: ctrl.signal,
+          nodeMode: speedNodeMode,
+          onMatrixUpdate: (nodes) => {
+            if (!ctrl.signal.aborted) {
+              setConnectivityMatrix(nodes);
+            }
+          },
         }
-      });
+      );
+
+      if (ctrl.signal.aborted) return;
 
       const grade =
         result.downloadMbps >= 1000
@@ -2123,8 +2258,29 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
       setLiveGaugeMbps(result.downloadMbps);
       setSpeedProgress(100);
       setSpeedPhase('done');
+
+      void saveSpeedTestRecordIdb({
+        id: `st_${Date.now()}`,
+        timestamp: Date.now(),
+        nodeMode: speedNodeMode,
+        downloadMbps: result.downloadMbps,
+        uploadMbps: result.uploadMbps,
+        pingMs: result.pingMs,
+        jitterMs: result.jitterMs,
+        routeDiagnosis: latestNetInfo.routeDiagnosis || '直连网络',
+        globalIp: latestNetInfo.globalIp,
+        domesticIp: latestNetInfo.domesticIp,
+      });
+
       showToast(ui.toolTabSpeedtest);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
     } finally {
+      if (speedAbortCtrlRef.current === ctrl) {
+        speedAbortCtrlRef.current = null;
+      }
       setIsSpeedTesting(false);
     }
   };
@@ -2302,43 +2458,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     }
   })();
 
-  // -------------------------------------------------------------
-  // Tool 10: 📝 备忘录 (Memos)
-  // -------------------------------------------------------------
-  const [memoList, setMemoList] = useState<MemoItem[]>(() => {
-    const saved = readStorageJson<MemoItem[]>(
-      'tools_memos_v1',
-      (val): val is MemoItem[] => Array.isArray(val)
-    );
-    return saved || [];
-  });
-
-  useEffect(() => {
-    writeStorageJson('tools_memos_v1', memoList);
-  }, [memoList]);
-  const [newMemoTitle, setNewMemoTitle] = useState('');
-  const [newMemoContent, setNewMemoContent] = useState('');
-  const memoTitleInputRef = useRef<HTMLInputElement | null>(null);
-
-  const handleAddMemo = () => {
-    if (!newMemoTitle.trim() && !newMemoContent.trim()) {
-      showToast(ui.toolToastMemoTitleReq);
-      return;
-    }
-    const newMemo: MemoItem = {
-      id: `memo-${Date.now()}`,
-      title: newMemoTitle.trim() || ui.toolTabMemos,
-      content: newMemoContent.trim(),
-      isPinned: false,
-      color: 'bg-emerald-500/10 border-emerald-500/30',
-      date: todayStr,
-      tags: [],
-    };
-    setMemoList([newMemo, ...memoList]);
-    setNewMemoTitle('');
-    setNewMemoContent('');
-    showToast(ui.toolToastMemoAdded);
-  };
+  // Tool 10 (备忘录) now powered by AppleNotesWorkspace (auto-migrates tools_memos_v1)
 
   // 12 Tools ordered logically: Market & Finance Suite -> Commentary, Life Guide, Time, Notes & Utilities
   const allToolTiles = useMemo(
@@ -2359,13 +2479,21 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     [ui]
   );
 
-  const stocksSyncActive = isStockRefreshing || isGlobalSyncing;
+  const stocksSyncActive =
+    (marketCategoryTab === 'energy' ? isEnergySyncing : isStockRefreshing) || isGlobalSyncing;
+
+  const suppressToolCloseDataBack =
+    activeTab === 'stocks' && marketCategoryTab === 'energy' && isEnergyOverlayOpen;
 
   const toolCloseBtn = (
     <button
       type="button"
-      onClick={closeToolDetail}
-      aria-label={t.backButton}
+      data-back={suppressToolCloseDataBack ? undefined : 'true'}
+      onClick={() => {
+        abortAllSpeedRequests();
+        closeToolDetail();
+      }}
+      aria-label="返回"
       title={t.backButton}
       className="w-9 h-9 rounded-xl bg-neutral-100/90 dark:bg-white/[0.08] hover:bg-neutral-200/80 dark:hover:bg-white/15 border border-neutral-200/70 dark:border-white/12 text-neutral-600 dark:text-neutral-300 hover:text-neutral-950 dark:hover:text-white flex items-center justify-center transition-all active:scale-95 cursor-pointer shrink-0"
     >
@@ -2424,6 +2552,8 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
             className={`min-h-0 overflow-hidden flex flex-col bg-white/85 dark:bg-white/[0.06] backdrop-blur-2xl border border-white/85 dark:border-white/12 shadow-xs ${
               isOpinionsDetail
                 ? 'flex-1 justify-between rounded-3xl p-2.5 sm:p-4 lg:p-5'
+                : activeTab === 'notes'
+                ? 'flex-1 justify-between rounded-3xl p-0'
                 : activeTab === 'macro'
                 ? 'flex-1 justify-between lg:max-h-[min(860px,100%)] lg:my-auto rounded-2xl sm:rounded-3xl p-2 sm:p-3.5 lg:p-4 [@media(max-height:560px)]:p-1.5'
                 : 'flex-1 justify-between rounded-3xl p-2.5 sm:p-4 lg:p-5 [@media(max-height:560px)]:p-2'
@@ -2458,7 +2588,10 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
 
               <div className="flex items-center gap-2 shrink-0">
                 <span className="text-[11px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400 font-semibold">
-                  {ui.toolLastUpdated} {lastStockUpdateTime}
+                  {ui.toolLastUpdated}{' '}
+                  {marketCategoryTab === 'energy' && lastEnergyUpdateTime
+                    ? lastEnergyUpdateTime
+                    : lastStockUpdateTime}
                 </span>
                 {toolCloseBtn}
               </div>
@@ -2534,18 +2667,44 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               </div>
             )}
 
-            {/* Clean Stacked Quote Cards */}
+            {/* Clean Stacked Quote Cards / Energy Pro Panel / Cross-Market Metal Arbitrage Terminal */}
+            {marketCategoryTab === 'metal' ? (
+              <div className="flex-1 min-h-0 overflow-y-auto py-0.5 pb-1 pe-0.5">
+                <Suspense
+                  fallback={
+                    <div className="py-12 text-center text-xs text-neutral-400">
+                      正在加载双锚金属套利终端...
+                    </div>
+                  }
+                >
+                  <MetalArbitrageTerminal />
+                </Suspense>
+              </div>
+            ) : marketCategoryTab === 'energy' ? (
+              <Suspense
+                fallback={
+                  <div className="flex-1 flex items-center justify-center text-xs text-neutral-400">
+                    正在加载能源现货与期货行情...
+                  </div>
+                }
+              >
+                <EnergyMarketPanel
+                  language={settings.language}
+                  refreshTrigger={energyRefreshSeq}
+                  onSyncMetaChange={handleEnergySyncMetaChange}
+                  onOverlayVisibilityChange={setIsEnergyOverlayOpen}
+                  onToast={showToast}
+                />
+              </Suspense>
+            ) : (
             <div className="flex-1 min-h-0 overflow-y-auto space-y-2.5 py-0.5 pb-1 pe-0.5">
-              {(marketCategoryTab === 'index'
-                ? liveQuotes.filter(
-                    (q) =>
-                      q.category === 'index' &&
-                      ((q.region || 'cn') === marketRegionTab || Boolean(q.regions?.includes(marketRegionTab)))
-                  )
-                : marketCategoryTab === 'energy'
-                ? energyQuotes
-                : metalsQuotes
-              ).map((item) => {
+              {liveQuotes
+                .filter(
+                  (q) =>
+                    q.category === 'index' &&
+                    ((q.region || 'cn') === marketRegionTab || Boolean(q.regions?.includes(marketRegionTab)))
+                )
+                .map((item) => {
                 const isUp = item.change >= 0;
                 const trendTheme = getMarketTrendTheme(settings.language, isUp);
                 const isUsdCommodity = item.category === 'energy' || item.category === 'metal';
@@ -2670,6 +2829,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                 );
               })}
             </div>
+            )}
           </div>
         )}
 
@@ -5344,7 +5504,29 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                 </p>
               </div>
 
-              <div className="flex items-center gap-2.5 shrink-0">
+              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                <div className="flex items-center p-0.5 rounded-lg bg-neutral-100 dark:bg-neutral-800 border border-neutral-200/70 dark:border-neutral-700/70 text-[10px]">
+                  {(
+                    [
+                      { id: 'auto', label: '智能' },
+                      { id: 'cn', label: '国内' },
+                      { id: 'global', label: '国际' },
+                    ] as const
+                  ).map((n) => (
+                    <button
+                      key={n.id}
+                      type="button"
+                      onClick={() => handleSwitchSpeedNodeMode(n.id)}
+                      className={`px-1.5 sm:px-2 py-0.5 rounded-md font-bold transition-colors cursor-pointer ${
+                        speedNodeMode === n.id
+                          ? 'bg-white dark:bg-neutral-700 text-cyan-600 dark:text-cyan-400 shadow-2xs'
+                          : 'text-neutral-500 dark:text-neutral-400'
+                      }`}
+                    >
+                      {n.label}
+                    </button>
+                  ))}
+                </div>
                 <span
                   className={`text-xs font-bold shrink-0 tabular-nums ${
                     isSpeedTesting
@@ -5669,7 +5851,16 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                               <span className="text-[9.5px] sm:text-[10px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400">
                                 {activeMbps > 0 ? `${(activeMbps / 8).toFixed(1)} MB/s` : '0.0 MB/s'}
                               </span>
-                              {!isSpeedTesting && (
+                              {isSpeedTesting ? (
+                                <button
+                                  type="button"
+                                  onClick={abortAllSpeedRequests}
+                                  className="px-2 py-0.5 rounded-full bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-400 text-[10px] font-bold transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
+                                >
+                                  <X className="w-2.5 h-2.5" />
+                                  <span>停止</span>
+                                </button>
+                              ) : (
                                 <button
                                   type="button"
                                   onClick={runSpeedTest}
@@ -5745,22 +5936,58 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               );
             })()}
 
-            {/* Diagnostic Information Grid (No IPv6, Real Client IP & ISP & DNS Exit) */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 p-2.5 rounded-2xl bg-neutral-50/85 dark:bg-neutral-800/60 border border-neutral-200/65 dark:border-neutral-700/65 text-[11px] shrink-0">
-              <div className="flex items-center gap-1.5 truncate">
-                <span className="text-neutral-400 shrink-0">{ui.toolSpeedIpv4}:</span>
-                <span className="font-mono tabular-nums font-bold text-neutral-800 dark:text-neutral-200 truncate">
-                  {netInfo.ip}
+            {/* Diagnostic Information Grid (Dual-Exit IP, ISP, DNS Exit, Route Diagnosis Badge & Node Matrix) */}
+            <div className="p-2.5 rounded-2xl bg-neutral-50/85 dark:bg-neutral-800/60 border border-neutral-200/65 dark:border-neutral-700/65 text-[11px] shrink-0 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-3 gap-y-1 flex-1 min-w-0">
+                  <div className="flex items-center gap-1.5 truncate">
+                    <span className="text-neutral-400 shrink-0">{ui.toolSpeedIpv4}:</span>
+                    <span className="font-mono tabular-nums font-bold text-neutral-800 dark:text-neutral-200 truncate">
+                      {netInfo.domesticIp && netInfo.globalIp && netInfo.domesticIp !== netInfo.globalIp
+                        ? `${netInfo.domesticIp} / ${netInfo.globalIp}`
+                        : netInfo.ip}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 truncate">
+                    <span className="text-neutral-400 shrink-0">{ui.toolSpeedIsp}:</span>
+                    <span className="font-bold text-neutral-800 dark:text-neutral-200 truncate">{netInfo.asn}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 truncate">
+                    <span className="text-neutral-400 shrink-0">{ui.toolSpeedDnsExit}:</span>
+                    <span className="text-neutral-800 dark:text-neutral-200 truncate">{netInfo.dnsExit}</span>
+                  </div>
+                </div>
+
+                {/* 右上角分流诊断徽章 */}
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 border whitespace-nowrap ${
+                    netInfo.routeDiagnosis === '智能分流'
+                      ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                      : netInfo.routeDiagnosis === '全局代理'
+                      ? 'bg-sky-500/12 text-sky-600 dark:text-sky-400 border-sky-500/30'
+                      : 'bg-neutral-200/70 dark:bg-neutral-700/70 text-neutral-700 dark:text-neutral-200 border-neutral-300/70 dark:border-neutral-600/70'
+                  }`}
+                >
+                  {netInfo.routeDiagnosis || '直连网络'}
                 </span>
               </div>
-              <div className="flex items-center gap-1.5 truncate">
-                <span className="text-neutral-400 shrink-0">{ui.toolSpeedIsp}:</span>
-                <span className="font-bold text-neutral-800 dark:text-neutral-200 truncate">{netInfo.asn}</span>
-              </div>
-              <div className="flex items-center gap-1.5 truncate">
-                <span className="text-neutral-400 shrink-0">{ui.toolSpeedDnsExit}:</span>
-                <span className="text-neutral-800 dark:text-neutral-200 truncate">{netInfo.dnsExit}</span>
-              </div>
+
+              {connectivityMatrix.length > 0 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pt-1 border-t border-neutral-200/50 dark:border-neutral-700/50 text-[10px] tabular-nums">
+                  {connectivityMatrix.map((node) => (
+                    <span
+                      key={node.id}
+                      className={`shrink-0 whitespace-nowrap font-medium ${
+                        node.ok
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-500 dark:text-rose-400'
+                      }`}
+                    >
+                      {node.label} {node.ok && node.latencyMs !== null ? `${node.latencyMs}ms` : '超时'}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -6120,123 +6347,29 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           </div>
         )}
 
-        {/* ================= TAB 10: 📝 备忘录 ================= */}
+        {/* ================= TAB 10: 📝 备忘录 (对标 iOS 27 Apple Notes) ================= */}
         {activeTab === 'notes' && (
-          <div className="h-full flex flex-col justify-between overflow-hidden gap-2.5">
-            <div className="border-b border-neutral-100 dark:border-neutral-800 pb-2 shrink-0 flex items-center justify-between gap-2">
-              <h2 className="text-base font-black text-neutral-900 dark:text-neutral-100 flex items-center gap-2 truncate">
-                <FileText className="w-4 h-4 text-amber-500 shrink-0" />
-                <span className="truncate">{ui.toolTabMemos}</span>
-              </h2>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (newMemoTitle.trim() || newMemoContent.trim()) {
-                      handleAddMemo();
-                    } else {
-                      memoTitleInputRef.current?.focus();
-                      showToast(ui.toolToastMemoTitleReq);
-                    }
-                  }}
-                  aria-label={t.addCountdown}
-                  title={t.addCountdown}
-                  className="w-8 h-8 rounded-xl bg-neutral-100/90 dark:bg-white/[0.08] hover:bg-neutral-200/80 dark:hover:bg-white/15 border border-neutral-200/70 dark:border-white/12 text-neutral-700 dark:text-neutral-200 flex items-center justify-center transition-all active:scale-95 cursor-pointer shrink-0"
-                >
-                  <Plus className="w-4 h-4 stroke-[2.2]" />
-                </button>
-                {toolCloseBtn}
-              </div>
-            </div>
-
-            <div className="flex-1 min-h-0 overflow-y-auto grid grid-cols-1 lg:grid-cols-3 gap-3 py-1 pb-1 pe-0.5 content-start">
-              {/* Input */}
-              <div className="p-3 rounded-2xl bg-neutral-50/80 dark:bg-neutral-800/60 border border-neutral-200/60 dark:border-neutral-700/60 space-y-2 h-fit">
-                <input
-                  ref={memoTitleInputRef}
-                  type="text"
-                  placeholder={ui.toolMemosTitlePlaceholder}
-                  value={newMemoTitle}
-                  onChange={(e) => setNewMemoTitle(e.target.value)}
-                  className="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-neutral-700 border border-neutral-200 dark:border-neutral-600 text-neutral-900 dark:text-neutral-100 text-xs font-bold focus:outline-none focus:border-amber-500"
-                />
-                <textarea
-                  placeholder={ui.toolMemosContentPlaceholder}
-                  value={newMemoContent}
-                  onChange={(e) => setNewMemoContent(e.target.value)}
-                  rows={3}
-                  className="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-neutral-700 border border-neutral-200 dark:border-neutral-600 text-neutral-900 dark:text-neutral-100 text-xs resize-none focus:outline-none focus:border-amber-500"
-                />
-                <div className="flex justify-end pt-0.5">
-                  <span className="text-[11px] text-neutral-400 font-mono tabular-nums">
-                    {memoList.length}{isChinese ? ui.toolMemosCountSuffix : ` ${ui.toolMemosCountSuffix}`}
-                  </span>
+          <div className="h-full flex flex-col overflow-hidden">
+            <Suspense
+              fallback={
+                <div className="h-full flex items-center justify-center text-xs text-neutral-400">
+                  正在加载备忘录工作区...
                 </div>
-              </div>
-
-              {/* List */}
-              <div className="lg:col-span-2 space-y-2 overflow-y-auto min-h-[140px]">
-                {memoList.length === 0 ? (
-                  <div className="p-6 text-center text-xs text-neutral-400">{ui.toolMemosEmpty}</div>
-                ) : (
-                  memoList.map((memo) => (
-                    <div
-                      key={memo.id}
-                      className={`p-3 rounded-2xl border ${memo.color} flex flex-col justify-between space-y-1`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-xs text-neutral-900 dark:text-neutral-100">{memo.title}</span>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onUpdateEvent({
-                                id: `evt-memo-${Date.now()}`,
-                                title: `📝 ${memo.title}`,
-                                startDate: todayStr,
-                                endDate: todayStr,
-                                isAllDay: true,
-                                categoryId: 'default',
-                                recurrence: 'none',
-                                reminder: 'none',
-                                description: memo.content,
-                                createdAt: Date.now(),
-                                updatedAt: Date.now(),
-                              });
-                              showToast(ui.toolToastMemoAdded);
-                            }}
-                            className="text-[10px] text-blue-600 hover:underline font-bold cursor-pointer"
-                          >
-                            {ui.toolTravelAddScheduleBtn}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const prevMemos = memoList;
-                              setMemoList(prevMemos.filter((m) => m.id !== memo.id));
-                              window.dispatchEvent(
-                                new CustomEvent('app-push-undo', {
-                                  detail: {
-                                    label: `${ui.undoActionDelete}: ${memo.title}`,
-                                    restore: () => setMemoList(prevMemos),
-                                  },
-                                })
-                              );
-                            }}
-                            className="text-neutral-400 hover:text-rose-500 cursor-pointer"
-                            aria-label={t.deleteEvent}
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
-                      </div>
-                      <p className="text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed">{memo.content}</p>
-                      <div className="text-[9px] text-neutral-400 font-mono">{memo.date}</div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
+              }
+            >
+              <AppleNotesWorkspace
+                settings={settings}
+                embedded
+                onClose={closeToolDetail}
+                onAddScheduleEvent={onUpdateEvent}
+                headerTitle={ui.toolTabMemos}
+                initialIntent={notesInitialIntent}
+                onOpenArticle={(articleId) => {
+                  setOpinionsRequestedArticle({ id: articleId, seq: Date.now() });
+                  setActiveTab('opinions');
+                }}
+              />
+            </Suspense>
           </div>
         )}
         {/* ================= TAB 11: 📰 观点荟萃 ================= */}
@@ -6248,7 +6381,15 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               </div>
             }
           >
-            <OpinionsHubPanel closeButton={toolCloseBtn} onToast={showToast} />
+            <OpinionsHubPanel
+              closeButton={toolCloseBtn}
+              onToast={showToast}
+              requestedArticleId={opinionsRequestedArticle}
+              onJumpToNote={(noteId) => {
+                setNotesInitialIntent({ type: 'edit', noteId, seq: Date.now() });
+                setActiveTab('notes');
+              }}
+            />
           </Suspense>
         )}
         {/* ================= TAB 12: 🧭 人生指南 ================= */}
