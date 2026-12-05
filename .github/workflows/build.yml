@@ -54,6 +54,7 @@ jobs:
           grep -q 'hardwareAccelerated' "$MANIFEST" || sed -i 's/<application/<application android:hardwareAccelerated="true"/g' "$MANIFEST"
           grep -q 'android.permission.INTERNET' "$MANIFEST" || sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET" \/>\n    <application/g' "$MANIFEST"
           grep -q 'android.permission.ACCESS_NETWORK_STATE' "$MANIFEST" || sed -i 's/<application/<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" \/>\n    <application/g' "$MANIFEST"
+          grep -q 'android.permission.RECORD_AUDIO' "$MANIFEST" || sed -i 's/<application/<uses-permission android:name="android.permission.RECORD_AUDIO" \/>\n    <application/g' "$MANIFEST"
 
           BUILD_DATE=$(date +%Y%m%d)
           RUN_NUM="${{ github.run_number }}"
