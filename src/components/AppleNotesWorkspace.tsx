@@ -53,7 +53,15 @@ import { AppSettings, CalendarEvent } from '../types/calendar';
 import { triggerHaptic } from '../utils/haptics';
 import { getLocaleCode, isRtlLanguage } from '../utils/i18n';
 import { toDateString } from '../utils/dateUtils';
-import { pickFileFromDevice, saveFileToDevice } from '../utils/fileTransfer';
+import {
+  buildCalendarBackupFilename,
+  exportJsonBackupSafe,
+  pickJsonFileText,
+} from '../utils/safeBackup';
+import {
+  exportGlobalLearningAndNotesBackupJson,
+  importGlobalLearningAndNotesBackupJson,
+} from '../utils/offlineDb';
 import { BACK_PRIORITY, useSystemBackLayer } from '../utils/systemBack';
 import {
   UnifiedNote,
@@ -86,8 +94,6 @@ import {
   createCustomFolderIdb,
   renameCustomFolderIdb,
   deleteCustomFolderIdb,
-  exportNotesBackupJson,
-  importNotesBackupJson,
 } from '../utils/notesDb';
 
 export type { UnifiedNote, UnifiedNoteBlock, UnifiedNoteFolder, NoteOpenIntent, NoteColorId };
@@ -1784,7 +1790,7 @@ export const AppleNotesWorkspace: React.FC<AppleNotesWorkspaceProps> = ({
   );
 
   const openBackupModal = useCallback(async () => {
-    const exp = await exportNotesBackupJson();
+    const exp = await exportGlobalLearningAndNotesBackupJson();
     setBackupJsonPreview(exp.jsonText);
     setRestoreJsonInput('');
     setShowBackupModal(true);
@@ -3677,7 +3683,7 @@ export const AppleNotesWorkspace: React.FC<AppleNotesWorkspaceProps> = ({
           >
             <div className="flex items-center justify-between pb-2 border-b border-neutral-200/70 dark:border-white/10">
               <h4 className="text-base font-extrabold text-neutral-900 dark:text-white">
-                备忘录备份与恢复
+                全局数据备份与恢复（备忘录 + 学习记录）
               </h4>
               <button
                 type="button"
@@ -3691,20 +3697,23 @@ export const AppleNotesWorkspace: React.FC<AppleNotesWorkspaceProps> = ({
             {/* 导出双通道 */}
             <div className="space-y-2">
               <div className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
-                导出备份（兼容 Android WebView）
+                导出备份（UTF-8 分片 Base64 安全导出，兼容 Android 9–15）
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={async () => {
-                    const exp = await exportNotesBackupJson();
-                    const dateStr = toDateString(new Date());
-                    await saveFileToDevice(
-                      `notes-backup-${dateStr}.json`,
+                    const exp = await exportGlobalLearningAndNotesBackupJson();
+                    setBackupJsonPreview(exp.jsonText);
+                    const res = await exportJsonBackupSafe(
                       exp.jsonText,
-                      'application/json'
+                      buildCalendarBackupFilename()
                     );
-                    flashToast(`已导出 ${exp.noteCount} 条备忘录`);
+                    flashToast(
+                      res.ok
+                        ? `${res.message}（备忘录 ${exp.noteCount} · 错题 ${exp.mistakeCount}）`
+                        : res.message
+                    );
                   }}
                   className="min-h-[42px] px-3 py-2 rounded-xl bg-amber-500 text-neutral-950 text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
                 >
@@ -3714,11 +3723,13 @@ export const AppleNotesWorkspace: React.FC<AppleNotesWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={async () => {
-                    const exp = await exportNotesBackupJson();
+                    const exp = await exportGlobalLearningAndNotesBackupJson();
                     setBackupJsonPreview(exp.jsonText);
                     const ok = await copyTextSafe(exp.jsonText);
                     flashToast(
-                      ok ? `已复制完整备份 JSON（${exp.noteCount} 条）` : '复制失败，请手动全选文本框复制'
+                      ok
+                        ? `已复制全局备份 JSON（备忘录 ${exp.noteCount} 条 · 错题 ${exp.mistakeCount} 道）`
+                        : '复制失败，请手动全选文本框复制'
                     );
                   }}
                   className="min-h-[42px] px-3 py-2 rounded-xl bg-[#F2F2F7] dark:bg-white/10 text-neutral-900 dark:text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
@@ -3740,21 +3751,17 @@ export const AppleNotesWorkspace: React.FC<AppleNotesWorkspaceProps> = ({
             <div className="space-y-2 pt-2 border-t border-neutral-200/70 dark:border-white/10">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
-                  恢复备份（按 ID 幂等合并，不覆盖更新笔记）
+                  恢复备份（兼容全局备份与历史备忘录格式，幂等合并）
                 </span>
                 <button
                   type="button"
                   disabled={backupBusy}
                   onClick={async () => {
-                    const file = await pickFileFromDevice({
-                      accept: '.json,application/json',
-                      description: '备忘录 JSON 备份文件',
-                    });
-                    if (!file) return;
+                    const picked = await pickJsonFileText();
+                    if (!picked) return;
                     setBackupBusy(true);
                     try {
-                      const txt = await file.text();
-                      const res = await importNotesBackupJson(txt);
+                      const res = await importGlobalLearningAndNotesBackupJson(picked.text);
                       flashToast(res.message);
                       if (res.ok) {
                         await refreshFromIdb();
@@ -3785,7 +3792,7 @@ export const AppleNotesWorkspace: React.FC<AppleNotesWorkspaceProps> = ({
                 onClick={async () => {
                   setBackupBusy(true);
                   try {
-                    const res = await importNotesBackupJson(restoreJsonInput);
+                    const res = await importGlobalLearningAndNotesBackupJson(restoreJsonInput);
                     flashToast(res.message);
                     if (res.ok) {
                       await refreshFromIdb();

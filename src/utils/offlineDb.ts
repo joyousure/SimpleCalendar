@@ -45,7 +45,7 @@ import type { MacroIndicator } from './financeService';
 import { fetchWithTimeout } from './network';
 
 export const DB_NAME = 'smartcal_offline_v1';
-export const DB_VERSION = 4;
+export const DB_VERSION = 7;
 
 const STORE_RESOURCE_PACKS = 'resource_packs';
 const STORE_LAW_FULLTEXTS = 'law_fulltexts';
@@ -55,6 +55,11 @@ export const STORE_NOTES_WORKSPACE = 'notes_workspace';
 export const STORE_NOTES = 'notes';
 export const STORE_NOTE_FOLDERS = 'note_folders';
 export const STORE_MARKET_QUOTES = 'market_quotes';
+export const STORE_MACRO_INDICATORS = 'macro_indicators';
+export const STORE_LEARNING_RECORDS = 'learning_records';
+export const STORE_MISTAKE_BOOK = 'mistake_book';
+export const STORE_POLYMARKET_EVENTS = 'polymarket_events';
+export const STORE_TRANSLATION_CACHE = 'translation_cache';
 
 export interface ResourcePackRecord<T = unknown> {
   id: string;
@@ -140,6 +145,64 @@ export function openAppDB(forceReopen = false): Promise<IDBDatabase | null> {
         }
         if (!db.objectStoreNames.contains(STORE_MARKET_QUOTES)) {
           db.createObjectStore(STORE_MARKET_QUOTES, { keyPath: 'symbol' });
+        }
+        const macroStore = !db.objectStoreNames.contains(STORE_MACRO_INDICATORS)
+          ? db.createObjectStore(STORE_MACRO_INDICATORS, { keyPath: 'key' })
+          : tx?.objectStore(STORE_MACRO_INDICATORS) || null;
+        if (macroStore) {
+          if (!macroStore.indexNames.contains('indicatorId')) {
+            macroStore.createIndex('indicatorId', 'indicatorId', { unique: false });
+          }
+          if (!macroStore.indexNames.contains('periodKey')) {
+            macroStore.createIndex('periodKey', 'periodKey', { unique: false });
+          }
+        }
+        const learningStore = !db.objectStoreNames.contains(STORE_LEARNING_RECORDS)
+          ? db.createObjectStore(STORE_LEARNING_RECORDS, { keyPath: 'id' })
+          : tx?.objectStore(STORE_LEARNING_RECORDS) || null;
+        if (learningStore) {
+          if (!learningStore.indexNames.contains('topicId')) {
+            learningStore.createIndex('topicId', 'topicId', { unique: false });
+          }
+          if (!learningStore.indexNames.contains('subject')) {
+            learningStore.createIndex('subject', 'subject', { unique: false });
+          }
+          if (!learningStore.indexNames.contains('updatedAt')) {
+            learningStore.createIndex('updatedAt', 'updatedAt', { unique: false });
+          }
+        }
+        const mistakeStore = !db.objectStoreNames.contains(STORE_MISTAKE_BOOK)
+          ? db.createObjectStore(STORE_MISTAKE_BOOK, { keyPath: 'questionId' })
+          : tx?.objectStore(STORE_MISTAKE_BOOK) || null;
+        if (mistakeStore) {
+          if (!mistakeStore.indexNames.contains('topicId')) {
+            mistakeStore.createIndex('topicId', 'topicId', { unique: false });
+          }
+          if (!mistakeStore.indexNames.contains('subject')) {
+            mistakeStore.createIndex('subject', 'subject', { unique: false });
+          }
+          if (!mistakeStore.indexNames.contains('lastWrongAt')) {
+            mistakeStore.createIndex('lastWrongAt', 'lastWrongAt', { unique: false });
+          }
+        }
+        const polyStore = !db.objectStoreNames.contains(STORE_POLYMARKET_EVENTS)
+          ? db.createObjectStore(STORE_POLYMARKET_EVENTS, { keyPath: 'id' })
+          : tx?.objectStore(STORE_POLYMARKET_EVENTS) || null;
+        if (polyStore) {
+          if (!polyStore.indexNames.contains('updatedAt')) {
+            polyStore.createIndex('updatedAt', 'updatedAt', { unique: false });
+          }
+        }
+        const transStore = !db.objectStoreNames.contains(STORE_TRANSLATION_CACHE)
+          ? db.createObjectStore(STORE_TRANSLATION_CACHE, { keyPath: 'enKey' })
+          : tx?.objectStore(STORE_TRANSLATION_CACHE) || null;
+        if (transStore) {
+          if (!transStore.indexNames.contains('lastUsedAt')) {
+            transStore.createIndex('lastUsedAt', 'lastUsedAt', { unique: false });
+          }
+          if (!transStore.indexNames.contains('createdAt')) {
+            transStore.createIndex('createdAt', 'createdAt', { unique: false });
+          }
         }
       };
       req.onsuccess = () => {
@@ -1500,6 +1563,9 @@ const OPINIONS_PAGE_STATE_ID = 'opinions_page_state';
 export interface OpinionsPageStatePayload {
   refreshCount: number;
   sourcePages: Record<OpinionSourceId, number>;
+  zjxcPage: number;
+  yicaiPage: number;
+  scannedQiushiCatalogs: string[];
 }
 
 function createDefaultOpinionsPageState(): OpinionsPageStatePayload {
@@ -1507,12 +1573,15 @@ function createDefaultOpinionsPageState(): OpinionsPageStatePayload {
     refreshCount: 0,
     sourcePages: {
       qiushi: 1,
-      zjxc: 1,
+      zjxc: 2,
       zaobao: 1,
       lifeweek: 1,
       liaowang: 1,
-      yicai: 1,
+      yicai: 2,
     },
+    zjxcPage: 2,
+    yicaiPage: 2,
+    scannedQiushiCatalogs: [],
   };
 }
 
@@ -1537,12 +1606,15 @@ export async function loadOpinionsPageStateIdb(): Promise<OpinionsPageStatePaylo
           refreshCount: legacyCount,
           sourcePages: {
             qiushi: page,
-            zjxc: page,
+            zjxc: 2,
             zaobao: page,
             lifeweek: page,
             liaowang: page,
-            yicai: page,
+            yicai: 2,
           },
+          zjxcPage: 2,
+          yicaiPage: 2,
+          scannedQiushiCatalogs: [],
         };
       }
     } catch {}
@@ -1551,8 +1623,28 @@ export async function loadOpinionsPageStateIdb(): Promise<OpinionsPageStatePaylo
 
   const clampPage = (val: unknown) =>
     typeof val === 'number' && Number.isFinite(val) && val >= 1 ? Math.floor(val) : 1;
+  const clampZjxcPage = (val: unknown) =>
+    typeof val === 'number' && Number.isFinite(val) && val >= 2 && val <= 30
+      ? Math.floor(val)
+      : 2;
+  const clampYicaiPage = (val: unknown) =>
+    typeof val === 'number' && Number.isFinite(val) && val >= 2
+      ? Math.floor(val)
+      : 2;
 
   const sp = (p.sourcePages || {}) as Partial<Record<OpinionSourceId, number>>;
+  const zjxcPage = clampZjxcPage(p.zjxcPage);
+  const yicaiPage = clampYicaiPage(p.yicaiPage);
+  const scannedQiushiCatalogs = Array.isArray(p.scannedQiushiCatalogs)
+    ? Array.from(
+        new Set(
+          p.scannedQiushiCatalogs
+            .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+            .map((s) => s.trim().toLowerCase())
+        )
+      ).slice(0, 200)
+    : [];
+
   return {
     refreshCount:
       typeof p.refreshCount === 'number' && Number.isFinite(p.refreshCount) && p.refreshCount >= 0
@@ -1560,12 +1652,15 @@ export async function loadOpinionsPageStateIdb(): Promise<OpinionsPageStatePaylo
         : 0,
     sourcePages: {
       qiushi: clampPage(sp.qiushi),
-      zjxc: clampPage(sp.zjxc),
+      zjxc: zjxcPage,
       zaobao: clampPage(sp.zaobao),
       lifeweek: clampPage(sp.lifeweek),
       liaowang: clampPage(sp.liaowang),
-      yicai: clampPage(sp.yicai),
+      yicai: yicaiPage,
     },
+    zjxcPage,
+    yicaiPage,
+    scannedQiushiCatalogs,
   };
 }
 
@@ -1588,58 +1683,74 @@ function computeNextOpinionsPageState(
   current: OpinionsPageStatePayload,
   force: boolean,
   hasExistingDomestic: boolean
-): { nextState: OpinionsPageStatePayload; activePage: number } {
+): {
+  runZjxcPage: number;
+  runYicaiPage: number;
+  nextState: OpinionsPageStatePayload;
+  activePage: number;
+} {
+  const runZjxcPage = Math.min(30, Math.max(2, current.zjxcPage || 2));
+  const runYicaiPage = Math.max(2, current.yicaiPage || 2);
+
   if (!force) {
-    // Auto background sync stays on page 1 if never synced, otherwise uses current saved pages
+    // Auto background sync preserves zjxcPage/yicaiPage cursors without advancing them
     if (current.refreshCount === 0) {
       return {
+        runZjxcPage,
+        runYicaiPage,
         nextState: {
           refreshCount: 1,
           sourcePages: { ...current.sourcePages },
+          zjxcPage: runZjxcPage,
+          yicaiPage: runYicaiPage,
+          scannedQiushiCatalogs: current.scannedQiushiCatalogs,
         },
         activePage: 1,
       };
     }
     return {
+      runZjxcPage,
+      runYicaiPage,
       nextState: current,
-      activePage: current.sourcePages.zaobao || 1,
+      activePage: current.sourcePages.liaowang || 1,
     };
   }
 
-  // First-ever sync with no domestic data yet starts cleanly at page=1
-  if (current.refreshCount === 0 && !hasExistingDomestic) {
-    return {
-      nextState: {
-        refreshCount: 1,
-        sourcePages: {
-          qiushi: 1,
-          zjxc: 1,
-          zaobao: 1,
-          lifeweek: 1,
-          liaowang: 1,
-          yicai: 1,
-        },
-      },
-      activePage: 1,
-    };
-  }
-
-  // Subsequent manual refreshes increment each source's independent page (1..100)
+  // Advance zjxcPage (2..30) and yicaiPage (2..50) after each manual refresh
+  const nextZjxcPage = runZjxcPage >= 30 ? 2 : runZjxcPage + 1;
+  const nextYicaiPage = runYicaiPage >= 50 ? 2 : runYicaiPage + 1;
   const advance = (p: number) => (p % 100) + 1;
-  const nextSourcePages: Record<OpinionSourceId, number> = {
-    qiushi: advance(current.sourcePages.qiushi),
-    zjxc: advance(current.sourcePages.zjxc),
-    zaobao: advance(current.sourcePages.zaobao),
-    lifeweek: advance(current.sourcePages.lifeweek),
-    liaowang: advance(current.sourcePages.liaowang),
-    yicai: advance(current.sourcePages.yicai),
-  };
+
+  const isFirstManual = current.refreshCount === 0 && !hasExistingDomestic;
+  const nextSourcePages: Record<OpinionSourceId, number> = isFirstManual
+    ? {
+        qiushi: 1,
+        zjxc: nextZjxcPage,
+        zaobao: 1,
+        lifeweek: 1,
+        liaowang: 1,
+        yicai: nextYicaiPage,
+      }
+    : {
+        qiushi: advance(current.sourcePages.qiushi),
+        zjxc: nextZjxcPage,
+        zaobao: advance(current.sourcePages.zaobao),
+        lifeweek: advance(current.sourcePages.lifeweek),
+        liaowang: advance(current.sourcePages.liaowang),
+        yicai: nextYicaiPage,
+      };
+
   return {
+    runZjxcPage,
+    runYicaiPage,
     nextState: {
       refreshCount: current.refreshCount + 1,
       sourcePages: nextSourcePages,
+      zjxcPage: nextZjxcPage,
+      yicaiPage: nextYicaiPage,
+      scannedQiushiCatalogs: current.scannedQiushiCatalogs,
     },
-    activePage: nextSourcePages.zaobao,
+    activePage: nextSourcePages.liaowang,
   };
 }
 
@@ -1697,8 +1808,12 @@ export async function harvestLiveOpinionsIdb(
   const hasExistingDomestic = (existingLive?.articles || []).some(
     (a) => a.sourceId !== 'zaobao' && a.sourceId !== 'lifeweek'
   );
-  const { nextState: plannedPageState, activePage: computedPage } =
-    computeNextOpinionsPageState(savedPageState, force, hasExistingDomestic);
+  const {
+    runZjxcPage,
+    runYicaiPage,
+    nextState: plannedPageState,
+    activePage: computedPage,
+  } = computeNextOpinionsPageState(savedPageState, force, hasExistingDomestic);
 
   const activePage = pageOverride && pageOverride >= 1 ? pageOverride : computedPage;
   const targetSourcePages: Record<OpinionSourceId, number> =
@@ -1716,14 +1831,15 @@ export async function harvestLiveOpinionsIdb(
   const {
     normalizeSourceUrlKey,
     normalizeTitleKey,
-    isYear2026OrLater,
+    isYear2025OrLater,
+    isNativeCapacitorRuntime,
     scrapeAllOpinionsConcurrent,
     scrapeLifeweekJinaFallback,
     nativeFetchText,
     paragraphsToSafeCleanHtml,
   } = scraperMod;
 
-  // Dual-Engine 1: Cloud JSON (GitHub raw + jsDelivr mirror with timestamp cache-busting)
+  // Dual-Engine 1: Cloud JSON (jsDelivr primary + GitHub raw backup with timestamp cache-busting)
   const runCloudJsonEngine = async (): Promise<{
     ok: boolean;
     articles: OpinionArticle[];
@@ -1733,25 +1849,37 @@ export async function harvestLiveOpinionsIdb(
   }> => {
     const urls = [OPINIONS_JSON_PRIMARY_URL, OPINIONS_JSON_BACKUP_URL];
     const cacheBustSuffix = `?_t=${syncTs}`;
+    const isNative = isNativeCapacitorRuntime();
 
     for (const baseUrl of urls) {
       const requestUrl = `${baseUrl}${cacheBustSuffix}`;
       const t0 = Date.now();
       try {
         let rawText = '';
-        try {
-          const res = await fetchWithTimeout(
-            requestUrl,
-            {
-              cache: 'no-store',
-              headers: { Accept: 'application/json' },
-            },
-            15000
-          );
-          if (res.ok) {
-            rawText = await res.text();
-          }
-        } catch {
+        if (isNative) {
+          try {
+            rawText = await nativeFetchText(requestUrl, {
+              accept: 'application/json,text/plain,*/*',
+              timeoutMs: 15000,
+            });
+          } catch {}
+        }
+        if (!rawText) {
+          try {
+            const res = await fetchWithTimeout(
+              requestUrl,
+              {
+                cache: 'no-store',
+                headers: { Accept: 'application/json' },
+              },
+              15000
+            );
+            if (res.ok) {
+              rawText = await res.text();
+            }
+          } catch {}
+        }
+        if (!rawText && !isNative) {
           rawText = await nativeFetchText(requestUrl, {
             accept: 'application/json,text/plain,*/*',
             timeoutMs: 15000,
@@ -1791,8 +1919,6 @@ export async function harvestLiveOpinionsIdb(
 
           const rawUrl = typeof r.sourceUrl === 'string' ? r.sourceUrl.trim() : '';
           const sourceUrl = /^https?:\/\/[^\s"'<>]+$/i.test(rawUrl) ? rawUrl : undefined;
-
-          if (!isYear2026OrLater(publishedAt, sourceUrl, title)) continue;
 
           const rawParagraphs = Array.isArray(r.paragraphs)
             ? r.paragraphs
@@ -1889,6 +2015,9 @@ export async function harvestLiveOpinionsIdb(
       ? scrapeAllOpinionsConcurrent({
           page: activePage,
           sourcePages: targetSourcePages,
+          zjxcPage: pageOverride && pageOverride >= 2 ? pageOverride : runZjxcPage,
+          yicaiPage: pageOverride && pageOverride >= 2 ? pageOverride : runYicaiPage,
+          scannedQiushiCatalogs: savedPageState.scannedQiushiCatalogs,
           knownUrlKeys: knownFullUrlKeys,
           timestamp: syncTs,
         })
@@ -1899,7 +2028,20 @@ export async function harvestLiveOpinionsIdb(
     cloudSettled.status === 'fulfilled'
       ? cloudSettled.value
       : { ok: false, articles: [], syncedAt: Date.now(), latencyMs: 0 };
-  const nativeResult =
+  const nativeResult: {
+    articles: OpinionArticle[];
+    channelStatuses: Array<{
+      sourceId: OpinionSourceId;
+      sourceName: string;
+      ok: boolean;
+      fetchedCount: number;
+      latencyMs: number;
+    }>;
+    qiushiCatalogMeta?: {
+      scannedCatalogKeys: string[];
+      didResetCatalogs: boolean;
+    };
+  } =
     nativeSettled.status === 'fulfilled'
       ? nativeSettled.value
       : { articles: [], channelStatuses: [] };
@@ -1947,11 +2089,28 @@ export async function harvestLiveOpinionsIdb(
     };
   }
 
-  // Persist incremented per-source pagination state to IndexedDB only when sync succeeded
-  if (shouldRunNativeEngine && nativeResult.articles.length > 0 && !pageOverride) {
-    try {
-      await saveOpinionsPageStateIdb(plannedPageState);
-    } catch {}
+  // Persist incremented cursors (zjxcPage, yicaiPage) & scannedQiushiCatalogs to openAppDB()
+  if (shouldRunNativeEngine && !pageOverride) {
+    const qMeta = nativeResult.qiushiCatalogMeta;
+    const nextScannedCatalogs = qMeta
+      ? qMeta.didResetCatalogs
+        ? qMeta.scannedCatalogKeys
+        : Array.from(
+            new Set([
+              ...savedPageState.scannedQiushiCatalogs,
+              ...qMeta.scannedCatalogKeys,
+            ])
+          ).slice(0, 200)
+      : savedPageState.scannedQiushiCatalogs;
+
+    if (force || (qMeta && qMeta.scannedCatalogKeys.length > 0)) {
+      try {
+        await saveOpinionsPageStateIdb({
+          ...plannedPageState,
+          scannedQiushiCatalogs: nextScannedCatalogs,
+        });
+      } catch {}
+    }
   }
 
   // Strict Dual-Key Deduplication (normUrl + normTitle) across Existing Cache + Cloud JSON + Native Scrape
@@ -1968,7 +2127,13 @@ export async function harvestLiveOpinionsIdb(
 
   const upsertDualKey = (incoming: OpinionArticle, isFromExisting: boolean) => {
     if (!OPINIONS_ALLOWED_SOURCES.has(incoming.sourceId)) return;
-    if (!isYear2026OrLater(incoming.publishedAt, incoming.sourceUrl, incoming.title)) return;
+    if (
+      incoming.sourceId !== 'zaobao' &&
+      incoming.sourceId !== 'lifeweek' &&
+      !isYear2025OrLater(incoming.publishedAt, incoming.sourceUrl, incoming.title)
+    ) {
+      return;
+    }
 
     const urlKey = normalizeSourceUrlKey(incoming.sourceUrl);
     const titleKey = normalizeTitleKey(incoming.title);
@@ -2991,6 +3156,27 @@ export async function loadLiveMacroSnapshotIdb(): Promise<MacroIndicator[] | nul
   return null;
 }
 
+const FOREX_DESK_SNAPSHOT_ID = 'forex_desk_snapshot_v1';
+
+export async function saveForexDeskSnapshotIdb<T>(snapshot: T): Promise<boolean> {
+  if (!snapshot || typeof snapshot !== 'object') return false;
+  return idbPut<ResourcePackRecord<T>>(STORE_RESOURCE_PACKS, {
+    id: FOREX_DESK_SNAPSHOT_ID,
+    version: '1.0',
+    updatedAt: Date.now(),
+    itemCount: 1,
+    payload: snapshot,
+  });
+}
+
+export async function loadForexDeskSnapshotIdb<T>(): Promise<T | null> {
+  const rec = await idbGet<ResourcePackRecord<T>>(
+    STORE_RESOURCE_PACKS,
+    FOREX_DESK_SNAPSHOT_ID
+  );
+  return rec?.payload ?? null;
+}
+
 let prewarmStarted = false;
 
 /**
@@ -3118,4 +3304,680 @@ export async function saveMarketQuotesBatchStoreIdb<T extends { symbol: string; 
   );
 }
 
+export type MacroIndicatorOrigin =
+  | 'baseline'
+  | 'cloud_macro'
+  | 'domestic_mirror'
+  | 'official';
 
+export interface MacroIndicatorRecord {
+  key: string;
+  indicatorId: string;
+  periodKey: string;
+  value: number;
+  origin: MacroIndicatorOrigin;
+  sourceLabel?: string;
+  updatedAt: number;
+}
+
+const MACRO_ORIGIN_PRIORITY: Record<MacroIndicatorOrigin, number> = {
+  baseline: 1,
+  cloud_macro: 2,
+  domestic_mirror: 3,
+  official: 4,
+};
+
+const MACRO_BASELINE_SEED_PACK_ID = 'macro_baseline_2016_2026_seed_v1';
+
+export async function loadAllMacroIndicatorsIdb(): Promise<Record<string, MacroIndicatorRecord>> {
+  const all = await idbGetAll<MacroIndicatorRecord>(STORE_MACRO_INDICATORS);
+  const map: Record<string, MacroIndicatorRecord> = {};
+  for (const rec of all) {
+    if (
+      rec &&
+      typeof rec.key === 'string' &&
+      typeof rec.indicatorId === 'string' &&
+      typeof rec.periodKey === 'string' &&
+      /^\d{4}-\d{2}$/.test(rec.periodKey) &&
+      typeof rec.value === 'number' &&
+      Number.isFinite(rec.value)
+    ) {
+      map[rec.key] = rec;
+    }
+  }
+  return map;
+}
+
+export async function seedMacroBaselineIdb(
+  version: string,
+  seriesByIndicator: Record<string, Record<string, number>>
+): Promise<boolean> {
+  try {
+    const existingSeed = await idbGet<ResourcePackRecord<string>>(
+      STORE_RESOURCE_PACKS,
+      MACRO_BASELINE_SEED_PACK_ID
+    );
+    if (existingSeed && existingSeed.version === version) {
+      return true;
+    }
+
+    const existingRecords = await loadAllMacroIndicatorsIdb();
+    const now = Date.now();
+    const toWrite: MacroIndicatorRecord[] = [];
+
+    Object.entries(seriesByIndicator).forEach(([indicatorId, monthMap]) => {
+      if (!monthMap || typeof monthMap !== 'object') return;
+      Object.entries(monthMap).forEach(([periodKey, val]) => {
+        if (
+          !/^\d{4}-\d{2}$/.test(periodKey) ||
+          typeof val !== 'number' ||
+          !Number.isFinite(val)
+        ) {
+          return;
+        }
+        const key = `${indicatorId}__${periodKey}`;
+        const cur = existingRecords[key];
+        if (!cur || cur.origin === 'baseline') {
+          if (!cur || cur.value !== val) {
+            toWrite.push({
+              key,
+              indicatorId,
+              periodKey,
+              value: val,
+              origin: 'baseline',
+              sourceLabel: '2016-2026官方校准基准',
+              updatedAt: now,
+            });
+          }
+        }
+      });
+    });
+
+    if (toWrite.length > 0) {
+      const ok = await withDbRetry<boolean>(
+        (db) =>
+          new Promise((resolve, reject) => {
+            try {
+              const tx = db.transaction(STORE_MACRO_INDICATORS, 'readwrite');
+              const store = tx.objectStore(STORE_MACRO_INDICATORS);
+              toWrite.forEach((rec) => store.put(rec));
+              tx.oncomplete = () => resolve(true);
+              tx.onerror = () => resolve(false);
+              tx.onabort = () => resolve(false);
+            } catch (err) {
+              reject(err);
+            }
+          }),
+        false
+      );
+      if (!ok) return false;
+    }
+
+    await idbPut<ResourcePackRecord<string>>(STORE_RESOURCE_PACKS, {
+      id: MACRO_BASELINE_SEED_PACK_ID,
+      version,
+      updatedAt: now,
+      itemCount: toWrite.length,
+      payload: version,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function upsertMacroIndicatorsIdb(
+  updates: Array<{
+    indicatorId: string;
+    periodKey: string;
+    value: number;
+    origin: MacroIndicatorOrigin;
+    sourceLabel?: string;
+  }>
+): Promise<number> {
+  const valid = updates.filter(
+    (u) =>
+      u &&
+      typeof u.indicatorId === 'string' &&
+      u.indicatorId.length > 0 &&
+      typeof u.periodKey === 'string' &&
+      /^\d{4}-\d{2}$/.test(u.periodKey) &&
+      typeof u.value === 'number' &&
+      Number.isFinite(u.value)
+  );
+  if (valid.length === 0) return 0;
+
+  const existingMap = await loadAllMacroIndicatorsIdb();
+  const now = Date.now();
+  const staged = new Map<string, MacroIndicatorRecord>();
+
+  valid.forEach((u) => {
+    const key = `${u.indicatorId}__${u.periodKey}`;
+    const incomingPriority = MACRO_ORIGIN_PRIORITY[u.origin] || 1;
+    const prev = staged.get(key) || existingMap[key];
+    const prevPriority = prev ? MACRO_ORIGIN_PRIORITY[prev.origin] || 1 : 0;
+
+    if (!prev || incomingPriority >= prevPriority) {
+      staged.set(key, {
+        key,
+        indicatorId: u.indicatorId,
+        periodKey: u.periodKey,
+        value: u.value,
+        origin: u.origin,
+        sourceLabel: u.sourceLabel,
+        updatedAt: now,
+      });
+    }
+  });
+
+  const recordsToPut = Array.from(staged.values());
+  if (recordsToPut.length === 0) return 0;
+
+  const ok = await withDbRetry<boolean>(
+    (db) =>
+      new Promise((resolve, reject) => {
+        try {
+          const tx = db.transaction(STORE_MACRO_INDICATORS, 'readwrite');
+          const store = tx.objectStore(STORE_MACRO_INDICATORS);
+          recordsToPut.forEach((rec) => store.put(rec));
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+          tx.onabort = () => resolve(false);
+        } catch (err) {
+          reject(err);
+        }
+      }),
+    false
+  );
+
+  return ok ? recordsToPut.length : 0;
+}
+
+// -------------------------------------------------------------
+// 学习中心 (learning_records + mistake_book + 7天补漏计划 + 全局备份)
+// -------------------------------------------------------------
+
+export type LearningRecordKind =
+  | 'profile'
+  | 'mastery'
+  | 'diag_report'
+  | 'study_plan_7d'
+  | 'english_checkin';
+
+export interface LearningRecordRow<T = unknown> {
+  id: string;
+  kind: LearningRecordKind;
+  topicId?: string;
+  subject?: string;
+  updatedAt: number;
+  payload: T;
+}
+
+export interface MistakeBookRow {
+  questionId: string;
+  topicId: string;
+  subject: string;
+  prompt: string;
+  userAnswer: string;
+  correctAnswer: string;
+  explanation?: string;
+  wrongCount: number;
+  lastWrongAt: number;
+}
+
+export interface StudyPlanDayItem {
+  dateStr: string;
+  dayIndex: number;
+  topicIds: string[];
+  topicNames: string[];
+  subject: string;
+  completed: boolean;
+  completedAt?: number;
+}
+
+export interface StudyPlan7dRecord {
+  id: string;
+  subject: string;
+  createdAt: number;
+  days: StudyPlanDayItem[];
+}
+
+export function emitStudyPlanUpdated(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('study-plan-updated'));
+  }
+}
+
+export async function loadAllLearningRecordsIdb(): Promise<LearningRecordRow[]> {
+  return idbGetAll<LearningRecordRow>(STORE_LEARNING_RECORDS);
+}
+
+export async function putLearningRecordIdb<T>(row: LearningRecordRow<T>): Promise<boolean> {
+  return idbPut<LearningRecordRow<T>>(STORE_LEARNING_RECORDS, row);
+}
+
+export async function putLearningRecordsBatchIdb(rows: LearningRecordRow[]): Promise<number> {
+  return idbPutBatch<LearningRecordRow>(STORE_LEARNING_RECORDS, rows, 60);
+}
+
+export async function loadAllMistakeBookIdb(): Promise<MistakeBookRow[]> {
+  const rows = await idbGetAll<MistakeBookRow>(STORE_MISTAKE_BOOK);
+  return rows
+    .filter((r) => r && typeof r.questionId === 'string' && r.questionId.length > 0)
+    .sort((a, b) => (b.lastWrongAt || 0) - (a.lastWrongAt || 0));
+}
+
+export async function putMistakeBookEntryIdb(row: MistakeBookRow): Promise<boolean> {
+  return idbPut<MistakeBookRow>(STORE_MISTAKE_BOOK, row);
+}
+
+export async function putMistakeBookBatchIdb(rows: MistakeBookRow[]): Promise<number> {
+  return idbPutBatch<MistakeBookRow>(STORE_MISTAKE_BOOK, rows, 60);
+}
+
+export async function deleteMistakeBookEntryIdb(questionId: string): Promise<boolean> {
+  return withDbRetry<boolean>(
+    (db) =>
+      new Promise((resolve, reject) => {
+        try {
+          if (!db.objectStoreNames.contains(STORE_MISTAKE_BOOK)) {
+            resolve(false);
+            return;
+          }
+          const tx = db.transaction(STORE_MISTAKE_BOOK, 'readwrite');
+          tx.objectStore(STORE_MISTAKE_BOOK).delete(questionId);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+          tx.onabort = () => resolve(false);
+        } catch (err) {
+          reject(err);
+        }
+      }),
+    false
+  );
+}
+
+export async function clearMistakeBookStoreIdb(): Promise<boolean> {
+  return withDbRetry<boolean>(
+    (db) =>
+      new Promise((resolve, reject) => {
+        try {
+          if (!db.objectStoreNames.contains(STORE_MISTAKE_BOOK)) {
+            resolve(false);
+            return;
+          }
+          const tx = db.transaction(STORE_MISTAKE_BOOK, 'readwrite');
+          tx.objectStore(STORE_MISTAKE_BOOK).clear();
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+          tx.onabort = () => resolve(false);
+        } catch (err) {
+          reject(err);
+        }
+      }),
+    false
+  );
+}
+
+const STUDY_PLAN_7D_RECORD_ID = 'study_plan_7d';
+
+export async function loadStudyPlan7dIdb(): Promise<StudyPlan7dRecord | null> {
+  const row = await idbGet<LearningRecordRow<StudyPlan7dRecord>>(
+    STORE_LEARNING_RECORDS,
+    STUDY_PLAN_7D_RECORD_ID
+  );
+  if (!row?.payload || !Array.isArray(row.payload.days)) return null;
+  return row.payload;
+}
+
+export async function saveStudyPlan7dIdb(plan: StudyPlan7dRecord): Promise<boolean> {
+  const ok = await putLearningRecordIdb<StudyPlan7dRecord>({
+    id: STUDY_PLAN_7D_RECORD_ID,
+    kind: 'study_plan_7d',
+    subject: plan.subject,
+    updatedAt: Date.now(),
+    payload: plan,
+  });
+  if (ok) emitStudyPlanUpdated();
+  return ok;
+}
+
+export async function toggleStudyPlanDayCompleteIdb(dateStr: string): Promise<StudyPlan7dRecord | null> {
+  const cur = await loadStudyPlan7dIdb();
+  if (!cur) return null;
+  const next: StudyPlan7dRecord = {
+    ...cur,
+    days: cur.days.map((d) =>
+      d.dateStr === dateStr
+        ? { ...d, completed: !d.completed, completedAt: !d.completed ? Date.now() : undefined }
+        : d
+    ),
+  };
+  await saveStudyPlan7dIdb(next);
+  return next;
+}
+
+export interface GlobalLearningAndNotesBackupPayload {
+  schema: 'smartcal_global_backup_v1';
+  exportedAt: string;
+  learning: {
+    records: LearningRecordRow[];
+    mistakes: MistakeBookRow[];
+  };
+  notes: {
+    folders: unknown[];
+    notes: unknown[];
+  };
+}
+
+export async function exportGlobalLearningAndNotesBackupJson(): Promise<{
+  jsonText: string;
+  learningCount: number;
+  mistakeCount: number;
+  noteCount: number;
+}> {
+  const [{ exportNotesBackupJson }, learningRecords, mistakes] = await Promise.all([
+    import('./notesDb'),
+    loadAllLearningRecordsIdb(),
+    loadAllMistakeBookIdb(),
+  ]);
+  const notesExp = await exportNotesBackupJson();
+  const parsedNotes = safeJsonParse<{ folders?: unknown[]; notes?: unknown[] }>(notesExp.jsonText) || {
+    folders: [],
+    notes: [],
+  };
+
+  const payload: GlobalLearningAndNotesBackupPayload = {
+    schema: 'smartcal_global_backup_v1',
+    exportedAt: new Date().toISOString(),
+    learning: {
+      records: learningRecords,
+      mistakes,
+    },
+    notes: {
+      folders: Array.isArray(parsedNotes.folders) ? parsedNotes.folders : [],
+      notes: Array.isArray(parsedNotes.notes) ? parsedNotes.notes : [],
+    },
+  };
+
+  return {
+    jsonText: JSON.stringify(payload, null, 2),
+    learningCount: learningRecords.length,
+    mistakeCount: mistakes.length,
+    noteCount: notesExp.noteCount,
+  };
+}
+
+export async function importGlobalLearningAndNotesBackupJson(rawText: string): Promise<{
+  ok: boolean;
+  restoredRecords: number;
+  restoredMistakes: number;
+  restoredNotes: number;
+  message: string;
+}> {
+  const parsedRaw = safeJsonParse<unknown>(rawText.trim());
+  if (!parsedRaw || typeof parsedRaw !== 'object' || Array.isArray(parsedRaw)) {
+    return {
+      ok: false,
+      restoredRecords: 0,
+      restoredMistakes: 0,
+      restoredNotes: 0,
+      message: 'JSON 格式无效，请检查备份文件内容',
+    };
+  }
+  const clean = stripUnsafeKeysDeep(parsedRaw) as Record<string, unknown>;
+
+  // Backward compatibility: notes-only backup
+  if (clean.schema === 'smartcal_notes_backup_v3' || (Array.isArray(clean.notes) && !clean.learning)) {
+    const { importNotesBackupJson } = await import('./notesDb');
+    const nRes = await importNotesBackupJson(rawText);
+    return {
+      ok: nRes.ok,
+      restoredRecords: 0,
+      restoredMistakes: 0,
+      restoredNotes: nRes.importedNotes,
+      message: nRes.message,
+    };
+  }
+
+  let restoredRecords = 0;
+  let restoredMistakes = 0;
+  let restoredNotes = 0;
+
+  // Support global schema OR direct learning-only payload
+  const learningObj =
+    clean.learning && typeof clean.learning === 'object' && !Array.isArray(clean.learning)
+      ? (clean.learning as Record<string, unknown>)
+      : clean;
+
+  const rawRecords = Array.isArray(learningObj.records) ? learningObj.records : [];
+  const validRecords: LearningRecordRow[] = [];
+  for (const r of rawRecords) {
+    if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+    const obj = r as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim().slice(0, 140) : '';
+    const kind = typeof obj.kind === 'string' ? obj.kind : '';
+    if (!id || UNSAFE_JSON_KEYS.has(id) || obj.payload === undefined) continue;
+    const allowedKinds: LearningRecordKind[] = [
+      'profile',
+      'mastery',
+      'diag_report',
+      'study_plan_7d',
+      'english_checkin',
+    ];
+    const safeKind: LearningRecordKind = allowedKinds.includes(kind as LearningRecordKind)
+      ? (kind as LearningRecordKind)
+      : 'mastery';
+    validRecords.push({
+      id,
+      kind: safeKind,
+      topicId: typeof obj.topicId === 'string' ? obj.topicId.slice(0, 120) : undefined,
+      subject: typeof obj.subject === 'string' ? obj.subject.slice(0, 40) : undefined,
+      updatedAt: typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? obj.updatedAt : Date.now(),
+      payload: obj.payload,
+    });
+  }
+
+  // Legacy masteryMap backfill if imported from explore_khan_progress_v1 shape
+  if (learningObj.masteryMap && typeof learningObj.masteryMap === 'object' && !Array.isArray(learningObj.masteryMap)) {
+    for (const [tid, entry] of Object.entries(learningObj.masteryMap as Record<string, unknown>)) {
+      if (!tid || UNSAFE_JSON_KEYS.has(tid) || !entry || typeof entry !== 'object') continue;
+      validRecords.push({
+        id: `mastery:${tid}`,
+        kind: 'mastery',
+        topicId: tid,
+        updatedAt: Date.now(),
+        payload: entry,
+      });
+    }
+  }
+
+  if (validRecords.length > 0) {
+    restoredRecords = await putLearningRecordsBatchIdb(validRecords);
+    if (validRecords.some((r) => r.kind === 'study_plan_7d')) {
+      emitStudyPlanUpdated();
+    }
+  }
+
+  const rawMistakes = Array.isArray(learningObj.mistakes) ? learningObj.mistakes : [];
+  const validMistakes: MistakeBookRow[] = [];
+  for (const m of rawMistakes) {
+    if (!m || typeof m !== 'object' || Array.isArray(m)) continue;
+    const obj = m as Record<string, unknown>;
+    const questionId = typeof obj.questionId === 'string' ? obj.questionId.trim().slice(0, 120) : '';
+    const topicId = typeof obj.topicId === 'string' ? obj.topicId.trim().slice(0, 120) : '';
+    if (!questionId || !topicId || UNSAFE_JSON_KEYS.has(questionId)) continue;
+    validMistakes.push({
+      questionId,
+      topicId,
+      subject: typeof obj.subject === 'string' && obj.subject ? obj.subject : 'math',
+      prompt: typeof obj.prompt === 'string' ? obj.prompt : '',
+      userAnswer: typeof obj.userAnswer === 'string' ? obj.userAnswer : '',
+      correctAnswer: typeof obj.correctAnswer === 'string' ? obj.correctAnswer : '',
+      explanation: typeof obj.explanation === 'string' ? obj.explanation : undefined,
+      wrongCount: typeof obj.wrongCount === 'number' && Number.isFinite(obj.wrongCount) ? Math.max(1, obj.wrongCount) : 1,
+      lastWrongAt: typeof obj.lastWrongAt === 'number' && Number.isFinite(obj.lastWrongAt) ? obj.lastWrongAt : Date.now(),
+    });
+  }
+  if (validMistakes.length > 0) {
+    restoredMistakes = await putMistakeBookBatchIdb(validMistakes);
+  }
+
+  const notesContainer =
+    clean.notes && typeof clean.notes === 'object' && !Array.isArray(clean.notes)
+      ? (clean.notes as Record<string, unknown>)
+      : null;
+  if (notesContainer && Array.isArray(notesContainer.notes)) {
+    const { importNotesBackupJson } = await import('./notesDb');
+    const nRes = await importNotesBackupJson(
+      JSON.stringify({
+        schema: 'smartcal_notes_backup_v3',
+        folders: Array.isArray(notesContainer.folders) ? notesContainer.folders : [],
+        notes: notesContainer.notes,
+      })
+    );
+    if (nRes.ok) restoredNotes = nRes.importedNotes;
+  }
+
+  const ok = restoredRecords > 0 || restoredMistakes > 0 || restoredNotes > 0;
+  return {
+    ok,
+    restoredRecords,
+    restoredMistakes,
+    restoredNotes,
+    message: ok
+      ? `恢复完成：学习记录 ${restoredRecords} 条 · 错题本 ${restoredMistakes} 道 · 备忘录 ${restoredNotes} 条`
+      : '未检测到可恢复的学习记录、错题或备忘录数据',
+  };
+}
+
+// -----------------------------------------------------------------------------
+// Polymarket 宏观情绪风向标 & 译文 LRU 缓存 (仅作临时可重建行情/译文缓存，严禁混入个人备份)
+// -----------------------------------------------------------------------------
+
+export interface PolymarketSnapshotRecord<T = unknown> {
+  id: string;
+  updatedAt: number;
+  sourceLayer: 'direct' | 'proxy' | 'offline';
+  events: T[];
+}
+
+export interface TranslationCacheEntry {
+  enKey: string;
+  zhCn: string;
+  createdAt: number;
+  lastUsedAt: number;
+}
+
+const POLYMARKET_SNAPSHOT_ID = 'polymarket_hot_snapshot_v1';
+const MAX_TRANSLATION_CACHE_ENTRIES = 500;
+
+export async function loadPolymarketSnapshotIdb<T = unknown>(): Promise<PolymarketSnapshotRecord<T> | null> {
+  const rec = await idbGet<PolymarketSnapshotRecord<T>>(
+    STORE_POLYMARKET_EVENTS,
+    POLYMARKET_SNAPSHOT_ID
+  );
+  if (!rec || !Array.isArray(rec.events)) return null;
+  return rec;
+}
+
+export async function savePolymarketSnapshotIdb<T = unknown>(
+  events: T[],
+  sourceLayer: 'direct' | 'proxy'
+): Promise<boolean> {
+  if (!Array.isArray(events) || events.length === 0) return false;
+  return idbPut<PolymarketSnapshotRecord<T>>(STORE_POLYMARKET_EVENTS, {
+    id: POLYMARKET_SNAPSHOT_ID,
+    updatedAt: Date.now(),
+    sourceLayer,
+    events,
+  });
+}
+
+export async function loadAllTranslationCacheIdb(): Promise<Map<string, TranslationCacheEntry>> {
+  const rows = await idbGetAll<TranslationCacheEntry>(STORE_TRANSLATION_CACHE);
+  const map = new Map<string, TranslationCacheEntry>();
+  for (const row of rows) {
+    if (
+      row &&
+      typeof row.enKey === 'string' &&
+      row.enKey.length > 0 &&
+      typeof row.zhCn === 'string' &&
+      row.zhCn.length > 0
+    ) {
+      map.set(row.enKey, row);
+    }
+  }
+  return map;
+}
+
+export async function upsertTranslationCacheLruIdb(
+  entries: Array<{ enKey: string; zhCn: string }>,
+  touchedKeys: string[] = [],
+  maxEntries: number = MAX_TRANSLATION_CACHE_ENTRIES
+): Promise<void> {
+  const validEntries = entries.filter(
+    (e) => e && typeof e.enKey === 'string' && e.enKey.trim() && typeof e.zhCn === 'string' && e.zhCn.trim()
+  );
+  if (validEntries.length === 0 && touchedKeys.length === 0) return;
+
+  await withDbRetry<boolean>(
+    (db) =>
+      new Promise((resolve) => {
+        try {
+          if (!db.objectStoreNames.contains(STORE_TRANSLATION_CACHE)) {
+            resolve(false);
+            return;
+          }
+          const tx = db.transaction(STORE_TRANSLATION_CACHE, 'readwrite');
+          const store = tx.objectStore(STORE_TRANSLATION_CACHE);
+          const getAllReq = store.getAll();
+          getAllReq.onsuccess = () => {
+            const existing = Array.isArray(getAllReq.result)
+              ? (getAllReq.result as TranslationCacheEntry[])
+              : [];
+            const now = Date.now();
+            const map = new Map<string, TranslationCacheEntry>();
+            for (const item of existing) {
+              if (item && typeof item.enKey === 'string' && typeof item.zhCn === 'string') {
+                map.set(item.enKey, item);
+              }
+            }
+            for (const key of touchedKeys) {
+              const cur = map.get(key);
+              if (cur) {
+                cur.lastUsedAt = now;
+                store.put(cur);
+              }
+            }
+            for (const entry of validEntries) {
+              const prev = map.get(entry.enKey);
+              const nextRec: TranslationCacheEntry = {
+                enKey: entry.enKey,
+                zhCn: entry.zhCn,
+                createdAt: prev?.createdAt || now,
+                lastUsedAt: now,
+              };
+              map.set(entry.enKey, nextRec);
+              store.put(nextRec);
+            }
+            if (map.size > maxEntries) {
+              const sorted = Array.from(map.values()).sort(
+                (a, b) => (a.lastUsedAt || a.createdAt || 0) - (b.lastUsedAt || b.createdAt || 0)
+              );
+              const excess = sorted.length - maxEntries;
+              for (let i = 0; i < excess; i += 1) {
+                store.delete(sorted[i].enKey);
+              }
+            }
+          };
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+          tx.onabort = () => resolve(false);
+        } catch {
+          resolve(false);
+        }
+      }),
+    false
+  );
+}

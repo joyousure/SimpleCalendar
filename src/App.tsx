@@ -151,6 +151,7 @@ export function App() {
   } | null>(null);
   const [keepNotesInitialIntent, setKeepNotesInitialIntent] = useState<NoteOpenIntent | null>(null);
   const [toolsResetSeq, setToolsResetSeq] = useState(0);
+  const [isToolsFabHidden, setIsToolsFabHidden] = useState(false);
   const [isRefreshingAll, setIsRefreshingAll] = useState(false);
   const [syncFeedbackToast, setSyncFeedbackToast] = useState<string | null>(null);
   const syncToastTimerRef = useRef<number | null>(null);
@@ -1470,6 +1471,7 @@ export function App() {
             onOpenSettings={() => handleTabChange('settings')}
             requestedSubTab={requestedToolTab}
             toolsResetSeq={toolsResetSeq}
+            onSuppressFabChange={setIsToolsFabHidden}
           />
         )}
 
@@ -1558,6 +1560,7 @@ export function App() {
         onOpenHealth={() => setIsHealthModalOpen(true)}
         onOpenLaws={() => setIsLawsModalOpen(true)}
         onOpenExplore={() => setIsExploreModalOpen(true)}
+        hideFab={mainTab === 'tools' && isToolsFabHidden}
         settings={settings}
       />
 

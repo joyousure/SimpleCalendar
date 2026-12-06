@@ -30,7 +30,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-gradle-
 
-      - name: Build Web & Inject Native UX
+      - name: Build Web & Inject Native UX Enhancements
         run: |
           set -e
           yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
@@ -40,12 +40,13 @@ jobs:
 
           rm -f capacitor.config.ts capacitor.config.js capacitor.config.json
           WEB_DIR="dist"
-          if test -d "build"; then WEB_DIR="build"; fi
+          [ -d "build" ] && WEB_DIR="build"
           printf '{"appId":"com.calendarcontstd.app","appName":"Calendar","webDir":"%s","server":{"cleartext":true,"androidScheme":"https"},"plugins":{"CapacitorHttp":{"enabled":true}}}\n' "$WEB_DIR" > capacitor.config.json
 
           rm -rf android
           npx cap add android
           npx cap sync android
+
           sed -i 's/<string name="app_name">.*<\/string>/<string name="app_name">Calendar<\/string>/g' android/app/src/main/res/values/strings.xml
 
           MANIFEST="android/app/src/main/AndroidManifest.xml"
@@ -54,65 +55,50 @@ jobs:
           grep -q 'android.permission.INTERNET' "$MANIFEST" || sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET" \/>\n    <application/g' "$MANIFEST"
           grep -q 'android.permission.ACCESS_NETWORK_STATE' "$MANIFEST" || sed -i 's/<application/<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" \/>\n    <application/g' "$MANIFEST"
           grep -q 'android.permission.RECORD_AUDIO' "$MANIFEST" || sed -i 's/<application/<uses-permission android:name="android.permission.RECORD_AUDIO" \/>\n    <application/g' "$MANIFEST"
-          grep -q 'android.permission.WRITE_EXTERNAL_STORAGE' "$MANIFEST" || sed -i 's/<application/<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" \/>\n    <application/g' "$MANIFEST"
-          grep -q 'android.permission.READ_EXTERNAL_STORAGE' "$MANIFEST" || sed -i 's/<application/<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" \/>\n    <application/g' "$MANIFEST"
 
-          export BUILD_DATE=$(date +%Y%m%d)
-          export RUN_NUM="${{ github.run_number }}"
-          node -e '
-            const fs = require("fs");
-            const p = "android/app/build.gradle";
-            let g = fs.readFileSync(p, "utf8");
-            g = g.replace(/versionCode\s+\d+/, "versionCode " + process.env.RUN_NUM);
-            g = g.replace(/versionName\s+"[^"]*"/, "versionName \"1.0." + process.env.BUILD_DATE + "\"");
-            fs.writeFileSync(p, g);
+          BUILD_DATE=$(date +%Y%m%d)
+          RUN_NUM="${{ github.run_number }}"
+          sed -i "s/versionCode [0-9]*/versionCode ${RUN_NUM}/g" android/app/build.gradle
+          sed -i "s/versionName \".*\"/versionName \"1.0.${BUILD_DATE}\"/g" android/app/build.gradle
 
-            const target = "android/app/src/main/java/com/calendarcontstd/app/MainActivity.java";
-            if (!fs.existsSync(target)) process.exit(0);
-            const q = String.fromCharCode(34), sq = String.fromCharCode(39), lb = String.fromCharCode(91), rb = String.fromCharCode(93);
-            const sel = lb + "data-back" + rb + "," + lb + "aria-label*=返回" + rb + "," + lb + "aria-label*=关闭" + rb + ",.back-btn";
-            const jsStr = "(function(){var b=document.querySelector(" + sq + sel + sq + ");if(!b){var bs=document.querySelectorAll(" + sq + "button" + sq + ");for(var i=0;i<bs.length;i++){var r=bs.item(i).getBoundingClientRect(),t=(bs.item(i).innerText||" + sq + sq + ").trim();if(r.top>=0&&r.top<120&&(t===" + sq + "返回" + sq + "||t===" + sq + "关闭" + sq + "||t===" + sq + "←" + sq + ")){b=bs.item(i);break;}}}if(b){b.click();return " + sq + "closed" + sq + ";}return " + sq + "none" + sq + ";})()";
-            const code = [
-              "package com.calendarcontstd.app;",
-              "import android.Manifest;import android.content.ContentValues;import android.content.pm.PackageManager;import android.net.Uri;",
-              "import android.os.Build;import android.os.Bundle;import android.os.Environment;import android.provider.MediaStore;",
-              "import android.util.Base64;import android.webkit.DownloadListener;import android.webkit.ValueCallback;import android.webkit.WebView;import android.widget.Toast;",
-              "import androidx.activity.OnBackPressedCallback;import androidx.core.app.ActivityCompat;import androidx.core.content.ContextCompat;",
-              "import com.getcapacitor.BridgeActivity;import java.io.File;import java.io.FileOutputStream;import java.io.OutputStream;",
-              "import java.net.URLDecoder;import java.util.ArrayList;import java.util.List;",
-              "public class MainActivity extends BridgeActivity {",
-              "  private long lastBackTime = 0;",
-              "  @Override protected void onCreate(Bundle savedInstanceState) {",
-              "    super.onCreate(savedInstanceState);",
-              "    List perms = new ArrayList();",
-              "    if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) perms.add(Manifest.permission.RECORD_AUDIO);",
-              "    if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P && ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);",
-              "    if (!perms.isEmpty()) ActivityCompat.requestPermissions(this, (String" + lb + rb + ") perms.toArray(new String" + lb + "0" + rb + "), 1001);",
-              "    if (this.getBridge() != null && this.getBridge().getWebView() != null) {",
-              "      WebView wv = this.getBridge().getWebView(); wv.getSettings().setTextZoom(100);",
-              "      wv.setDownloadListener(new DownloadListener() { @Override public void onDownloadStart(String url, String ua, String cd, String mime, long len) { try {",
-              "        if (url != null && url.startsWith(" + q + "data:" + q + ")) {",
-              "          String fn = " + q + "calendar_backup_" + q + " + System.currentTimeMillis() + " + q + ".json" + q + ";",
-              "          int idx = url.indexOf(" + q + "," + q + "); String head = url.substring(0, idx), body = url.substring(idx + 1);",
-              "          byte" + lb + rb + " bytes = head.contains(" + q + ";base64" + q + ") ? Base64.decode(body, Base64.DEFAULT) : URLDecoder.decode(body, " + q + "UTF-8" + q + ").getBytes(" + q + "UTF-8" + q + ");",
-              "          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {",
-              "            ContentValues v = new ContentValues(); v.put(MediaStore.Downloads.DISPLAY_NAME, fn); v.put(MediaStore.Downloads.MIME_TYPE, " + q + "application/json" + q + "); v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);",
-              "            Uri u = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v); if (u != null) { try (OutputStream os = getContentResolver().openOutputStream(u)) { os.write(bytes); } }",
-              "          } else { File d = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS); if (!d.exists()) d.mkdirs(); try (FileOutputStream fos = new FileOutputStream(new File(d, fn))) { fos.write(bytes); } }",
-              "          Toast.makeText(MainActivity.this, " + q + "备份已保存至下载目录: " + q + " + fn, Toast.LENGTH_LONG).show();",
-              "        } } catch (Exception e) { Toast.makeText(MainActivity.this, " + q + "保存失败，请使用剪贴板备份" + q + ", Toast.LENGTH_SHORT).show(); } } });",
-              "    }",
-              "    getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) { @Override public void handleOnBackPressed() {",
-              "      final WebView wv = MainActivity.this.getBridge() != null ? MainActivity.this.getBridge().getWebView() : null;",
-              "      if (wv != null) { wv.evaluateJavascript(" + q + jsStr + q + ", new ValueCallback() { @Override public void onReceiveValue(Object valObj) {",
-              "        String val = String.valueOf(valObj); if (val != null && val.contains(" + q + "closed" + q + ")) return; if (wv.canGoBack()) { wv.goBack(); return; }",
-              "        long now = System.currentTimeMillis(); if (now - lastBackTime < 2000) finish(); else { lastBackTime = now; Toast.makeText(MainActivity.this, " + q + "再按一次退出 Calendar" + q + ", Toast.LENGTH_SHORT).show(); }",
-              "      } }); } else { finish(); }",
-              "    } });",
-              "  } }"
-            ].join("\n");
-            fs.writeFileSync(target, code + "\n");
-          '
+          MAIN_ACT="android/app/src/main/java/com/calendarcontstd/app/MainActivity.java"
+          if [ -f "$MAIN_ACT" ]; then
+            printf '%s\n' \
+              'package com.calendarcontstd.app;' \
+              'import android.os.Bundle;' \
+              'import android.webkit.ValueCallback;' \
+              'import android.webkit.WebView;' \
+              'import android.widget.Toast;' \
+              'import androidx.activity.OnBackPressedCallback;' \
+              'import com.getcapacitor.BridgeActivity;' \
+              'public class MainActivity extends BridgeActivity {' \
+              '    private long lastBackTime = 0;' \
+              '    @Override' \
+              '    protected void onCreate(Bundle savedInstanceState) {' \
+              '        super.onCreate(savedInstanceState);' \
+              '        if (this.getBridge() != null && this.getBridge().getWebView() != null) {' \
+              '            this.getBridge().getWebView().getSettings().setTextZoom(100);' \
+              '        }' \
+              '        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {' \
+              '            @Override' \
+              '            public void handleOnBackPressed() {' \
+              '                final WebView wv = MainActivity.this.getBridge() != null ? MainActivity.this.getBridge().getWebView() : null;' \
+              '                if (wv != null) {' \
+              '                    wv.evaluateJavascript("(function(){var b=document.querySelector(\"[data-back],[aria-label*=返回],[aria-label*=关闭],.back-btn\");if(!b){var bs=document.querySelectorAll(\"button\");for(var i=0;i<bs.length;i++){var r=bs[i].getBoundingClientRect(),t=(bs[i].innerText||\"\").trim();if(r.top>=0&&r.top<120&&(t===\"返回\"||t===\"关闭\"||t===\"←\")){b=bs[i];break;}}}if(b){b.click();return \"closed\";}return \"none\";})()", new ValueCallback<String>() {' \
+              '                        @Override' \
+              '                        public void onReceiveValue(String val) {' \
+              '                            if (val != null && val.contains("closed")) return;' \
+              '                            if (wv.canGoBack()) { wv.goBack(); return; }' \
+              '                            long now = System.currentTimeMillis();' \
+              '                            if (now - lastBackTime < 2000) { finish(); } else { lastBackTime = now; Toast.makeText(MainActivity.this, "再按一次退出 Calendar", Toast.LENGTH_SHORT).show(); }' \
+              '                        }' \
+              '                    });' \
+              '                } else { finish(); }' \
+              '            }' \
+              '        });' \
+              '    }' \
+              '}' > "$MAIN_ACT"
+          fi
 
           cd android
           chmod +x gradlew

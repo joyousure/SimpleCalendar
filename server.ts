@@ -1623,6 +1623,164 @@ async function startServer() {
     }
   });
 
+  // -------------------------------------------------------------------------
+  // Strictly Allowlisted Polymarket Read-Only & Batch Translation Proxy Routes
+  // -------------------------------------------------------------------------
+  let cachedPolymarketEvents: { ts: number; data: unknown[] } | null = null;
+  const POLYMARKET_CACHE_TTL_MS = 60 * 1000;
+
+  app.get('/api/polymarket/events', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const force = req.query.force === '1';
+    if (!force && cachedPolymarketEvents && Date.now() - cachedPolymarketEvents.ts < POLYMARKET_CACHE_TTL_MS) {
+      res.json(cachedPolymarketEvents.data);
+      return;
+    }
+    try {
+      const upstream = await fetch(
+        'https://gamma-api.polymarket.com/events?active=true&closed=false&order=volume24hr&ascending=false&limit=40',
+        {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (compatible; MacroPulseBot/1.0)',
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(9000),
+        }
+      );
+      if (!upstream.ok) {
+        if (cachedPolymarketEvents) {
+          res.json(cachedPolymarketEvents.data);
+          return;
+        }
+        res.status(502).json({ ok: false, error: `Upstream HTTP ${upstream.status}` });
+        return;
+      }
+      const data = (await upstream.json()) as unknown;
+      if (!Array.isArray(data)) {
+        res.status(502).json({ ok: false, error: 'Unexpected Polymarket payload' });
+        return;
+      }
+      cachedPolymarketEvents = { ts: Date.now(), data };
+      res.json(data);
+    } catch {
+      if (cachedPolymarketEvents) {
+        res.json(cachedPolymarketEvents.data);
+        return;
+      }
+      res.status(502).json({ ok: false, error: 'Polymarket proxy request failed' });
+    }
+  });
+
+  app.post('/api/polymarket/translate', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const rawText = typeof req.body?.text === 'string' ? req.body.text : '';
+    const trimmed = rawText.trim();
+    if (!trimmed || trimmed.length > 12000) {
+      res.status(400).json({ ok: false, error: 'Invalid translation payload' });
+      return;
+    }
+    try {
+      const formBody = new URLSearchParams({
+        client: 'gtx',
+        sl: 'en',
+        tl: 'zh-CN',
+        dt: 't',
+        q: trimmed,
+      });
+      const upstream = await fetch('https://translate.googleapis.com/translate_a/single', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+          'User-Agent': 'Mozilla/5.0 (compatible; MacroPulseBot/1.0)',
+        },
+        body: formBody.toString(),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!upstream.ok) {
+        res.status(502).json({ ok: false, error: `Translate HTTP ${upstream.status}` });
+        return;
+      }
+      const json = (await upstream.json()) as unknown;
+      let translatedText = '';
+      if (Array.isArray(json) && Array.isArray(json[0])) {
+        translatedText = (json[0] as Array<unknown>)
+          .map((seg) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
+          .join('');
+      }
+      if (!translatedText) {
+        res.status(502).json({ ok: false, error: 'Empty translation output' });
+        return;
+      }
+      res.json({ ok: true, translatedText });
+    } catch {
+      res.status(502).json({ ok: false, error: 'Translation proxy unavailable' });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Strictly Allowlisted 4-Source FX Desk Snapshot Route (Sina / CFETS / BOC / ER-API)
+  // -------------------------------------------------------------------------
+  let cachedFxDeskPayload: {
+    ts: number;
+    data: {
+      sinaText: string;
+      cfetsJson: unknown;
+      bocHtml: string;
+      erApiJson: unknown;
+      fetchedAt: number;
+    };
+  } | null = null;
+  const FX_DESK_CACHE_TTL_MS = 25 * 1000;
+
+  app.get('/api/forex/desk-snapshot', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const force = req.query.force === '1';
+    if (!force && cachedFxDeskPayload && Date.now() - cachedFxDeskPayload.ts < FX_DESK_CACHE_TTL_MS) {
+      res.json(cachedFxDeskPayload.data);
+      return;
+    }
+
+    const fetchSinaFx = async (): Promise<string> => {
+      try {
+        const resp = await fetch(
+          'https://hq.sinajs.cn/list=fx_susdcnh,fx_susdcny,fx_seurcny,fx_sgbpcny,fx_sjpycny,fx_shkdcny,fx_saudcny,fx_scadcny,fx_schfcny,fx_ssgdcny',
+          {
+            headers: {
+              Referer: 'https://finance.sina.com.cn',
+              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            },
+            signal: AbortSignal.timeout(5500),
+          }
+        );
+        if (!resp.ok) return '';
+        const buf = await resp.arrayBuffer();
+        return new TextDecoder('gb18030', { fatal: false }).decode(buf);
+      } catch {
+        return '';
+      }
+    };
+
+    const [sinaText, cfetsRes, bocRes, erApiRes] = await Promise.all([
+      fetchSinaFx(),
+      fetchJsonSafe('https://www.chinamoney.com.cn/ags/ms/cm-u-bk-ccpr/CcprHisNew', 5500),
+      fetchTextBufferAware('https://www.boc.cn/sourcedb/whpj/', 6000),
+      fetchJsonSafe('https://open.er-api.com/v6/latest/CNY', 5500),
+    ]);
+
+    const payload = {
+      sinaText,
+      cfetsJson: cfetsRes.ok ? cfetsRes.data : null,
+      bocHtml: bocRes.ok ? bocRes.text : '',
+      erApiJson: erApiRes.ok ? erApiRes.data : null,
+      fetchedAt: Date.now(),
+    };
+
+    if (sinaText || cfetsRes.ok || bocRes.ok || erApiRes.ok) {
+      cachedFxDeskPayload = { ts: Date.now(), data: payload };
+    }
+    res.json(payload);
+  });
+
   if (!IS_PROD) {
     type ViteDevServer = import('vite').ViteDevServer;
     let viteInstance: ViteDevServer | null = null;

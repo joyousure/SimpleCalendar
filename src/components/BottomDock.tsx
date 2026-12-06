@@ -22,6 +22,7 @@ interface BottomDockProps {
   onOpenHealth?: () => void;
   onOpenLaws?: () => void;
   onOpenExplore?: () => void;
+  hideFab?: boolean;
   settings: AppSettings;
 }
 
@@ -111,6 +112,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onOpenHealth,
   onOpenLaws,
   onOpenExplore,
+  hideFab = false,
   settings,
 }) => {
   const t = getTranslation(settings.language);
@@ -144,8 +146,16 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     return () => clearHoldTimer();
   }, [clearHoldTimer]);
 
+  const shouldHideFab = currentTab === 'explore' || Boolean(hideFab);
+
+  useEffect(() => {
+    if (shouldHideFab && isRadialOpen) {
+      setIsRadialOpen(false);
+    }
+  }, [shouldHideFab, isRadialOpen]);
+
   useSystemBackLayer(
-    isRadialOpen,
+    !shouldHideFab && isRadialOpen,
     () => setIsRadialOpen(false),
     BACK_PRIORITY.MENU_POPOVER,
     'bottom-dock-radial'
@@ -357,89 +367,93 @@ export const BottomDock: React.FC<BottomDockProps> = ({
 
   return (
     <>
-      {/* Radial Quick Menu Backdrop */}
-      {isRadialOpen && (
-        <div
-          onClick={() => setIsRadialOpen(false)}
-          className="fixed inset-0 z-40 bg-black/25 dark:bg-black/45 backdrop-blur-xs animate-modal-backdrop"
-          aria-hidden="true"
-        />
-      )}
+      {!shouldHideFab && (
+        <>
+          {/* Radial Quick Menu Backdrop */}
+          {isRadialOpen && (
+            <div
+              onClick={() => setIsRadialOpen(false)}
+              className="fixed inset-0 z-40 bg-black/25 dark:bg-black/45 backdrop-blur-xs animate-modal-backdrop"
+              aria-hidden="true"
+            />
+          )}
 
-      {/* Radial Quick Action Arc Anchored to FAB */}
-      {isRadialOpen && (
-        <div
-          role="menu"
-          aria-label={t.createEvent}
-          className={`fixed bottom-[86px] sm:bottom-[96px] z-50 pointer-events-none ${
-            isRtl ? 'left-4 sm:left-6' : 'right-4 sm:right-6'
-          }`}
-        >
-          <div className="relative w-12 h-12 sm:w-[50px] sm:h-[50px]">
-            {radialItems.map((item) => {
-              const Icon = item.icon;
-              return (
-                <div
-                  key={item.id}
-                  style={{
-                    transform: `translate3d(${item.offsetX}px, ${item.offsetY}px, 0)`,
-                  }}
-                  className="absolute inset-0 flex items-center justify-center pointer-events-auto"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      triggerHaptic('selection', hapticsEnabled);
-                      setIsRadialOpen(false);
-                      item.action();
-                    }}
-                    style={{ animationDelay: item.delay }}
-                    className={`group relative w-12 h-12 rounded-full ${item.accent} flex items-center justify-center border border-white/45 dark:border-white/25 active:scale-95 transition-transform cursor-pointer animate-radial-item`}
-                    aria-label={item.label}
-                  >
-                    <Icon className="w-5 h-5" />
-                    <span
-                      className={`pointer-events-none absolute top-1/2 -translate-y-1/2 whitespace-nowrap px-2.5 py-1 rounded-full text-[11px] font-bold bg-white/95 dark:bg-neutral-900/95 text-neutral-900 dark:text-neutral-100 border border-neutral-200/80 dark:border-white/15 shadow-md backdrop-blur-xl ${
-                        isRtl ? 'left-full ml-2' : 'right-full mr-2'
-                      }`}
+          {/* Radial Quick Action Arc Anchored to FAB */}
+          {isRadialOpen && (
+            <div
+              role="menu"
+              aria-label={t.createEvent}
+              className={`fixed bottom-[86px] sm:bottom-[96px] z-50 pointer-events-none ${
+                isRtl ? 'left-4 sm:left-6' : 'right-4 sm:right-6'
+              }`}
+            >
+              <div className="relative w-12 h-12 sm:w-[50px] sm:h-[50px]">
+                {radialItems.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <div
+                      key={item.id}
+                      style={{
+                        transform: `translate3d(${item.offsetX}px, ${item.offsetY}px, 0)`,
+                      }}
+                      className="absolute inset-0 flex items-center justify-center pointer-events-auto"
                     >
-                      {item.label}
-                    </span>
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          triggerHaptic('selection', hapticsEnabled);
+                          setIsRadialOpen(false);
+                          item.action();
+                        }}
+                        style={{ animationDelay: item.delay }}
+                        className={`group relative w-12 h-12 rounded-full ${item.accent} flex items-center justify-center border border-white/45 dark:border-white/25 active:scale-95 transition-transform cursor-pointer animate-radial-item`}
+                        aria-label={item.label}
+                      >
+                        <Icon className="w-5 h-5" />
+                        <span
+                          className={`pointer-events-none absolute top-1/2 -translate-y-1/2 whitespace-nowrap px-2.5 py-1 rounded-full text-[11px] font-bold bg-white/95 dark:bg-neutral-900/95 text-neutral-900 dark:text-neutral-100 border border-neutral-200/80 dark:border-white/15 shadow-md backdrop-blur-xl ${
+                            isRtl ? 'left-full ml-2' : 'right-full mr-2'
+                          }`}
+                        >
+                          {item.label}
+                        </span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
-      {/* Floating Circular Liquid-Glass "+" FAB (Short Tap: New Event | Long Press: Radial Quick Menu) */}
-      <button
-        type="button"
-        onPointerDown={handleFabPointerDown}
-        onPointerMove={handleFabPointerMove}
-        onPointerUp={handleFabPointerUpOrCancel}
-        onPointerCancel={handleFabPointerUpOrCancel}
-        onContextMenu={(e) => e.preventDefault()}
-        onClick={handleFabClick}
-        className={`fixed bottom-[86px] sm:bottom-[96px] z-50 w-12 h-12 sm:w-[50px] sm:h-[50px] rounded-full flex items-center justify-center active:scale-92 transition-all cursor-pointer touch-none select-none backdrop-blur-2xl backdrop-saturate-180 ${
-          isRtl ? 'left-4 sm:left-6' : 'right-4 sm:right-6'
-        } ${
-          isRadialOpen
-            ? 'bg-neutral-900 text-white dark:bg-white dark:text-neutral-900 shadow-[0_12px_32px_rgba(0,0,0,0.28)] rotate-45 border border-white/20'
-            : 'bg-white/84 hover:bg-white/95 dark:bg-neutral-900/82 dark:hover:bg-neutral-800/90 text-neutral-900 dark:text-white border border-black/[0.07] dark:border-white/[0.15] shadow-[0_8px_24px_rgba(0,0,0,0.10),0_2px_6px_rgba(0,0,0,0.05),inset_0_1px_1px_rgba(255,255,255,0.95)] dark:shadow-[0_10px_28px_rgba(0,0,0,0.45),inset_0_1px_1px_rgba(255,255,255,0.16)]'
-        }`}
-        title={t.createEvent}
-        aria-label={t.createEvent}
-        aria-expanded={isRadialOpen}
-      >
-        {isRadialOpen ? (
-          <X className="w-5 h-5 stroke-[2.2] -rotate-45" />
-        ) : (
-          <Plus className="w-5 h-5 stroke-[2.1]" />
-        )}
-      </button>
+          {/* Floating Circular Liquid-Glass "+" FAB (Short Tap: New Event | Long Press: Radial Quick Menu) */}
+          <button
+            type="button"
+            onPointerDown={handleFabPointerDown}
+            onPointerMove={handleFabPointerMove}
+            onPointerUp={handleFabPointerUpOrCancel}
+            onPointerCancel={handleFabPointerUpOrCancel}
+            onContextMenu={(e) => e.preventDefault()}
+            onClick={handleFabClick}
+            className={`fixed bottom-[86px] sm:bottom-[96px] z-50 w-12 h-12 sm:w-[50px] sm:h-[50px] rounded-full flex items-center justify-center active:scale-92 transition-all cursor-pointer touch-none select-none backdrop-blur-2xl backdrop-saturate-180 ${
+              isRtl ? 'left-4 sm:left-6' : 'right-4 sm:right-6'
+            } ${
+              isRadialOpen
+                ? 'bg-neutral-900 text-white dark:bg-white dark:text-neutral-900 shadow-[0_12px_32px_rgba(0,0,0,0.28)] rotate-45 border border-white/20'
+                : 'bg-white/84 hover:bg-white/95 dark:bg-neutral-900/82 dark:hover:bg-neutral-800/90 text-neutral-900 dark:text-white border border-black/[0.07] dark:border-white/[0.15] shadow-[0_8px_24px_rgba(0,0,0,0.10),0_2px_6px_rgba(0,0,0,0.05),inset_0_1px_1px_rgba(255,255,255,0.95)] dark:shadow-[0_10px_28px_rgba(0,0,0,0.45),inset_0_1px_1px_rgba(255,255,255,0.16)]'
+            }`}
+            title={t.createEvent}
+            aria-label={t.createEvent}
+            aria-expanded={isRadialOpen}
+          >
+            {isRadialOpen ? (
+              <X className="w-5 h-5 stroke-[2.2] -rotate-45" />
+            ) : (
+              <Plus className="w-5 h-5 stroke-[2.1]" />
+            )}
+          </button>
+        </>
+      )}
 
       {/* Native iOS Floating Capsule Liquid-Glass Tab Dock */}
       <nav

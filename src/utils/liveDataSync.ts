@@ -17,14 +17,6 @@ import { fetchLiveTravelSync } from './travelLiveSync';
 export type RouteDiagnosisType = '智能分流' | '全局代理' | '直连网络';
 export type SpeedTestNodeMode = 'auto' | 'cn' | 'global';
 
-export interface SpeedConnectivityNodeResult {
-  id: string;
-  label: string;
-  group: 'infra' | 'news';
-  ok: boolean;
-  latencyMs: number | null;
-}
-
 export interface LiveNetworkInfo {
   ip: string;
   city: string;
@@ -55,25 +47,6 @@ const DOMESTIC_WASM_POOL = [
   'https://unpkg.com/sql.js@1.10.3/dist/sql-wasm.wasm',
   'https://cdn.staticfile.net/sql.js/1.10.3/sql-wasm.wasm',
 ] as const;
-
-const CONNECTIVITY_MATRIX_NODES: ReadonlyArray<{
-  id: string;
-  label: string;
-  group: 'infra' | 'news';
-  url: string;
-}> = [
-  { id: 'baidu', label: '百度', group: 'infra', url: 'https://www.baidu.com/favicon.ico' },
-  { id: 'aliyun', label: '阿里云', group: 'infra', url: 'https://www.aliyun.com/favicon.ico' },
-  { id: 'tencent', label: '腾讯', group: 'infra', url: 'https://www.qq.com/favicon.ico' },
-  { id: 'cloudflare', label: 'Cloudflare', group: 'infra', url: 'https://www.cloudflare.com/favicon.ico' },
-  { id: 'github', label: 'GitHub', group: 'infra', url: 'https://github.com/favicon.ico' },
-  { id: 'qiushi', label: '求是', group: 'news', url: 'https://www.qstheory.cn/' },
-  { id: 'zjxc', label: '浙江宣传', group: 'news', url: 'https://zjnews.zjol.com.cn/zjxc/' },
-  { id: 'zaobao', label: '联合早报', group: 'news', url: 'https://www.zaobao.com/' },
-  { id: 'lifeweek', label: '三联周刊', group: 'news', url: 'https://www.lifeweek.com.cn/' },
-  { id: 'liaowang', label: '瞭望', group: 'news', url: 'https://lw.news.cn/' },
-  { id: 'yicai', label: '第一财经', group: 'news', url: 'https://www.yicai.com/' },
-];
 
 // 预分配复用 1.5MB 可打印 ASCII 字符 (A-Z, a-z, 0-9) 上传载荷，避免 OPTIONS 预检与编码拦截
 const UPLOAD_ASCII_BYTES = 1_572_864;
@@ -417,67 +390,6 @@ export async function fetchLiveNetworkInfo(
   return working;
 }
 
-export async function probeConnectivityMatrix(
-  externalSignal?: AbortSignal
-): Promise<SpeedConnectivityNodeResult[]> {
-  const probes = CONNECTIVITY_MATRIX_NODES.map(async (node): Promise<SpeedConnectivityNodeResult> => {
-    const t0 = performance.now();
-    let cleanup: (() => void) | undefined;
-    let sig: AbortSignal;
-
-    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
-      const timeoutSig = AbortSignal.timeout(4000);
-      if (
-        externalSignal &&
-        'any' in AbortSignal &&
-        typeof (AbortSignal as unknown as { any?: (s: AbortSignal[]) => AbortSignal }).any === 'function'
-      ) {
-        sig = (AbortSignal as unknown as { any: (s: AbortSignal[]) => AbortSignal }).any([
-          timeoutSig,
-          externalSignal,
-        ]);
-      } else if (externalSignal) {
-        const combined = combineTimeoutAndExternalSignal(4000, externalSignal);
-        sig = combined.signal;
-        cleanup = combined.cleanup;
-      } else {
-        sig = timeoutSig;
-      }
-    } else {
-      const combined = combineTimeoutAndExternalSignal(4000, externalSignal);
-      sig = combined.signal;
-      cleanup = combined.cleanup;
-    }
-
-    try {
-      await fetch(appendCacheBuster(node.url, node.id), {
-        mode: 'no-cors',
-        cache: 'no-store',
-        signal: sig,
-      });
-      return {
-        id: node.id,
-        label: node.label,
-        group: node.group,
-        ok: true,
-        latencyMs: Math.max(1, Math.round(performance.now() - t0)),
-      };
-    } catch {
-      return {
-        id: node.id,
-        label: node.label,
-        group: node.group,
-        ok: false,
-        latencyMs: null,
-      };
-    } finally {
-      cleanup?.();
-    }
-  });
-
-  return Promise.all(probes);
-}
-
 export async function measureRealNetworkSpeed(
   onProgress?: (
     phase: 'ping' | 'download' | 'upload',
@@ -488,7 +400,6 @@ export async function measureRealNetworkSpeed(
   options?: {
     signal?: AbortSignal;
     nodeMode?: SpeedTestNodeMode;
-    onMatrixUpdate?: (nodes: SpeedConnectivityNodeResult[]) => void;
   }
 ): Promise<{
   downloadMbps: number;
@@ -508,15 +419,6 @@ export async function measureRealNetworkSpeed(
 
   throwIfAborted();
   onProgress?.('ping', 0, 0, 0);
-
-  // 并行异步触发多节点连通性矩阵探测 (mode: 'no-cors', AbortSignal.timeout(4000))
-  if (options?.onMatrixUpdate) {
-    void probeConnectivityMatrix(externalSignal).then((nodes) => {
-      if (!externalSignal?.aborted) {
-        options.onMatrixUpdate?.(nodes);
-      }
-    });
-  }
 
   // 1. RTT & Jitter 探测 (无 Forbidden Headers，仅 URL 穿透)
   const pingTarget =

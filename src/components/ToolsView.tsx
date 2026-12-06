@@ -24,6 +24,7 @@ import {
   loadCachedMarketQuotes,
   fetchLiveForexRates,
   loadCachedForexRates,
+  loadOfflineCachedForexSnapshot,
   fetchForexPairSeries,
   fetchLiveBenchmarkRates,
   loadCachedBenchmarkRates,
@@ -36,17 +37,26 @@ import {
   getMarketTrendTheme,
 } from '../utils/financeService';
 import {
+  getNewYorkFxMarketStatus,
+  computeCanonicalPairDeskInfo,
+} from '../utils/forexDeskService';
+import {
   LiveNetworkInfo,
   SpeedTestNodeMode,
-  SpeedConnectivityNodeResult,
   fetchLiveNetworkInfo,
   loadCachedNetworkInfo,
   measureRealNetworkSpeed,
-  probeConnectivityMatrix,
 } from '../utils/liveDataSync';
+import {
+  NormalizedIp,
+  PublicIpFetchStatus,
+  startWebRtcExitProbe,
+  evaluateWebRtcExitDiagnosis,
+} from '../utils/webrtcProbe';
 import { saveSpeedTestRecordIdb } from '../utils/offlineDb';
 import { BACK_PRIORITY, useSystemBackLayer } from '../utils/systemBack';
 import type { NoteOpenIntent } from '../utils/notesDb';
+import { resolvePolymarketLangMode } from '../utils/polymarketService';
 
 const MarketAnalysisModal = lazy(() =>
   import('./MarketAnalysisModal').then((m) => ({ default: m.MarketAnalysisModal }))
@@ -68,6 +78,9 @@ const AppleNotesWorkspace = lazy(() =>
 );
 const EnergyMarketPanel = lazy(() =>
   import('./EnergyMarketPanel').then((m) => ({ default: m.EnergyMarketPanel }))
+);
+const PolymarketPulsePanel = lazy(() =>
+  import('./PolymarketPulsePanel').then((m) => ({ default: m.PolymarketPulsePanel }))
 );
 import { saveFileToDevice } from '../utils/fileTransfer';
 import {
@@ -156,6 +169,7 @@ interface ToolsViewProps {
     articleId?: string;
   } | null;
   toolsResetSeq?: number;
+  onSuppressFabChange?: (hidden: boolean) => void;
 }
 
 // 10 Tools categorized by Financial and Utilities
@@ -174,6 +188,7 @@ export type ToolSubTab =
   | 'life_guide'; // 🧭 人生指南 (高性价比循证生活手册 · 全离线IndexedDB存档)
 
 type DepositTermKey = 'demand' | '3m' | '6m' | '1y' | '2y' | '3y' | '5y' | 'cd3y';
+type StockSubTab = MarketRegion | 'wind';
 
 interface AccountingRecord {
   id: string;
@@ -192,6 +207,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   onUpdateCountdowns = () => {},
   requestedSubTab = null,
   toolsResetSeq = 0,
+  onSuppressFabChange,
 }) => {
   const t = getTranslation(settings.language);
   const ui = getExtraLabels(settings.language);
@@ -277,17 +293,46 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   const [liveQuotes, setLiveQuotes] = useState<LiveMarketQuote[]>(() => loadCachedMarketQuotes());
   const [selectedQuote, setSelectedQuote] = useState<LiveMarketQuote | null>(null);
   const [marketCategoryTab, setMarketCategoryTab] = useState<MarketCategory>('index');
-  const [marketRegionTab, setMarketRegionTab] = useState<MarketRegion>('cn');
+  const [marketRegionTab, setMarketRegionTab] = useState<StockSubTab>('cn');
   const [isStockRefreshing, setIsStockRefreshing] = useState(false);
   const [isEnergySyncing, setIsEnergySyncing] = useState(false);
   const [isEnergyOverlayOpen, setIsEnergyOverlayOpen] = useState(false);
   const [energyRefreshSeq, setEnergyRefreshSeq] = useState(0);
   const [lastEnergyUpdateTime, setLastEnergyUpdateTime] = useState<string>('');
+  const [isPolymarketSyncing, setIsPolymarketSyncing] = useState(false);
+  const [isPolymarketOverlayOpen, setIsPolymarketOverlayOpen] = useState(false);
+  const [polymarketRefreshSeq, setPolymarketRefreshSeq] = useState(0);
+  const [lastPolymarketUpdateTime, setLastPolymarketUpdateTime] = useState<string>('');
   useEffect(() => {
     if (viewMode !== 'detail' || activeTab !== 'stocks' || marketCategoryTab !== 'energy') {
       setIsEnergyOverlayOpen(false);
     }
   }, [viewMode, activeTab, marketCategoryTab]);
+  useEffect(() => {
+    if (
+      viewMode !== 'detail' ||
+      activeTab !== 'stocks' ||
+      marketCategoryTab !== 'index' ||
+      marketRegionTab !== 'wind'
+    ) {
+      setIsPolymarketOverlayOpen(false);
+    }
+  }, [viewMode, activeTab, marketCategoryTab, marketRegionTab]);
+  useEffect(() => {
+    const shouldHideFab =
+      viewMode === 'detail' &&
+      (activeTab === 'forex' ||
+        activeTab === 'speedtest' ||
+        (activeTab === 'stocks' &&
+          marketCategoryTab === 'index' &&
+          marketRegionTab === 'wind'));
+    onSuppressFabChange?.(shouldHideFab);
+  }, [viewMode, activeTab, marketCategoryTab, marketRegionTab, onSuppressFabChange]);
+  useEffect(() => {
+    return () => {
+      onSuppressFabChange?.(false);
+    };
+  }, [onSuppressFabChange]);
   const [isGlobalSyncing, setIsGlobalSyncing] = useState(false);
   const [lastStockUpdateTime, setLastStockUpdateTime] = useState<string>(() => {
     const cached = loadCachedMarketQuotes();
@@ -321,6 +366,10 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   const handleRefreshStockMarket = () => {
     if (marketCategoryTab === 'energy') {
       setEnergyRefreshSeq((seq) => seq + 1);
+      return;
+    }
+    if (marketCategoryTab === 'index' && marketRegionTab === 'wind') {
+      setPolymarketRefreshSeq((seq) => seq + 1);
       return;
     }
     refreshLiveMarkets(true);
@@ -500,26 +549,41 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   }, [loanYears, refreshLiveMarkets, refreshBenchmarkRates, refreshLiveMacro]);
 
   useEffect(() => {
+    let cancelled = false;
     if (activeTab === 'stocks') {
       refreshLiveMarkets(false);
-      fetchLiveForexRates().then(setForexSnapshot);
+      fetchLiveForexRates().then((snap) => {
+        if (!cancelled) setForexSnapshot(snap);
+      });
     } else if (activeTab === 'macro') {
       refreshLiveMacro(false, true);
       refreshLiveMarkets(false);
-      fetchLiveForexRates().then(setForexSnapshot);
+      fetchLiveForexRates().then((snap) => {
+        if (!cancelled) setForexSnapshot(snap);
+      });
     } else if (activeTab === 'rates') {
       hasCustomLoanRateRef.current = false;
       hasCustomHpfRateRef.current = false;
       hasCustomDepositRateRef.current = false;
       refreshBenchmarkRates(false, true);
     } else if (activeTab === 'forex') {
-      fetchLiveForexRates().then(setForexSnapshot);
+      loadOfflineCachedForexSnapshot().then((offlineSnap) => {
+        if (!cancelled && offlineSnap && !forexSnapshotRef.current?.deskMeta) {
+          setForexSnapshot(offlineSnap);
+        }
+      });
+      fetchLiveForexRates().then((snap) => {
+        if (!cancelled) setForexSnapshot(snap);
+      });
     } else if (activeTab === 'travel') {
       fetchLiveTravelSync(false).then(setTravelSync);
-    } else if (activeTab === 'speedtest') {
+    } else if (activeTab === 'speedtest' && viewMode === 'detail') {
       refreshDualExitNetInfo();
     }
-  }, [activeTab, refreshLiveMarkets, refreshBenchmarkRates, refreshLiveMacro]);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, viewMode, refreshLiveMarkets, refreshBenchmarkRates, refreshLiveMacro]);
 
   // Periodic live polling every 15s while viewing stocks
   useEffect(() => {
@@ -534,6 +598,13 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     setIsEnergySyncing(syncing);
     if (updatedAt) {
       setLastEnergyUpdateTime(updatedAt);
+    }
+  }, []);
+
+  const handlePolymarketSyncMetaChange = useCallback((syncing: boolean, updatedAt?: string) => {
+    setIsPolymarketSyncing(syncing);
+    if (updatedAt) {
+      setLastPolymarketUpdateTime(updatedAt);
     }
   }, []);
 
@@ -943,16 +1014,18 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   };
 
   // -------------------------------------------------------------
-  // Tool 4: 💱 实时汇率 (双向实时换算 + 历史走势 + 明确数据源标注)
+  // Tool 4: 💱 实时汇率 (四路交易台定价矩阵 + 防吞小数点双向换算 + 历史走势)
   // -------------------------------------------------------------
   const [forexSnapshot, setForexSnapshot] = useState<LiveForexSnapshot>(() => loadCachedForexRates());
+  const forexSnapshotRef = useRef<LiveForexSnapshot>(forexSnapshot);
+  forexSnapshotRef.current = forexSnapshot;
   const TROY_OZ_GRAMS = 31.1034768;
-  const usdToCny = forexSnapshot.rates.CNY || 6.6757;
+  const usdToCny = forexSnapshot.cnyRates?.USD || forexSnapshot.rates.CNY || 6.6757;
   const [forexBaseCurrency, setForexBaseCurrency] = useState('CNY');
   const [forexTargetCurrency, setForexTargetCurrency] = useState('USD');
   const [forexInputStr, setForexInputStr] = useState('100');
   const [forexTargetStr, setForexTargetStr] = useState('');
-  const [forexLastEditedSide, setForexLastEditedSide] = useState<'base' | 'target'>('base');
+  const [forexActiveSide, setForexActiveSide] = useState<'base' | 'quote'>('base');
   const [isForexRefreshing, setIsForexRefreshing] = useState(false);
   const [forexPairTimeframe, setForexPairTimeframe] = useState<ForexPairTimeframe>('1M');
   const [forexPairSeries, setForexPairSeries] = useState<ForexPairSeries | null>(null);
@@ -979,6 +1052,15 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
         baseBadge: string;
         targetBadge: string;
         disclaimer: string;
+        marketOpen: string;
+        marketClosed: string;
+        offlineBadge: string;
+        cnhSpotLabel: string;
+        cfetsMidLabel: string;
+        spreadPipsLabel: string;
+        bocSpotLabel: string;
+        percentilePrefix: string;
+        percentileSuffix: string;
         tfLabels: Record<ForexPairTimeframe, string>;
         providers: Record<'er_api' | 'ecb' | 'fawaz' | 'cache', string>;
       }
@@ -997,13 +1079,22 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
         lowLabel: '区间最低',
         baseBadge: '基准',
         targetBadge: '目标',
-        disclaimer: '采用国际外汇中间价参考数据，实际结售汇请以银行实时牌价为准',
+        disclaimer: '融合新浪在岸/离岸、CFETS中间价、中行现汇牌价及交叉盘参考，实际结售汇以银行牌价为准',
+        marketOpen: '交易中',
+        marketClosed: '周末休市 · 周五收盘',
+        offlineBadge: '离线快照',
+        cnhSpotLabel: '离岸CNH即期',
+        cfetsMidLabel: 'CFETS中间价',
+        spreadPipsLabel: '两地汇差',
+        bocSpotLabel: '中行现汇买/卖',
+        percentilePrefix: '当前处于区间 ',
+        percentileSuffix: '% 分位',
         tfLabels: { '7D': '7天', '1M': '1个月', '3M': '3个月', '1Y': '1年' },
         providers: {
           er_api: 'ExchangeRate-API（国际银行间中间价）',
           ecb: '欧洲央行 ECB（Frankfurter 参考汇率）',
-          fawaz: 'FawazFX 全球实时汇率源',
-          cache: '本地参考汇率缓存',
+          fawaz: 'CurrencyAPI 全球实时汇率源',
+          cache: '本地离线汇率快照',
         },
       },
       'zh-TW': {
@@ -1020,13 +1111,22 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
         lowLabel: '區間最低',
         baseBadge: '基準',
         targetBadge: '目標',
-        disclaimer: '採用國際外匯中間價參考數據，實際交易請以銀行即時牌價為準',
+        disclaimer: '融合新浪在岸/離岸、CFETS中間價、中行現匯牌價及交叉盤參考，實際交易以銀行牌價為準',
+        marketOpen: '交易中',
+        marketClosed: '週末休市 · 週五收盤',
+        offlineBadge: '離線快照',
+        cnhSpotLabel: '離岸CNH即期',
+        cfetsMidLabel: 'CFETS中間價',
+        spreadPipsLabel: '兩地匯差',
+        bocSpotLabel: '中行現匯買/賣',
+        percentilePrefix: '當前處於區間 ',
+        percentileSuffix: '% 分位',
         tfLabels: { '7D': '7天', '1M': '1個月', '3M': '3個月', '1Y': '1年' },
         providers: {
           er_api: 'ExchangeRate-API（國際銀行間中間價）',
           ecb: '歐洲央行 ECB（Frankfurter 參考匯率）',
-          fawaz: 'FawazFX 全球即時匯率源',
-          cache: '本地參考匯率快取',
+          fawaz: 'CurrencyAPI 全球即時匯率源',
+          cache: '本地離線匯率快照',
         },
       },
       ja: {
@@ -1043,13 +1143,22 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
         lowLabel: '安値',
         baseBadge: '基準',
         targetBadge: '対象',
-        disclaimer: 'インターバンク仲値参考レート（実取引は各金融機関レートをご確認ください）',
+        disclaimer: '銀行間仲値および主要銀行参考レート（実取引は各金融機関レートをご確認ください）',
+        marketOpen: '取引中',
+        marketClosed: '週末休場 · 金曜終値',
+        offlineBadge: 'オフライン',
+        cnhSpotLabel: 'オフショアCNH',
+        cfetsMidLabel: 'CFETS仲値',
+        spreadPipsLabel: 'CNY/CNH差',
+        bocSpotLabel: 'BOC 買/売',
+        percentilePrefix: 'レンジ内 ',
+        percentileSuffix: '% 水準',
         tfLabels: { '7D': '7日', '1M': '1ヶ月', '3M': '3ヶ月', '1Y': '1年' },
         providers: {
           er_api: 'ExchangeRate-API (銀行間仲値)',
           ecb: '欧州中央銀行 ECB (Frankfurter)',
-          fawaz: 'FawazFX グローバル為替フィード',
-          cache: 'ローカルキャッシュ',
+          fawaz: 'CurrencyAPI 為替フィード',
+          cache: 'オフラインスナップショット',
         },
       },
       ko: {
@@ -1067,12 +1176,21 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
         baseBadge: '기준',
         targetBadge: '목표',
         disclaimer: '국제 매매기준율 참고치이며 실제 거래 시 은행 고시 환율을 확인하세요',
+        marketOpen: '거래 중',
+        marketClosed: '주말 휴장 · 금요일 종가',
+        offlineBadge: '오프라인',
+        cnhSpotLabel: '역외 CNH',
+        cfetsMidLabel: 'CFETS 기준율',
+        spreadPipsLabel: '역내외 스프레드',
+        bocSpotLabel: 'BOC 매수/매도',
+        percentilePrefix: '구간 내 ',
+        percentileSuffix: '% 분위',
         tfLabels: { '7D': '7일', '1M': '1개월', '3M': '3개월', '1Y': '1년' },
         providers: {
           er_api: 'ExchangeRate-API (은행간 기준율)',
           ecb: '유럽중앙은행 ECB (Frankfurter)',
-          fawaz: 'FawazFX 글로벌 환율',
-          cache: '로컬 캐시',
+          fawaz: 'CurrencyAPI 글로벌 환율',
+          cache: '오프라인 스냅샷',
         },
       },
       en: {
@@ -1089,13 +1207,22 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
         lowLabel: 'Low',
         baseBadge: 'Base',
         targetBadge: 'Target',
-        disclaimer: 'Mid-market FX reference rates for informational use; check bank execution quotes',
+        disclaimer: 'Multi-source FX desk reference (Sina/CFETS/BOC/Cross); check bank execution quotes',
+        marketOpen: 'Trading',
+        marketClosed: 'Weekend Closed · Fri Close',
+        offlineBadge: 'Offline Snapshot',
+        cnhSpotLabel: 'Offshore CNH',
+        cfetsMidLabel: 'CFETS Mid',
+        spreadPipsLabel: 'CNY/CNH Spread',
+        bocSpotLabel: 'BOC Bid/Ask',
+        percentilePrefix: 'At ',
+        percentileSuffix: '% of period range',
         tfLabels: { '7D': '7D', '1M': '1M', '3M': '3M', '1Y': '1Y' },
         providers: {
           er_api: 'ExchangeRate-API (Mid-Market)',
           ecb: 'European Central Bank (Frankfurter)',
-          fawaz: 'FawazFX Global FX Feed',
-          cache: 'Local Fallback Cache',
+          fawaz: 'CurrencyAPI Global FX Feed',
+          cache: 'Offline Snapshot',
         },
       },
     };
@@ -1141,65 +1268,106 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
 
   const getUnitExchangeRate = useCallback(
     (fromCode: string, toCode: string): number => {
+      if (fromCode === toCode) return 1;
+      const cnyRates = forexSnapshot.cnyRates;
+      if (cnyRates) {
+        const fromCny = fromCode === 'CNY' ? 1 : cnyRates[fromCode];
+        const toCny = toCode === 'CNY' ? 1 : cnyRates[toCode];
+        if (
+          typeof fromCny === 'number' &&
+          Number.isFinite(fromCny) &&
+          fromCny > 0 &&
+          typeof toCny === 'number' &&
+          Number.isFinite(toCny) &&
+          toCny > 0
+        ) {
+          const directRes = fromCny / toCny;
+          if (Number.isFinite(directRes) && directRes > 0) return directRes;
+        }
+      }
       const baseItem = currencyMatrix[fromCode];
       const targetItem = currencyMatrix[toCode];
       if (!baseItem || !targetItem || baseItem.rateToUsd <= 0) return 0;
       const res = targetItem.rateToUsd / baseItem.rateToUsd;
       return Number.isFinite(res) ? res : 0;
     },
-    [currencyMatrix]
+    [currencyMatrix, forexSnapshot.cnyRates]
   );
 
-  const forexInputAmount = useMemo(() => {
-    const parsed = parseFloat(forexInputStr);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-  }, [forexInputStr]);
+  const forexDirectUnitRate = getUnitExchangeRate(forexBaseCurrency, forexTargetCurrency);
 
-  const getConvertedRate = (targetCode: string) => {
-    try {
-      const unitRate = getUnitExchangeRate(forexBaseCurrency, targetCode);
-      const res = forexInputAmount * unitRate;
-      return Number.isFinite(res) ? res : 0;
-    } catch {
-      return 0;
+  const forexInputAmount = useMemo(() => {
+    if (forexActiveSide === 'base') {
+      const parsed = parseFloat(forexInputStr);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
     }
-  };
+    const parsedTarget = parseFloat(forexTargetStr);
+    if (!Number.isFinite(parsedTarget) || parsedTarget <= 0 || forexDirectUnitRate <= 0) return 0;
+    return parsedTarget / forexDirectUnitRate;
+  }, [forexActiveSide, forexInputStr, forexTargetStr, forexDirectUnitRate]);
+
+  const getConvertedRate = useCallback(
+    (targetCode: string) => {
+      try {
+        const unitRate = getUnitExchangeRate(forexBaseCurrency, targetCode);
+        const res = forexInputAmount * unitRate;
+        return Number.isFinite(res) ? res : 0;
+      } catch {
+        return 0;
+      }
+    },
+    [forexBaseCurrency, forexInputAmount, getUnitExchangeRate]
+  );
+
+  const displayBaseStr =
+    forexActiveSide === 'base'
+      ? forexInputStr
+      : forexTargetStr.trim() === ''
+      ? ''
+      : formatForexNumericInput(forexInputAmount, forexBaseCurrency);
 
   const displayTargetStr =
-    forexLastEditedSide === 'target'
+    forexActiveSide === 'quote'
       ? forexTargetStr
+      : forexInputStr.trim() === ''
+      ? ''
       : formatForexNumericInput(getConvertedRate(forexTargetCurrency), forexTargetCurrency);
 
   const handleForexInputChange = (raw: string) => {
-    setForexLastEditedSide('base');
+    setForexActiveSide('base');
     setForexInputStr(sanitizeForexDecimal(raw));
   };
 
   const handleForexTargetInputChange = (raw: string) => {
-    const trimmed = sanitizeForexDecimal(raw);
-    setForexLastEditedSide('target');
-    setForexTargetStr(trimmed);
-    const parsedTarget = parseFloat(trimmed);
-    const unitRate = getUnitExchangeRate(forexBaseCurrency, forexTargetCurrency);
-    if (Number.isFinite(parsedTarget) && parsedTarget > 0 && unitRate > 0) {
-      setForexInputStr(formatForexNumericInput(parsedTarget / unitRate, forexBaseCurrency));
+    setForexActiveSide('quote');
+    setForexTargetStr(sanitizeForexDecimal(raw));
+  };
+
+  const handleApplyQuickForexAmount = (amt: number) => {
+    const str = String(amt);
+    if (forexActiveSide === 'quote') {
+      setForexTargetStr(str);
     } else {
-      setForexInputStr('0');
+      setForexActiveSide('base');
+      setForexInputStr(str);
     }
   };
 
   const handleSwapForexPair = () => {
     const nextBase = forexTargetCurrency;
     const nextTarget = forexBaseCurrency;
+    const anchorStr = forexActiveSide === 'quote' ? forexTargetStr : forexInputStr;
     setForexBaseCurrency(nextBase);
     setForexTargetCurrency(nextTarget);
-    setForexLastEditedSide('base');
+    setForexActiveSide('base');
+    setForexInputStr(anchorStr || '100');
     setForexPairHoverIdx(null);
   };
 
   const handleCopyForexResult = () => {
+    const baseOut = displayBaseStr || '0';
     const outVal = displayTargetStr || '0';
-    const text = `${forexInputStr || '0'} ${forexBaseCurrency} = ${outVal} ${forexTargetCurrency}`;
+    const text = `${baseOut} ${forexBaseCurrency} = ${outVal} ${forexTargetCurrency}`;
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(text).then(() => {
         setForexCopied(true);
@@ -2090,11 +2258,15 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   };
 
   // -------------------------------------------------------------
-  // Tool 7: ⚡ 网络测速 (W3C Fetch 合规 + 双出口异步探测 + 严格 AbortController 熔断)
+  // Tool 7: ⚡ 网络测速 (W3C Fetch 合规 + 双出口异步探测 + WebRTC STUN + 严格 AbortController 熔断)
   // -------------------------------------------------------------
   const [netInfo, setNetInfo] = useState<LiveNetworkInfo>(() => loadCachedNetworkInfo());
+  const netInfoRef = useRef<LiveNetworkInfo>(netInfo);
+  netInfoRef.current = netInfo;
   const [speedNodeMode, setSpeedNodeMode] = useState<SpeedTestNodeMode>('auto');
-  const [connectivityMatrix, setConnectivityMatrix] = useState<SpeedConnectivityNodeResult[]>([]);
+  const [publicIpStatus, setPublicIpStatus] = useState<PublicIpFetchStatus>('loading');
+  const [webrtcIps, setWebrtcIps] = useState<NormalizedIp[]>([]);
+  const [webrtcStatus, setWebrtcStatus] = useState<'probing' | 'done'>('probing');
   const [isSpeedTesting, setIsSpeedTesting] = useState(false);
   const [speedProgress, setSpeedProgress] = useState(100);
   const [speedPhase, setSpeedPhase] = useState<'idle' | 'ping' | 'download' | 'upload' | 'done'>('idle');
@@ -2110,26 +2282,69 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
 
   const speedAbortCtrlRef = useRef<AbortController | null>(null);
   const netInfoAbortCtrlRef = useRef<AbortController | null>(null);
+  const webrtcProbeIdRef = useRef(0);
+  const webrtcCancelRef = useRef<(() => void) | null>(null);
+
+  const cancelWebRtcProbe = useCallback(() => {
+    webrtcProbeIdRef.current += 1;
+    if (webrtcCancelRef.current) {
+      webrtcCancelRef.current();
+      webrtcCancelRef.current = null;
+    }
+  }, []);
+
+  const triggerWebRtcProbe = useCallback(() => {
+    webrtcCancelRef.current?.();
+    webrtcCancelRef.current = null;
+    const probeId = webrtcProbeIdRef.current + 1;
+    webrtcProbeIdRef.current = probeId;
+    setWebrtcStatus('probing');
+    webrtcCancelRef.current = startWebRtcExitProbe({
+      timeoutMs: 2500,
+      onSettled: (ips) => {
+        if (webrtcProbeIdRef.current !== probeId) return;
+        webrtcCancelRef.current = null;
+        setWebrtcIps(ips);
+        setWebrtcStatus('done');
+      },
+    });
+  }, []);
+
+  const webrtcDiagnosis = useMemo(
+    () =>
+      evaluateWebRtcExitDiagnosis({
+        webrtcStatus,
+        webrtcIps,
+        publicIp: netInfo.ip,
+        publicIpStatus,
+      }),
+    [webrtcStatus, webrtcIps, netInfo.ip, publicIpStatus]
+  );
 
   const refreshDualExitNetInfo = useCallback(() => {
     netInfoAbortCtrlRef.current?.abort();
     const ctrl = new AbortController();
     netInfoAbortCtrlRef.current = ctrl;
+    setPublicIpStatus('loading');
+    triggerWebRtcProbe();
+
     void fetchLiveNetworkInfo(ctrl.signal, (partial) => {
       if (!ctrl.signal.aborted) {
         setNetInfo(partial);
       }
-    }).then((finalInfo) => {
-      if (!ctrl.signal.aborted) {
+    })
+      .then((finalInfo) => {
+        if (ctrl.signal.aborted) return;
         setNetInfo(finalInfo);
-      }
-    });
-    void probeConnectivityMatrix(ctrl.signal).then((nodes) => {
-      if (!ctrl.signal.aborted) {
-        setConnectivityMatrix(nodes);
-      }
-    });
-  }, []);
+        const hasValidIp = Boolean(finalInfo.isLive && finalInfo.ip && finalInfo.ip !== '--');
+        setPublicIpStatus(hasValidIp ? 'success' : 'error');
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) {
+          setPublicIpStatus('error');
+        }
+      });
+  }, [triggerWebRtcProbe]);
 
   const abortAllSpeedRequests = useCallback(() => {
     if (speedAbortCtrlRef.current) {
@@ -2140,6 +2355,13 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
       netInfoAbortCtrlRef.current.abort();
       netInfoAbortCtrlRef.current = null;
     }
+    setPublicIpStatus((prev) =>
+      prev === 'loading'
+        ? netInfoRef.current.ip && netInfoRef.current.ip !== '--'
+          ? 'success'
+          : 'error'
+        : prev
+    );
     setIsSpeedTesting(false);
     setSpeedPhase((prev) => (prev === 'done' ? 'done' : 'idle'));
   }, []);
@@ -2153,26 +2375,30 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
       setIsSpeedTesting(false);
       setSpeedPhase('idle');
       setSpeedNodeMode(nextMode);
+      triggerWebRtcProbe();
     },
-    []
+    [triggerWebRtcProbe]
   );
 
   useEffect(() => {
     if (activeTab !== 'speedtest' || viewMode !== 'detail') {
       abortAllSpeedRequests();
+      cancelWebRtcProbe();
       return;
     }
     const onVisibilityChange = () => {
       if (typeof document !== 'undefined' && document.hidden) {
         abortAllSpeedRequests();
+        cancelWebRtcProbe();
       }
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       abortAllSpeedRequests();
+      cancelWebRtcProbe();
     };
-  }, [activeTab, viewMode, abortAllSpeedRequests]);
+  }, [activeTab, viewMode, abortAllSpeedRequests, cancelWebRtcProbe]);
 
   const runSpeedTest = async () => {
     if (isSpeedTesting) return;
@@ -2184,6 +2410,8 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     setSpeedProgress(12);
     setSpeedPhase('ping');
     setLiveGaugeMbps(0);
+    setPublicIpStatus('loading');
+    triggerWebRtcProbe();
     setSpeedMetrics((prev) => ({
       ...prev,
       download: 0,
@@ -2199,12 +2427,19 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
         latestNetInfo = partial;
         setNetInfo(partial);
       }
-    }).then((finalInfo) => {
-      if (!ctrl.signal.aborted) {
+    })
+      .then((finalInfo) => {
+        if (ctrl.signal.aborted) return;
         latestNetInfo = finalInfo;
         setNetInfo(finalInfo);
-      }
-    });
+        const hasValidIp = Boolean(finalInfo.isLive && finalInfo.ip && finalInfo.ip !== '--');
+        setPublicIpStatus(hasValidIp ? 'success' : 'error');
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) {
+          setPublicIpStatus('error');
+        }
+      });
 
     try {
       const result = await measureRealNetworkSpeed(
@@ -2227,11 +2462,6 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
         {
           signal: ctrl.signal,
           nodeMode: speedNodeMode,
-          onMatrixUpdate: (nodes) => {
-            if (!ctrl.signal.aborted) {
-              setConnectivityMatrix(nodes);
-            }
-          },
         }
       );
 
@@ -2480,10 +2710,20 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   );
 
   const stocksSyncActive =
-    (marketCategoryTab === 'energy' ? isEnergySyncing : isStockRefreshing) || isGlobalSyncing;
+    (marketCategoryTab === 'energy'
+      ? isEnergySyncing
+      : marketCategoryTab === 'index' && marketRegionTab === 'wind'
+      ? isPolymarketSyncing
+      : isStockRefreshing) || isGlobalSyncing;
 
   const suppressToolCloseDataBack =
-    activeTab === 'stocks' && marketCategoryTab === 'energy' && isEnergyOverlayOpen;
+    activeTab === 'stocks' &&
+    ((marketCategoryTab === 'energy' && isEnergyOverlayOpen) ||
+      (marketCategoryTab === 'index' && marketRegionTab === 'wind' && isPolymarketOverlayOpen));
+
+  const polymarketLangMode = resolvePolymarketLangMode(settings.language);
+  const windTabLabel =
+    polymarketLangMode === 'zh-TW' ? '風向' : polymarketLangMode === 'zh-CN' ? '风向' : 'Pulse';
 
   const toolCloseBtn = (
     <button
@@ -2493,8 +2733,8 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
         abortAllSpeedRequests();
         closeToolDetail();
       }}
-      aria-label="返回"
-      title={t.backButton}
+      aria-label={activeTab === 'forex' || activeTab === 'speedtest' ? '关闭' : '返回'}
+      title={activeTab === 'forex' || activeTab === 'speedtest' ? '关闭' : t.backButton}
       className="w-9 h-9 rounded-xl bg-neutral-100/90 dark:bg-white/[0.08] hover:bg-neutral-200/80 dark:hover:bg-white/15 border border-neutral-200/70 dark:border-white/12 text-neutral-600 dark:text-neutral-300 hover:text-neutral-950 dark:hover:text-white flex items-center justify-center transition-all active:scale-95 cursor-pointer shrink-0"
     >
       <X className="w-4 h-4 stroke-[2.2]" />
@@ -2591,6 +2831,8 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                   {ui.toolLastUpdated}{' '}
                   {marketCategoryTab === 'energy' && lastEnergyUpdateTime
                     ? lastEnergyUpdateTime
+                    : marketCategoryTab === 'index' && marketRegionTab === 'wind' && lastPolymarketUpdateTime
+                    ? lastPolymarketUpdateTime
                     : lastStockUpdateTime}
                 </span>
                 {toolCloseBtn}
@@ -2637,16 +2879,17 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               </button>
             </div>
 
-            {/* Regional Filter Row for Stocks (evenly distributed across mobile/landscape/tablet/TV) */}
+            {/* Regional Filter Row + Wind Macro Sentiment Tab for Stocks */}
             {marketCategoryTab === 'index' && (
-              <div className="grid grid-cols-4 gap-1 p-1 rounded-full bg-neutral-100/95 dark:bg-white/[0.08] border border-neutral-200/75 dark:border-white/10 w-full shrink-0">
+              <div className="grid grid-cols-5 gap-1 p-1 rounded-full bg-neutral-100/95 dark:bg-white/[0.08] border border-neutral-200/75 dark:border-white/10 w-full shrink-0">
                 {(
                   [
                     { id: 'cn', label: ui.marketRegionCn },
                     { id: 'us', label: ui.marketRegionUs },
                     { id: 'asia', label: ui.marketRegionAsia },
                     { id: 'eu', label: ui.marketRegionEu },
-                  ] as { id: MarketRegion; label: string }[]
+                    { id: 'wind', label: windTabLabel },
+                  ] as { id: StockSubTab; label: string }[]
                 ).map((reg) => {
                   const isActive = marketRegionTab === reg.id;
                   return (
@@ -2654,7 +2897,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                       key={reg.id}
                       type="button"
                       onClick={() => setMarketRegionTab(reg.id)}
-                      className={`px-1.5 sm:px-3 py-1.5 rounded-full text-xs sm:text-[13px] transition-all text-center truncate cursor-pointer border min-w-0 ${
+                      className={`px-1 sm:px-3 py-1.5 rounded-full text-xs sm:text-[13px] transition-all text-center truncate cursor-pointer border min-w-0 ${
                         isActive
                           ? 'bg-white dark:bg-neutral-800 border-neutral-300/70 dark:border-white/25 text-neutral-950 dark:text-white font-bold shadow-sm'
                           : 'bg-transparent border-transparent text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200 hover:bg-white/60 dark:hover:bg-white/[0.06] font-medium'
@@ -2667,7 +2910,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               </div>
             )}
 
-            {/* Clean Stacked Quote Cards / Energy Pro Panel / Cross-Market Metal Arbitrage Terminal */}
+            {/* Clean Stacked Quote Cards / Wind Macro Pulse / Energy Pro Panel / Cross-Market Metal Arbitrage Terminal */}
             {marketCategoryTab === 'metal' ? (
               <div className="flex-1 min-h-0 overflow-y-auto py-0.5 pb-1 pe-0.5">
                 <Suspense
@@ -2693,6 +2936,26 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                   refreshTrigger={energyRefreshSeq}
                   onSyncMetaChange={handleEnergySyncMetaChange}
                   onOverlayVisibilityChange={setIsEnergyOverlayOpen}
+                  onToast={showToast}
+                />
+              </Suspense>
+            ) : marketRegionTab === 'wind' ? (
+              <Suspense
+                fallback={
+                  <div className="flex-1 flex items-center justify-center text-xs text-neutral-400">
+                    {polymarketLangMode === 'en'
+                      ? 'Loading macro sentiment...'
+                      : polymarketLangMode === 'zh-TW'
+                      ? '正在載入宏觀風向...'
+                      : '正在加载宏观风向...'}
+                  </div>
+                }
+              >
+                <PolymarketPulsePanel
+                  language={settings.language}
+                  refreshTrigger={polymarketRefreshSeq}
+                  onSyncMetaChange={handlePolymarketSyncMetaChange}
+                  onOverlayVisibilityChange={setIsPolymarketOverlayOpen}
                   onToast={showToast}
                 />
               </Suspense>
@@ -3701,14 +3964,17 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           </div>
         )}
 
-        {/* ================= TAB 4: 💱 实时汇率 (双向实时换算 + ECB历史走势 + 12币种矩阵 + 数据来源标注) ================= */}
+        {/* ================= TAB 4: 💱 实时汇率 (四路交易台 + 防吞小数点双向换算 + 区间水位标尺 + 响应式双栏) ================= */}
         {activeTab === 'forex' && (() => {
           const providerCode = forexSnapshot.providerCode || (forexSnapshot.isLive ? 'er_api' : 'cache');
           const providerDisplay = forexSnapshot.sourceName || forexPro.providers[providerCode];
-          const unitRateDirect = getUnitExchangeRate(forexBaseCurrency, forexTargetCurrency);
+          const unitRateDirect = forexDirectUnitRate;
           const unitRateInverse = getUnitExchangeRate(forexTargetCurrency, forexBaseCurrency);
           const pairPts = forexPairSeries?.points || [];
-          const activeFxPt = forexPairHoverIdx !== null && pairPts[forexPairHoverIdx] ? pairPts[forexPairHoverIdx] : pairPts[pairPts.length - 1] || null;
+          const activeFxPt =
+            forexPairHoverIdx !== null && pairPts[forexPairHoverIdx]
+              ? pairPts[forexPairHoverIdx]
+              : pairPts[pairPts.length - 1] || null;
           const fxVals = pairPts.map((p) => p.rate);
           const fxMin = fxVals.length > 0 ? Math.min(...fxVals) : unitRateDirect;
           const fxMax = fxVals.length > 0 ? Math.max(...fxVals) : unitRateDirect;
@@ -3717,9 +3983,9 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           const fxPlotMax = fxMax + fxSpan * 0.14;
           const fxPlotSpan = Math.max(fxPlotMax - fxPlotMin, 0.0001);
           const FX_W = 480;
-          const FX_H = 88;
+          const FX_H = 92;
           const FX_PX = 8;
-          const FX_PY = 8;
+          const FX_PY = 10;
           const mapFxX = (idx: number) =>
             pairPts.length <= 1 ? FX_PX : FX_PX + (idx / (pairPts.length - 1)) * (FX_W - FX_PX * 2);
           const mapFxY = (r: number) =>
@@ -3736,8 +4002,68 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           const rateDec = unitRateDirect < 0.1 ? 5 : unitRateDirect >= 50 ? 2 : 4;
           const invDec = unitRateInverse < 0.1 ? 5 : unitRateInverse >= 50 ? 2 : 4;
 
+          const nySession = getNewYorkFxMarketStatus();
+          const isOfflineSnapshot = Boolean(forexSnapshot.deskMeta?.isOfflineSnapshot || !forexSnapshot.isLive);
+          const deskInfo = computeCanonicalPairDeskInfo(
+            forexBaseCurrency,
+            forexTargetCurrency,
+            forexSnapshot.rates,
+            forexSnapshot.deskMeta
+          );
+          const canonicalDec = deskInfo.spotRate < 0.1 ? 5 : deskInfo.spotRate >= 50 ? 2 : 4;
+          const usdCnyDec = 4;
+          const bocDec = deskInfo.bocForeignCode === 'JPY' || deskInfo.bocForeignCode === 'KRW' ? 5 : 4;
+          const effectiveCnhSpot = deskInfo.involvesCny
+            ? deskInfo.cnhRate
+            : deskInfo.usdCnhOffshore > 0
+            ? deskInfo.usdCnhOffshore
+            : null;
+          const effectiveCnhDec = deskInfo.involvesCny ? canonicalDec : usdCnyDec;
+          const effectiveCfetsMid = deskInfo.involvesCny ? deskInfo.cfetsMidRate : deskInfo.usdCnyCfets;
+          const effectiveCfetsDec = deskInfo.involvesCny ? canonicalDec : usdCnyDec;
+          const effectivePipsDiff = deskInfo.involvesCny ? deskInfo.pipsDiff : deskInfo.usdCnyPips;
+          const rangePctRaw =
+            fxMax === fxMin
+              ? 50
+              : Math.max(0, Math.min(100, ((unitRateDirect - fxMin) / (fxMax - fxMin)) * 100));
+          const rangePct = Math.round(rangePctRaw);
+
+          const hoverPt =
+            forexPairHoverIdx !== null && pairPts[forexPairHoverIdx]
+              ? pairPts[forexPairHoverIdx]
+              : null;
+          const hoverBaseRate = pairPts.length > 0 ? pairPts[0].rate : 0;
+          const hoverDeltaPct =
+            hoverPt && hoverBaseRate > 0 ? ((hoverPt.rate - hoverBaseRate) / hoverBaseRate) * 100 : 0;
+          const hoverLeftPct =
+            forexPairHoverIdx !== null && pairPts.length > 1
+              ? (forexPairHoverIdx / (pairPts.length - 1)) * 100
+              : 50;
+
+          const updateHoverFromClientX = (clientX: number) => {
+            if (!forexSvgRef.current || pairPts.length < 2) return;
+            const rect = forexSvgRef.current.getBoundingClientRect();
+            const relX = ((clientX - rect.left) / rect.width) * FX_W;
+            let best = 0;
+            let minD = Infinity;
+            for (let i = 0; i < pairPts.length; i++) {
+              const d = Math.abs(mapFxX(i) - relX);
+              if (d < minD) {
+                minD = d;
+                best = i;
+              }
+            }
+            setForexPairHoverIdx(best);
+          };
+
+          const hasDeskRef =
+            effectiveCnhSpot !== null ||
+            effectiveCfetsMid !== null ||
+            effectivePipsDiff !== null ||
+            (deskInfo.bocBuy !== null && deskInfo.bocSell !== null);
+
           return (
-            <div className="h-full flex flex-col justify-between overflow-hidden gap-1.5">
+            <div className="max-w-6xl mx-auto w-full h-full flex flex-col justify-between overflow-hidden gap-1.5">
               {/* Header Bar */}
               <div className="flex items-center justify-between gap-2 border-b border-neutral-200/70 dark:border-white/10 pb-1.5 shrink-0">
                 <div className="min-w-0 space-y-0.5">
@@ -3774,11 +4100,28 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                       <span className="truncate">{forexPro.sourcePrefix}：{providerDisplay}</span>
                     </span>
                   </div>
-                  <div className="text-[10px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400 flex items-center gap-1.5 ps-5.5 truncate">
+                  <div className="text-[10px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400 flex flex-wrap items-center gap-x-2 gap-y-0.5 ps-5.5">
                     <span>
                       {forexPro.quoteDateLabel}：{forexSnapshot.rateDate || toDateString(new Date())}
                       {forexSnapshot.updatedAt ? ` · ${forexSnapshot.updatedAt}` : ''}
                     </span>
+                    <span
+                      className={`inline-flex items-center gap-1 font-sans font-semibold ${
+                        nySession.isOpen
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-neutral-500 dark:text-neutral-400'
+                      }`}
+                    >
+                      {nySession.isOpen && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>{nySession.isOpen ? forexPro.marketOpen : forexPro.marketClosed}</span>
+                    </span>
+                    {isOfflineSnapshot && (
+                      <span className="px-1.5 py-0 rounded bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/25 font-sans text-[9.5px] font-semibold">
+                        {forexPro.offlineBadge}
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -3787,15 +4130,21 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                 </div>
               </div>
 
-              {/* Compact 1-Page Adaptive Workspace (Converter + Full-Size Chart on Left, 12-Currency Matrix on Right on Desktop/Landscape) */}
-              <div className="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-12 gap-2 py-0.5 overflow-y-auto lg:overflow-hidden pb-1">
-                {/* Left Column: Converter + Full-Size ECB Trend Chart */}
-                <div className="lg:col-span-6 flex flex-col gap-2 min-h-0">
+              {/* Responsive 2-Column Trading Desk Split (>=768px & Landscape Short Viewports) */}
+              <div className="flex-1 min-h-0 flex flex-col md:grid md:grid-cols-12 [@media(max-height:560px)]:grid [@media(max-height:560px)]:grid-cols-12 gap-2.5 py-0.5 overflow-y-auto md:overflow-hidden [@media(max-height:560px)]:overflow-hidden pb-24 md:pb-1 [@media(max-height:560px)]:pb-1">
+                {/* Left Column: Bidirectional Converter + Desk Strip + Historical Trend Chart */}
+                <div className="md:col-span-6 [@media(max-height:560px)]:col-span-6 flex flex-col gap-2 min-h-0 md:overflow-y-auto [@media(max-height:560px)]:overflow-y-auto md:pb-24 [@media(max-height:560px)]:pb-24">
                   {/* Bidirectional Dual-Currency Converter Card */}
-                  <div className="rounded-2xl bg-gradient-to-br from-indigo-500/[0.09] via-blue-500/[0.06] to-sky-500/[0.09] dark:from-indigo-500/15 dark:via-blue-500/10 dark:to-sky-500/15 border border-indigo-500/20 dark:border-indigo-400/25 p-2 sm:p-2.5 space-y-1.5 shadow-2xs shrink-0">
+                  <div className="rounded-2xl bg-gradient-to-br from-indigo-500/[0.09] via-blue-500/[0.06] to-sky-500/[0.09] dark:from-indigo-500/15 dark:via-blue-500/10 dark:to-sky-500/15 border border-indigo-500/20 dark:border-indigo-400/25 p-2.5 space-y-2 shadow-2xs shrink-0">
                     <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1 sm:gap-1.5">
                       {/* From Side */}
-                      <div className="rounded-xl bg-white/95 dark:bg-neutral-900/90 border border-neutral-200/80 dark:border-white/10 focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20 px-2 py-1.5 sm:px-2.5 space-y-1 shadow-2xs transition-all min-w-0">
+                      <div
+                        className={`rounded-xl bg-white/95 dark:bg-neutral-900/90 border px-2 py-1.5 sm:px-2.5 space-y-1 shadow-2xs transition-all min-w-0 ${
+                          forexActiveSide === 'base'
+                            ? 'border-indigo-500/60 ring-1 ring-indigo-500/15'
+                            : 'border-neutral-200/80 dark:border-white/10'
+                        } focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20`}
+                      >
                         <div className="flex items-center gap-1 min-w-0">
                           <span className="text-sm leading-none shrink-0" aria-hidden="true">
                             {currencyMatrix[forexBaseCurrency]?.flag}
@@ -3806,7 +4155,6 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                               const next = e.target.value;
                               if (next === forexTargetCurrency) setForexTargetCurrency(forexBaseCurrency);
                               setForexBaseCurrency(next);
-                              setForexLastEditedSide('base');
                             }}
                             aria-label={forexPro.fromLabel}
                             className="w-full min-w-0 bg-transparent text-[11px] sm:text-[11.5px] font-bold text-neutral-900 dark:text-neutral-100 focus:outline-none cursor-pointer truncate"
@@ -3826,19 +4174,22 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                           <input
                             type="text"
                             inputMode="decimal"
-                            value={forexInputStr}
-                            onChange={(e) => handleForexInputChange(e.target.value)}
-                            onBlur={() => {
-                              if (!forexInputStr) setForexInputStr('0');
+                            value={displayBaseStr}
+                            onFocus={() => {
+                              if (forexActiveSide !== 'base') {
+                                setForexInputStr(displayBaseStr);
+                                setForexActiveSide('base');
+                              }
                             }}
+                            onChange={(e) => handleForexInputChange(e.target.value)}
                             placeholder="100"
                             className="flex-1 bg-transparent text-end font-black font-mono tabular-nums text-sm sm:text-lg text-neutral-950 dark:text-white focus:outline-none min-w-0"
                           />
-                          {forexInputStr && forexInputStr !== '0' && (
+                          {displayBaseStr && displayBaseStr !== '0' && (
                             <button
                               type="button"
                               onClick={() => {
-                                setForexLastEditedSide('base');
+                                setForexActiveSide('base');
                                 setForexInputStr('');
                               }}
                               className="w-4 h-4 sm:w-5 sm:h-5 rounded-full flex items-center justify-center text-neutral-400 hover:text-neutral-700 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-white/10 cursor-pointer shrink-0"
@@ -3863,8 +4214,14 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                         </button>
                       </div>
 
-                      {/* To Side (also directly editable) */}
-                      <div className="rounded-xl bg-white/95 dark:bg-neutral-900/90 border border-indigo-200/80 dark:border-indigo-500/30 focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20 px-2 py-1.5 sm:px-2.5 space-y-1 shadow-2xs transition-all min-w-0">
+                      {/* To Side (Anti-Decimal-Swallowing Bidirectional Input) */}
+                      <div
+                        className={`rounded-xl bg-white/95 dark:bg-neutral-900/90 border px-2 py-1.5 sm:px-2.5 space-y-1 shadow-2xs transition-all min-w-0 ${
+                          forexActiveSide === 'quote'
+                            ? 'border-indigo-500/60 ring-1 ring-indigo-500/15'
+                            : 'border-indigo-200/80 dark:border-indigo-500/30'
+                        } focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20`}
+                      >
                         <div className="flex items-center gap-1 min-w-0">
                           <span className="text-sm leading-none shrink-0" aria-hidden="true">
                             {currencyMatrix[forexTargetCurrency]?.flag}
@@ -3875,7 +4232,6 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                               const next = e.target.value;
                               if (next === forexBaseCurrency) setForexBaseCurrency(forexTargetCurrency);
                               setForexTargetCurrency(next);
-                              setForexLastEditedSide('base');
                             }}
                             aria-label={forexPro.toLabel}
                             className="w-full min-w-0 bg-transparent text-[11px] sm:text-[11.5px] font-bold text-neutral-900 dark:text-neutral-100 focus:outline-none cursor-pointer truncate"
@@ -3896,13 +4252,26 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                             type="text"
                             inputMode="decimal"
                             value={displayTargetStr}
-                            onChange={(e) => handleForexTargetInputChange(e.target.value)}
-                            onBlur={() => {
-                              setForexLastEditedSide('base');
+                            onFocus={() => {
+                              if (forexActiveSide !== 'quote') {
+                                setForexTargetStr(displayTargetStr);
+                                setForexActiveSide('quote');
+                              }
                             }}
+                            onChange={(e) => handleForexTargetInputChange(e.target.value)}
                             placeholder="0.00"
                             className="flex-1 bg-transparent text-end font-black font-mono tabular-nums text-sm sm:text-lg text-neutral-950 dark:text-white focus:outline-none min-w-0"
                           />
+                          {forexActiveSide === 'quote' && displayTargetStr && displayTargetStr !== '0' && (
+                            <button
+                              type="button"
+                              onClick={() => setForexTargetStr('')}
+                              className="w-4 h-4 sm:w-5 sm:h-5 rounded-full flex items-center justify-center text-neutral-400 hover:text-neutral-700 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                              aria-label="Clear"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={handleCopyForexResult}
@@ -3916,14 +4285,98 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Bidirectional unit rate strip */}
-                    <div className="flex items-center justify-end text-[10.5px] font-mono tabular-nums font-semibold text-indigo-700 dark:text-indigo-300">
-                      1 {forexBaseCurrency} = {unitRateDirect.toFixed(rateDec)} {forexTargetCurrency} · 1 {forexTargetCurrency} = {unitRateInverse.toFixed(invDec)} {forexBaseCurrency}
+                    {/* One-Handed Quick Amount Row + Canonical Pair Quote */}
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1">
+                        {[100, 1000, 5000, 10000].map((amt) => {
+                          const activeMatch =
+                            (forexActiveSide === 'base' ? displayBaseStr : displayTargetStr) === String(amt);
+                          return (
+                            <button
+                              key={amt}
+                              type="button"
+                              onClick={() => handleApplyQuickForexAmount(amt)}
+                              className={`px-2 py-0.5 rounded-lg text-[10.5px] font-mono tabular-nums font-bold border transition-colors cursor-pointer ${
+                                activeMatch
+                                  ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                                  : 'bg-white/80 dark:bg-neutral-900/70 text-neutral-700 dark:text-neutral-300 border-neutral-200/80 dark:border-white/10 hover:border-indigo-400/60'
+                              }`}
+                            >
+                              {amt.toLocaleString('en-US')}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="text-[10.5px] font-mono tabular-nums font-semibold text-indigo-700 dark:text-indigo-300 text-end">
+                        <span className="font-black text-neutral-900 dark:text-white me-1.5">
+                          {deskInfo.pairLabel} {deskInfo.spotRate.toFixed(canonicalDec)}
+                        </span>
+                        <span className="opacity-85 hidden sm:inline">
+                          · 1 {forexBaseCurrency} = {unitRateDirect.toFixed(rateDec)} {forexTargetCurrency} · 1 {forexTargetCurrency} = {unitRateInverse.toFixed(invDec)} {forexBaseCurrency}
+                        </span>
+                      </div>
                     </div>
+
+                    {/* Trading Desk Reference Strip (CNH / CFETS / Pips Spread / BOC Spot) */}
+                    {hasDeskRef && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1.5 border-t border-indigo-500/15 dark:border-indigo-400/15 text-[10px]">
+                        {effectiveCnhSpot !== null && (
+                          <div className="rounded-lg bg-white/75 dark:bg-neutral-900/60 px-2 py-1 border border-neutral-200/60 dark:border-white/10">
+                            <div className="text-[9.5px] text-neutral-500 dark:text-neutral-400 truncate">
+                              {deskInfo.involvesCny ? forexPro.cnhSpotLabel : 'USD/CNH'}
+                            </div>
+                            <div className="font-mono tabular-nums font-bold text-neutral-900 dark:text-white">
+                              {effectiveCnhSpot.toFixed(effectiveCnhDec)}
+                            </div>
+                          </div>
+                        )}
+                        {effectiveCfetsMid !== null && (
+                          <div className="rounded-lg bg-white/75 dark:bg-neutral-900/60 px-2 py-1 border border-neutral-200/60 dark:border-white/10">
+                            <div className="text-[9.5px] text-neutral-500 dark:text-neutral-400 truncate">
+                              {forexPro.cfetsMidLabel}
+                            </div>
+                            <div className="font-mono tabular-nums font-bold text-neutral-900 dark:text-white">
+                              {effectiveCfetsMid.toFixed(effectiveCfetsDec)}
+                            </div>
+                          </div>
+                        )}
+                        {effectivePipsDiff !== null && (
+                          <div className="rounded-lg bg-white/75 dark:bg-neutral-900/60 px-2 py-1 border border-neutral-200/60 dark:border-white/10">
+                            <div className="text-[9.5px] text-neutral-500 dark:text-neutral-400 truncate">
+                              {forexPro.spreadPipsLabel}
+                            </div>
+                            <div
+                              className={`font-mono tabular-nums font-bold ${
+                                effectivePipsDiff > 0
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : effectivePipsDiff < 0
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-neutral-700 dark:text-neutral-300'
+                              }`}
+                            >
+                              {effectivePipsDiff > 0 ? '+' : ''}
+                              {effectivePipsDiff} pips
+                            </div>
+                          </div>
+                        )}
+                        {deskInfo.bocBuy !== null && deskInfo.bocSell !== null && (
+                          <div className="rounded-lg bg-white/75 dark:bg-neutral-900/60 px-2 py-1 border border-neutral-200/60 dark:border-white/10">
+                            <div className="text-[9.5px] text-neutral-500 dark:text-neutral-400 truncate">
+                              {deskInfo.bocForeignCode ? `${deskInfo.bocForeignCode} · ` : ''}
+                              {forexPro.bocSpotLabel}
+                            </div>
+                            <div className="font-mono tabular-nums font-bold text-neutral-900 dark:text-white truncate">
+                              {deskInfo.bocBuy.toFixed(bocDec)} / {deskInfo.bocSell.toFixed(bocDec)}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
 
-                  {/* Interactive ECB Pair Trend & High/Low Card (Chart height intentionally kept uncompressed) */}
-                  <div className="lg:flex-1 min-h-0 rounded-2xl bg-neutral-50/90 dark:bg-neutral-800/65 [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/75 dark:border-white/10 p-2.5 flex flex-col justify-between gap-1.5">
+                  {/* Interactive Pair Trend + Touch Scrub Tooltip + Range Watermark Bar */}
+                  <div className="rounded-2xl bg-neutral-50/90 dark:bg-neutral-800/65 [.amoled-mode_&]:bg-neutral-950 border border-neutral-200/75 dark:border-white/10 p-2.5 flex flex-col justify-between gap-2 shrink-0">
                     <div className="flex flex-wrap items-center justify-between gap-1.5 shrink-0">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <TrendingUp className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
@@ -3931,7 +4384,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                           {forexBaseCurrency}/{forexTargetCurrency} {forexPro.trendTitle}
                         </span>
                         {forexPairSeries && (
-                          <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold ${fxTheme.badgeClass}`}>
+                          <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono tabular-nums font-bold ${fxTheme.badgeClass}`}>
                             {forexPairSeries.changePct > 0 ? '+' : ''}
                             {forexPairSeries.changePct.toFixed(2)}%
                           </span>
@@ -3944,11 +4397,6 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
-                        {forexPairSeries && (
-                          <span className="hidden xl:inline text-[10px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400">
-                            {forexPro.highLabel} {forexPairSeries.periodHigh.toFixed(rateDec)} · {forexPro.lowLabel} {forexPairSeries.periodLow.toFixed(rateDec)}
-                          </span>
-                        )}
                         <div className="grid grid-cols-4 gap-0.5 p-0.5 rounded-full bg-neutral-200/75 dark:bg-white/[0.08] border border-neutral-200/70 dark:border-white/10">
                           {(['7D', '1M', '3M', '1Y'] as ForexPairTimeframe[]).map((tf) => (
                             <button
@@ -3968,9 +4416,26 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="relative w-full lg:flex-1 flex items-center min-h-[76px] sm:min-h-[88px]">
+                    <div className="relative w-full flex items-center min-h-[96px]">
+                      {hoverPt && (
+                        <div
+                          className="pointer-events-none absolute top-0 z-10 px-2 py-1 rounded-lg bg-neutral-900/92 dark:bg-neutral-950/95 text-white border border-white/15 shadow-lg text-[10px] font-mono tabular-nums whitespace-nowrap"
+                          style={{
+                            left: `${Math.max(18, Math.min(82, hoverLeftPct))}%`,
+                            transform: 'translateX(-50%)',
+                          }}
+                        >
+                          <span>{hoverPt.date}</span>
+                          <span className="mx-1.5 font-bold">{hoverPt.rate.toFixed(rateDec)}</span>
+                          <span className={hoverDeltaPct >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
+                            {hoverDeltaPct >= 0 ? '+' : ''}
+                            {hoverDeltaPct.toFixed(2)}%
+                          </span>
+                        </div>
+                      )}
+
                       {isForexHistoryLoading && pairPts.length === 0 ? (
-                        <div className="h-20 w-full flex items-center justify-center text-xs text-neutral-400 gap-1.5">
+                        <div className="h-24 w-full flex items-center justify-center text-xs text-neutral-400 gap-1.5">
                           <RefreshCw className="w-3.5 h-3.5 animate-spin text-indigo-500" />
                           <span>{ui.gfSyncing}</span>
                         </div>
@@ -3978,37 +4443,22 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                         <svg
                           ref={forexSvgRef}
                           viewBox={`0 0 ${FX_W} ${FX_H}`}
-                          className="w-full h-20 sm:h-24 lg:h-full lg:max-h-[124px] overflow-visible touch-none cursor-crosshair"
-                          onMouseMove={(e) => {
-                            if (!forexSvgRef.current || pairPts.length < 2) return;
-                            const rect = forexSvgRef.current.getBoundingClientRect();
-                            const relX = ((e.clientX - rect.left) / rect.width) * FX_W;
-                            let best = 0;
-                            let minD = Infinity;
-                            for (let i = 0; i < pairPts.length; i++) {
-                              const d = Math.abs(mapFxX(i) - relX);
-                              if (d < minD) {
-                                minD = d;
-                                best = i;
-                              }
-                            }
-                            setForexPairHoverIdx(best);
+                          style={{ touchAction: 'none' }}
+                          className="w-full h-24 sm:h-28 overflow-visible touch-none cursor-crosshair select-none"
+                          onPointerDown={(e) => {
+                            e.currentTarget.setPointerCapture?.(e.pointerId);
+                            updateHoverFromClientX(e.clientX);
                           }}
+                          onPointerMove={(e) => updateHoverFromClientX(e.clientX)}
+                          onPointerUp={() => setForexPairHoverIdx(null)}
+                          onPointerCancel={() => setForexPairHoverIdx(null)}
+                          onMouseMove={(e) => updateHoverFromClientX(e.clientX)}
                           onMouseLeave={() => setForexPairHoverIdx(null)}
+                          onTouchStart={(e) => {
+                            if (e.touches[0]) updateHoverFromClientX(e.touches[0].clientX);
+                          }}
                           onTouchMove={(e) => {
-                            if (!forexSvgRef.current || pairPts.length < 2 || !e.touches[0]) return;
-                            const rect = forexSvgRef.current.getBoundingClientRect();
-                            const relX = ((e.touches[0].clientX - rect.left) / rect.width) * FX_W;
-                            let best = 0;
-                            let minD = Infinity;
-                            for (let i = 0; i < pairPts.length; i++) {
-                              const d = Math.abs(mapFxX(i) - relX);
-                              if (d < minD) {
-                                minD = d;
-                                best = i;
-                              }
-                            }
-                            setForexPairHoverIdx(best);
+                            if (e.touches[0]) updateHoverFromClientX(e.touches[0].clientX);
                           }}
                           onTouchEnd={() => setForexPairHoverIdx(null)}
                         >
@@ -4039,7 +4489,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                                 y1={FX_PY}
                                 y2={FX_H - FX_PY}
                                 stroke="currentColor"
-                                className="text-neutral-400/70"
+                                className="text-neutral-400/80"
                                 strokeDasharray="2 3"
                               />
                               <circle
@@ -4056,90 +4506,124 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                       )}
                     </div>
 
+                    {/* Range Watermark Progress Bar */}
                     {forexPairSeries && (
-                      <div className="flex items-center justify-between text-[10px] text-neutral-400 dark:text-neutral-500 shrink-0">
-                        <span className="font-mono">{pairPts[0]?.timeLabel || ''}</span>
-                        <span className="truncate px-1">
-                          {forexPro.highLabel} {forexPairSeries.periodHigh.toFixed(rateDec)} · {forexPro.lowLabel} {forexPairSeries.periodLow.toFixed(rateDec)} · {forexPro.chartSourceLabel}：{forexPairSeries.sourceName}
-                        </span>
-                        <span className="font-mono">{pairPts[pairPts.length - 1]?.timeLabel || ''}</span>
+                      <div className="space-y-1.5 shrink-0">
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400">
+                            <span>
+                              {forexPro.lowLabel} {fxMin.toFixed(rateDec)}
+                            </span>
+                            <span className="font-sans font-semibold text-indigo-600 dark:text-indigo-400">
+                              {forexPro.percentilePrefix}
+                              <span className="font-mono tabular-nums">{rangePct}</span>
+                              {forexPro.percentileSuffix}
+                            </span>
+                            <span>
+                              {forexPro.highLabel} {fxMax.toFixed(rateDec)}
+                            </span>
+                          </div>
+                          <div className="relative h-1.5 rounded-full bg-neutral-200/80 dark:bg-white/10 overflow-visible">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-indigo-400 to-indigo-600"
+                              style={{ width: `${rangePctRaw}%` }}
+                            />
+                            <div
+                              className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-white dark:bg-neutral-900 border-2 border-indigo-600 shadow-2xs"
+                              style={{ left: `${rangePctRaw}%` }}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 text-[10px] text-neutral-400 dark:text-neutral-500">
+                          <span className="font-mono tabular-nums whitespace-nowrap shrink-0">
+                            {pairPts[0]?.timeLabel || ''}
+                          </span>
+                          <span className="truncate px-1 text-center">
+                            {forexPro.chartSourceLabel}：{forexPairSeries.sourceName}
+                          </span>
+                          <span className="font-mono tabular-nums whitespace-nowrap shrink-0">
+                            {pairPts[pairPts.length - 1]?.timeLabel || ''}
+                          </span>
+                        </div>
                       </div>
                     )}
                   </div>
                 </div>
 
-                {/* Right Column: Compact 12-Currency Matrix (3x4 on Desktop/Landscape, 3x4 or 2x6 on Mobile) */}
-                <div className="lg:col-span-6 grid grid-cols-2 sm:grid-cols-3 lg:grid-rows-4 gap-1.5 min-h-0">
-                  {Object.keys(currencyMatrix).map((code) => {
-                    const item = currencyMatrix[code];
-                    const isBase = code === forexBaseCurrency;
-                    const isTarget = code === forexTargetCurrency;
-                    const converted = getConvertedRate(code);
-                    const unitRate = getUnitExchangeRate(forexBaseCurrency, code);
-                    const displayDecimals = converted > 0 && converted < 1 ? 4 : code === 'JPY' || code === 'KRW' ? 0 : 2;
+                {/* Right Column: Clean 2-Column Multi-Currency Grid + Attribution */}
+                <div className="md:col-span-6 [@media(max-height:560px)]:col-span-6 flex flex-col gap-2 min-h-0 md:overflow-y-auto [@media(max-height:560px)]:overflow-y-auto md:pb-24 [@media(max-height:560px)]:pb-24">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {Object.keys(currencyMatrix).map((code) => {
+                      const item = currencyMatrix[code];
+                      const isBase = code === forexBaseCurrency;
+                      const isTarget = code === forexTargetCurrency;
+                      const converted = getConvertedRate(code);
+                      const unitRate = getUnitExchangeRate(forexBaseCurrency, code);
+                      const displayDecimals = converted > 0 && converted < 1 ? 4 : code === 'JPY' || code === 'KRW' ? 0 : 2;
 
-                    return (
-                      <button
-                        type="button"
-                        key={code}
-                        onClick={() => {
-                          if (isTarget) {
-                            handleSwapForexPair();
-                          } else if (!isBase) {
-                            setForexTargetCurrency(code);
-                            setForexLastEditedSide('base');
-                          }
-                        }}
-                        className={`text-start px-2 py-1.5 sm:px-2.5 sm:py-2 rounded-xl border cursor-pointer transition-all flex flex-col justify-between gap-0.5 min-w-0 ${
-                          isBase
-                            ? 'bg-indigo-600/10 border-indigo-500 shadow-xs ring-1 ring-indigo-500/40'
-                            : isTarget
-                            ? 'bg-emerald-500/10 border-emerald-500/80 shadow-xs ring-1 ring-emerald-500/35'
-                            : 'bg-white/90 dark:bg-neutral-800/65 [.amoled-mode_&]:bg-neutral-950 border-neutral-200/70 dark:border-neutral-700/60 hover:border-indigo-400/60 hover:bg-white dark:hover:bg-neutral-800'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between text-[11px] font-bold text-neutral-600 dark:text-neutral-300 gap-1">
-                          <span className="flex items-center gap-1 min-w-0">
-                            <span className="shrink-0">{item.flag}</span>
-                            <span className="font-black text-neutral-900 dark:text-white">{code}</span>
-                            {isBase && (
-                              <span className="px-1 py-0 rounded bg-indigo-600 text-white text-[8.5px] font-bold leading-tight">
-                                {forexPro.baseBadge}
-                              </span>
-                            )}
-                            {isTarget && (
-                              <span className="px-1 py-0 rounded bg-emerald-600 text-white text-[8.5px] font-bold leading-tight">
-                                {forexPro.targetBadge}
-                              </span>
-                            )}
-                          </span>
-                          <span className="text-[9.5px] text-neutral-400 truncate">
-                            {settings.language === 'zh-TW' ? item.nameTw : isChinese ? item.name : item.nameEn}
-                          </span>
-                        </div>
+                      return (
+                        <button
+                          type="button"
+                          key={code}
+                          onClick={() => {
+                            if (isTarget) {
+                              handleSwapForexPair();
+                            } else if (!isBase) {
+                              setForexTargetCurrency(code);
+                              setForexPairHoverIdx(null);
+                            }
+                          }}
+                          className={`text-start px-2.5 py-2 rounded-xl border cursor-pointer transition-all flex flex-col justify-between gap-0.5 min-w-0 ${
+                            isBase
+                              ? 'bg-indigo-600/10 border-indigo-500 shadow-xs ring-1 ring-indigo-500/40'
+                              : isTarget
+                              ? 'bg-emerald-500/10 border-emerald-500/80 shadow-xs ring-1 ring-emerald-500/35'
+                              : 'bg-white/90 dark:bg-neutral-800/65 [.amoled-mode_&]:bg-neutral-950 border-neutral-200/70 dark:border-neutral-700/60 hover:border-indigo-400/60 hover:bg-white dark:hover:bg-neutral-800'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between text-[11px] font-bold text-neutral-600 dark:text-neutral-300 gap-1">
+                            <span className="flex items-center gap-1 min-w-0">
+                              <span className="shrink-0">{item.flag}</span>
+                              <span className="font-black text-neutral-900 dark:text-white">{code}</span>
+                              {isBase && (
+                                <span className="px-1 py-0 rounded bg-indigo-600 text-white text-[8.5px] font-bold leading-tight">
+                                  {forexPro.baseBadge}
+                                </span>
+                              )}
+                              {isTarget && (
+                                <span className="px-1 py-0 rounded bg-emerald-600 text-white text-[8.5px] font-bold leading-tight">
+                                  {forexPro.targetBadge}
+                                </span>
+                              )}
+                            </span>
+                            <span className="text-[9.5px] text-neutral-400 truncate">
+                              {settings.language === 'zh-TW' ? item.nameTw : isChinese ? item.name : item.nameEn}
+                            </span>
+                          </div>
 
-                        <div className="text-xs sm:text-sm font-black font-mono tabular-nums text-neutral-950 dark:text-neutral-50 truncate">
-                          {item.symbol} {converted.toLocaleString('en-US', { minimumFractionDigits: displayDecimals, maximumFractionDigits: displayDecimals })}
-                        </div>
+                          <div className="text-xs sm:text-sm font-black font-mono tabular-nums text-neutral-950 dark:text-neutral-50 truncate">
+                            {item.symbol} {converted.toLocaleString('en-US', { minimumFractionDigits: displayDecimals, maximumFractionDigits: displayDecimals })}
+                          </div>
 
-                        <div className="text-[9.5px] font-mono tabular-nums text-neutral-400 truncate">
-                          1 {forexBaseCurrency} = {unitRate.toFixed(unitRate < 0.1 ? 4 : 3)} {code}
-                        </div>
-                      </button>
-                    );
-                  })}
+                          <div className="text-[9.5px] font-mono tabular-nums text-neutral-400 truncate">
+                            1 {forexBaseCurrency} = {unitRate.toFixed(unitRate < 0.1 ? 4 : 3)} {code}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Authoritative Attribution Strip inside scrollable bottom clearance */}
+                  <div className="text-[10px] text-neutral-500 dark:text-neutral-400 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 pt-1.5 px-1 border-t border-neutral-200/60 dark:border-white/10">
+                    <span className="leading-relaxed">
+                      {forexPro.sourcePrefix}：{providerDisplay} · {forexPro.disclaimer}
+                    </span>
+                    <span className="font-mono tabular-nums shrink-0 font-semibold">
+                      {isOfflineSnapshot ? 'OFFLINE' : 'LIVE'}
+                    </span>
+                  </div>
                 </div>
-              </div>
-
-              {/* Compact Single-Strip Data Source & Attribution Footer */}
-              <div className="text-[9.5px] text-neutral-500 dark:text-neutral-400 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 shrink-0 pt-1 border-t border-neutral-200/60 dark:border-white/10">
-                <span className="truncate max-w-full sm:max-w-[70%]">
-                  {forexPro.sourcePrefix}：{providerDisplay}
-                  {` · ${forexPro.disclaimer}`}
-                </span>
-                <span className="font-mono tabular-nums shrink-0">
-                  {forexSnapshot.isLive ? 'LIVE' : 'CACHE'}
-                </span>
               </div>
             </div>
           );
@@ -5490,7 +5974,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
 
         {/* ================= TAB 7: ⚡ 网络测速 (Speedtest 经典指针仪表盘 + 0~10G 实时测速) ================= */}
         {activeTab === 'speedtest' && (
-          <div className="h-full flex flex-col justify-between overflow-hidden gap-2.5">
+          <div className="h-full flex flex-col justify-between overflow-y-auto md:overflow-hidden gap-2.5 pb-24">
             <div className="flex items-center justify-between gap-2 border-b border-neutral-100 dark:border-neutral-800 pb-2 shrink-0">
               <div className="min-w-0">
                 <h2 className="text-base font-black text-neutral-900 dark:text-neutral-100 flex items-center gap-2">
@@ -5972,22 +6456,32 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                 </span>
               </div>
 
-              {connectivityMatrix.length > 0 && (
-                <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pt-1 border-t border-neutral-200/50 dark:border-neutral-700/50 text-[10px] tabular-nums">
-                  {connectivityMatrix.map((node) => (
-                    <span
-                      key={node.id}
-                      className={`shrink-0 whitespace-nowrap font-medium ${
-                        node.ok
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-rose-500 dark:text-rose-400'
-                      }`}
-                    >
-                      {node.label} {node.ok && node.latencyMs !== null ? `${node.latencyMs}ms` : '超时'}
-                    </span>
-                  ))}
+              {/* Single-Line WebRTC (STUN) Exit Probe Row */}
+              <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-neutral-200/50 dark:border-neutral-700/50">
+                <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                  <span className="text-neutral-400 shrink-0 whitespace-nowrap">WebRTC 出口:</span>
+                  <span
+                    className="font-mono tabular-nums font-bold text-neutral-800 dark:text-neutral-200 min-w-0 truncate"
+                    title={webrtcIps.map((i) => i.display).join(', ')}
+                  >
+                    {webrtcDiagnosis.displayText}
+                    {webrtcDiagnosis.extraCount > 0 ? ` +${webrtcDiagnosis.extraCount}` : ''}
+                  </span>
                 </div>
-              )}
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 border whitespace-nowrap ${
+                    webrtcDiagnosis.badgeVariant === 'amber'
+                      ? 'bg-amber-500/12 text-amber-600 dark:text-amber-400 border-amber-500/30'
+                      : webrtcDiagnosis.badgeVariant === 'emerald'
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35'
+                      : webrtcDiagnosis.badgeVariant === 'green'
+                      ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                      : 'bg-neutral-200/70 dark:bg-neutral-700/70 text-neutral-600 dark:text-neutral-300 border-neutral-300/70 dark:border-neutral-600/70'
+                  }`}
+                >
+                  {webrtcDiagnosis.badgeLabel}
+                </span>
+              </div>
             </div>
           </div>
         )}

@@ -55,6 +55,10 @@ import { OpinionArticle, OFFLINE_ARCHIVED_OPINIONS } from '../data/opinionsArchi
 import {
   syncAndLoadOpinionsArchiveIdb,
   loadOpinionsLiveCacheIdb,
+  loadStudyPlan7dIdb,
+  toggleStudyPlanDayCompleteIdb,
+  StudyPlan7dRecord,
+  StudyPlanDayItem,
 } from '../utils/offlineDb';
 
 interface MonthViewProps {
@@ -132,12 +136,17 @@ export const MonthView: React.FC<MonthViewProps> = ({
   const [scrollParallaxY, setScrollParallaxY] = useState(0);
   const [allNotes, setAllNotes] = useState<UnifiedNote[]>([]);
   const [allOpinions, setAllOpinions] = useState<OpinionArticle[]>(OFFLINE_ARCHIVED_OPINIONS);
+  const [studyPlan7d, setStudyPlan7d] = useState<StudyPlan7dRecord | null>(null);
 
   useEffect(() => {
     let active = true;
     const refreshNotes = async () => {
       const list = await loadAllNotesIdb();
       if (active) setAllNotes(list);
+    };
+    const refreshStudyPlan = async () => {
+      const plan = await loadStudyPlan7dIdb();
+      if (active) setStudyPlan7d(plan);
     };
     const refreshOpinions = async () => {
       const [arch, live] = await Promise.all([
@@ -151,10 +160,12 @@ export const MonthView: React.FC<MonthViewProps> = ({
       setAllOpinions(Array.from(map.values()));
     };
     void refreshNotes();
+    void refreshStudyPlan();
     void refreshOpinions();
 
     const handleWeatherUpdate = () => setWeatherRevision((prev) => prev + 1);
     const handleNotesUpdated = () => void refreshNotes();
+    const handleStudyPlanUpdated = () => void refreshStudyPlan();
     const handleLiveSync = () => {
       handleWeatherUpdate();
       void refreshOpinions();
@@ -163,12 +174,14 @@ export const MonthView: React.FC<MonthViewProps> = ({
     window.addEventListener('holiday-cn-updated', handleWeatherUpdate);
     window.addEventListener('app-live-sync', handleLiveSync);
     window.addEventListener('notes-updated', handleNotesUpdated);
+    window.addEventListener('study-plan-updated', handleStudyPlanUpdated);
     return () => {
       active = false;
       window.removeEventListener('weather-updated', handleWeatherUpdate);
       window.removeEventListener('holiday-cn-updated', handleWeatherUpdate);
       window.removeEventListener('app-live-sync', handleLiveSync);
       window.removeEventListener('notes-updated', handleNotesUpdated);
+      window.removeEventListener('study-plan-updated', handleStudyPlanUpdated);
     };
   }, []);
 
@@ -209,6 +222,17 @@ export const MonthView: React.FC<MonthViewProps> = ({
     });
     return map;
   }, [allNotes]);
+
+  const studyPlanDayMap = useMemo(() => {
+    const map = new Map<string, StudyPlanDayItem>();
+    if (!studyPlan7d?.days) return map;
+    for (const day of studyPlan7d.days) {
+      if (day?.dateStr) map.set(day.dateStr, day);
+    }
+    return map;
+  }, [studyPlan7d]);
+
+  const selectedStudyPlanDay = studyPlanDayMap.get(selectedDateStr) || null;
 
   const reminderDateMap = useMemo(() => {
     const map = new Map<string, UnifiedNote[]>();
@@ -736,6 +760,7 @@ export const MonthView: React.FC<MonthViewProps> = ({
                 : null;
               const hasDayNotes = (notesByDate.get(dateStr)?.length || 0) > 0;
               const hasDayReminder = reminderDateMap.has(dateStr);
+              const studyPlanDay = studyPlanDayMap.get(dateStr) || null;
 
               return (
                 <button
@@ -870,7 +895,7 @@ export const MonthView: React.FC<MonthViewProps> = ({
                     </>
                   )}
 
-                  {/* Event Time Chip & Note/Event Dot Indicators */}
+                  {/* Event Time Chip & Note/Event/StudyPlan Dot Indicators */}
                   {firstTimeChip ? (
                     <div className="mt-1 flex items-center justify-center gap-1 max-w-full">
                       <span
@@ -893,8 +918,20 @@ export const MonthView: React.FC<MonthViewProps> = ({
                           title="含备忘录"
                         />
                       ) : null}
+                      {studyPlanDay && (
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            studyPlanDay.completed
+                              ? 'bg-[#15803D] dark:bg-[#10B981] ring-2 ring-emerald-400/50'
+                              : 'bg-[#15803D] dark:bg-[#10B981]'
+                          }`}
+                          title={`7天补漏打卡：${studyPlanDay.topicNames.join('、')}${
+                            studyPlanDay.completed ? '（已完成）' : ''
+                          }`}
+                        />
+                      )}
                     </div>
-                  ) : (dayEvents.length > 0 && !isSelected) || hasDayNotes || hasDayReminder ? (
+                  ) : (dayEvents.length > 0 && !isSelected) || hasDayNotes || hasDayReminder || Boolean(studyPlanDay) ? (
                     <div className="mt-1.5 flex items-center justify-center gap-1">
                       {dayEvents.length > 0 && !isSelected && (
                         <span className="w-1.5 h-1.5 rounded-full bg-[#689F38] dark:bg-emerald-400" />
@@ -916,6 +953,20 @@ export const MonthView: React.FC<MonthViewProps> = ({
                           title="含备忘录"
                         />
                       ) : null}
+                      {studyPlanDay && (
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            isSelected
+                              ? 'bg-emerald-200 ring-1 ring-white/90'
+                              : studyPlanDay.completed
+                              ? 'bg-[#15803D] dark:bg-[#10B981] ring-2 ring-emerald-400/50'
+                              : 'bg-[#15803D] dark:bg-[#10B981]'
+                          }`}
+                          title={`7天补漏打卡：${studyPlanDay.topicNames.join('、')}${
+                            studyPlanDay.completed ? '（已完成）' : ''
+                          }`}
+                        />
+                      )}
                     </div>
                   ) : null}
 
@@ -1357,6 +1408,38 @@ export const MonthView: React.FC<MonthViewProps> = ({
               </button>
             )}
           </div>
+
+          {selectedStudyPlanDay && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 rounded-2xl bg-[#15803D]/[0.08] dark:bg-[#10B981]/[0.12] border border-[#15803D]/25 dark:border-[#10B981]/30">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <span className="w-2 h-2 rounded-full bg-[#15803D] dark:bg-[#10B981] shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-extrabold text-[#15803D] dark:text-[#10B981] truncate">
+                    7 天补漏计划 · 第 {selectedStudyPlanDay.dayIndex + 1} 天
+                  </div>
+                  <div className="text-[11px] text-neutral-700 dark:text-neutral-300 truncate">
+                    {selectedStudyPlanDay.topicNames.join('、') || '综合薄弱点复测'}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  triggerHaptic('selection', hapticsEnabled);
+                  const updated = await toggleStudyPlanDayCompleteIdb(selectedDateStr);
+                  if (updated) setStudyPlan7d(updated);
+                }}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0 ${
+                  selectedStudyPlanDay.completed
+                    ? 'bg-[#15803D] dark:bg-[#10B981] text-white dark:text-neutral-950'
+                    : 'bg-white/90 dark:bg-neutral-900/80 text-[#15803D] dark:text-[#10B981] border border-[#15803D]/30 dark:border-[#10B981]/35'
+                }`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>{selectedStudyPlanDay.completed ? '已打卡完成' : '学习打卡'}</span>
+              </button>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
             {/* 我的备忘录 */}

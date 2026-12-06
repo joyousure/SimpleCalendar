@@ -1,31 +1,61 @@
 /**
- * Khan Academy-inspired Learning & Mastery Engine powered by complete built-in cn-math-taxonomy v2026.11.27 corpus
- * with live GitHub repository sync-update support to IndexedDB offline storage.
+ * 100% Local Offline K12 Taxonomy & Adaptive Prerequisite Diagnostic Engine.
+ * Reads static JSON assets exclusively from `./k12-data/` via native XMLHttpRequest
+ * (bypasses CapacitorHttp interception in Android WebView / APK) with an in-memory Map cache.
+ * All learning records, mistakes, diagnostic battle reports, and 7-day study plans
+ * persist in the unified `openAppDB()` IndexedDB (`learning_records` & `mistake_book`).
  */
-import { fetchWithTimeout } from './network';
-import { openAppDB } from './offlineDb';
+import {
+  loadAllLearningRecordsIdb,
+  putLearningRecordIdb,
+  putLearningRecordsBatchIdb,
+  loadAllMistakeBookIdb,
+  putMistakeBookEntryIdb,
+  deleteMistakeBookEntryIdb,
+  clearMistakeBookStoreIdb,
+  loadStudyPlan7dIdb,
+  saveStudyPlan7dIdb,
+  toggleStudyPlanDayCompleteIdb,
+  type LearningRecordRow,
+  type MistakeBookRow,
+  type StudyPlan7dRecord,
+  type StudyPlanDayItem,
+} from './offlineDb';
+import { toDateString } from './dateUtils';
 
-export type TaxonomySubject =
-  | 'math'
-  | 'chinese'
-  | 'english'
-  | 'physics'
-  | 'chemistry'
-  | 'biology'
-  | 'history'
-  | 'geography'
-  | 'morality'
-  | 'science'
-  | 'politics';
+export const LOCKED_SUBJECTS = [
+  'math',
+  'chinese',
+  'english',
+  'physics',
+  'chemistry',
+  'biology',
+  'history',
+  'geography',
+  'morality',
+  'science',
+  'politics',
+] as const;
+
+export type TaxonomySubject = (typeof LOCKED_SUBJECTS)[number];
+
+const LOCKED_SUBJECT_SET = new Set<string>(LOCKED_SUBJECTS);
 
 export type EducationStage = 'primary' | 'junior' | 'senior';
 
 export type MasteryLevel = 'unstarted' | 'familiar' | 'proficient' | 'mastered';
 
+export type DiagTopicStatus = 'weak' | 'unstable' | 'mastered' | 'untested';
+
+export interface TopicMathLink {
+  id: string;
+  reason?: string;
+}
+
 export interface TaxonomyTopic {
   id: string;
   name: string;
-  subject?: TaxonomySubject;
+  subject: TaxonomySubject;
   domain: string;
   grade: number;
   semester?: string;
@@ -42,6 +72,8 @@ export interface TaxonomyTopic {
     id: string;
     confidence?: string;
   }>;
+  mathLinks?: TopicMathLink[];
+  root_reason?: string;
 }
 
 export interface TaxonomyDependency {
@@ -54,18 +86,22 @@ export interface TaxonomyDependency {
 export interface TaxonomyChoice {
   key: string;
   text: string;
+  figure?: string;
 }
 
 export interface TaxonomyQuestion {
   id: string;
   topicId: string;
-  difficulty?: 'basic' | 'medium' | 'hard' | string;
+  difficulty?: 'basic' | 'standard' | 'medium' | 'hard' | string;
   type: 'choice' | 'numeric' | 'short' | 'self' | string;
   prompt: string;
   choices?: TaxonomyChoice[];
   answer: string;
   explanation?: string;
   verify?: string;
+  figure?: string;
+  percent?: boolean;
+  hideChoiceText?: boolean;
 }
 
 export interface CurriculumStandardItem {
@@ -86,6 +122,7 @@ export interface EnglishDailyLesson {
   words: Array<{ en: string; zh: string }>;
   tip?: string;
   variants?: Array<{ en: string; zh: string }>;
+  scene?: string;
 }
 
 export interface SubjectCatalogMeta {
@@ -102,8 +139,8 @@ export const SUBJECT_CATALOG: SubjectCatalogMeta[] = [
     id: 'math',
     name: '数学',
     shortName: '数学',
-    editionNote: '小学一至六 · 初中七至九 · 高中必修一二/选必一至三 · 人教版',
-    accentHex: '#2563EB',
+    editionNote: '小学一至六 · 初中七至九 · 高中必修/选必 · 人教版/沪教版',
+    accentHex: '#15803D',
     questionFile: 'math.json',
   },
   {
@@ -127,7 +164,7 @@ export const SUBJECT_CATALOG: SubjectCatalogMeta[] = [
     name: '物理',
     shortName: '物理',
     editionNote: '八至九年级 · 高中必修/选择性必修 · 人教版',
-    accentHex: '#4F46E5',
+    accentHex: '#0F766E',
     questionFile: 'physics.json',
   },
   {
@@ -159,7 +196,7 @@ export const SUBJECT_CATALOG: SubjectCatalogMeta[] = [
     name: '地理',
     shortName: '地理',
     editionNote: '七至八年级 · 高中必修一二/选必一至三 · 人教版',
-    accentHex: '##0284C7'.replace('##', '#'),
+    accentHex: '#0284C7',
     questionFile: 'geography.json',
   },
   {
@@ -183,7 +220,7 @@ export const SUBJECT_CATALOG: SubjectCatalogMeta[] = [
     name: '思想政治',
     shortName: '政治',
     editionNote: '高中必修一至四 · 选择性必修一至三 · 统编版',
-    accentHex: '#E11D48',
+    accentHex: '#BE123C',
     questionFile: 'politics.json',
   },
 ];
@@ -196,8 +233,12 @@ export const SUBJECT_MAP: Record<TaxonomySubject, SubjectCatalogMeta> = SUBJECT_
   {} as Record<TaxonomySubject, SubjectCatalogMeta>
 );
 
-export function resolveTopicSubject(topic: Pick<TaxonomyTopic, 'id' | 'subject'>): TaxonomySubject {
-  if (topic.subject && topic.subject in SUBJECT_MAP) {
+export function isLockedSubject(val: unknown): val is TaxonomySubject {
+  return typeof val === 'string' && LOCKED_SUBJECT_SET.has(val);
+}
+
+export function resolveTopicSubject(topic: Pick<TaxonomyTopic, 'id'> & { subject?: string }): TaxonomySubject {
+  if (topic.subject && isLockedSubject(topic.subject)) {
     return topic.subject;
   }
   const id = topic.id || '';
@@ -296,7 +337,6 @@ export function formatGradeLabel(subject: TaxonomySubject, grade: number): strin
     };
     return map[grade] || `高中 ${grade}`;
   }
-  // math, chemistry, biology, geography
   const stdMap: Record<number, string> = {
     10: '必修一',
     11: '必修二',
@@ -307,98 +347,217 @@ export function formatGradeLabel(subject: TaxonomySubject, grade: number): strin
   return stdMap[grade] || `高中 ${grade}`;
 }
 
-export interface TopicMasteryEntry {
-  level: MasteryLevel;
-  attempts: number;
-  correct: number;
-  lastPracticedAt: number;
+// -------------------------------------------------------------
+// Native XMLHttpRequest Local JSON Loader (Zero CapacitorHttp hijack)
+// -------------------------------------------------------------
+
+const localJsonMemoryCache = new Map<string, unknown>();
+const localJsonInFlight = new Map<string, Promise<unknown>>();
+
+function normalizeK12RelPath(relPath: string): string {
+  const clean = relPath
+    .replace(/^\.?\//, '')
+    .replace(/^k12-data\//, '')
+    .replace(/\\/g, '/');
+  return `./k12-data/${clean}`;
 }
 
-export interface MistakeRecord {
-  questionId: string;
-  topicId: string;
-  subject: TaxonomySubject;
-  prompt: string;
-  userAnswer: string;
-  correctAnswer: string;
-  explanation?: string;
-  wrongCount: number;
-  lastWrongAt: number;
-}
-
-export interface ExploreLearningProgress {
-  xp: number;
-  streakDays: number;
-  lastStudyDate: string;
-  selectedSubject: TaxonomySubject;
-  masteryMap: Record<string, TopicMasteryEntry>;
-  mistakes: MistakeRecord[];
-  recentTopicIds: string[];
-}
-
-const PROGRESS_STORAGE_KEY = 'explore_khan_progress_v1';
-
-export function createDefaultLearningProgress(): ExploreLearningProgress {
-  return {
-    xp: 0,
-    streakDays: 0,
-    lastStudyDate: '',
-    selectedSubject: 'math',
-    masteryMap: {},
-    mistakes: [],
-    recentTopicIds: [],
-  };
-}
-
-export function loadLearningProgressSync(): ExploreLearningProgress {
-  try {
-    const raw = localStorage.getItem(PROGRESS_STORAGE_KEY);
-    if (!raw) return createDefaultLearningProgress();
-    const parsed = JSON.parse(raw) as Partial<ExploreLearningProgress>;
-    return {
-      ...createDefaultLearningProgress(),
-      ...parsed,
-      masteryMap: parsed.masteryMap || {},
-      mistakes: Array.isArray(parsed.mistakes) ? parsed.mistakes : [],
-      recentTopicIds: Array.isArray(parsed.recentTopicIds) ? parsed.recentTopicIds : [],
-    };
-  } catch {
-    return createDefaultLearningProgress();
+export function loadLocalJson<T>(relPath: string): Promise<T> {
+  const url = normalizeK12RelPath(relPath);
+  if (localJsonMemoryCache.has(url)) {
+    return Promise.resolve(localJsonMemoryCache.get(url) as T);
   }
+  const existingFlight = localJsonInFlight.get(url);
+  if (existingFlight) {
+    return existingFlight as Promise<T>;
+  }
+
+  const promise = new Promise<T>((resolve, reject) => {
+    try {
+      const xhr = new XMLHttpRequest();
+      xhr.open('GET', url, true);
+      xhr.onreadystatechange = () => {
+        if (xhr.readyState !== 4) return;
+        const ok =
+          xhr.status === 200 ||
+          (xhr.status === 0 && typeof xhr.responseText === 'string' && xhr.responseText.length > 0);
+        if (!ok) {
+          localJsonInFlight.delete(url);
+          reject(new Error(`本地资源加载失败 (${xhr.status}): ${url}`));
+          return;
+        }
+        try {
+          const parsed = JSON.parse(xhr.responseText) as T;
+          localJsonMemoryCache.set(url, parsed);
+          localJsonInFlight.delete(url);
+          resolve(parsed);
+        } catch (err) {
+          localJsonInFlight.delete(url);
+          reject(err instanceof Error ? err : new Error(`JSON 解析失败: ${url}`));
+        }
+      };
+      xhr.onerror = () => {
+        localJsonInFlight.delete(url);
+        reject(new Error(`本地资源读取异常: ${url}`));
+      };
+      xhr.send();
+    } catch (err) {
+      localJsonInFlight.delete(url);
+      reject(err instanceof Error ? err : new Error(`无法启动本地资源请求: ${url}`));
+    }
+  });
+
+  localJsonInFlight.set(url, promise as Promise<unknown>);
+  return promise;
 }
 
-export function saveLearningProgressSync(progress: ExploreLearningProgress): void {
-  try {
-    localStorage.setItem(PROGRESS_STORAGE_KEY, JSON.stringify(progress));
-  } catch {}
+// -------------------------------------------------------------
+// Math Formatting & Safe Inline SVG Sanitizer
+// -------------------------------------------------------------
+
+const SUP_DIGIT_MAP: Record<string, string> = {
+  '0': '⁰',
+  '1': '¹',
+  '2': '²',
+  '3': '³',
+  '4': '⁴',
+  '5': '⁵',
+  '6': '⁶',
+  '7': '⁷',
+  '8': '⁸',
+  '9': '⁹',
+  '+': '⁺',
+  '-': '⁻',
+  'n': 'ⁿ',
+  'i': 'ⁱ',
+};
+
+const SUB_DIGIT_MAP: Record<string, string> = {
+  '0': '₀',
+  '1': '₁',
+  '2': '₂',
+  '3': '₃',
+  '4': '₄',
+  '5': '₅',
+  '6': '₆',
+  '7': '₇',
+  '8': '₈',
+  '9': '₉',
+};
+
+function toSuperscript(expr: string): string {
+  const chars = Array.from(expr.trim());
+  if (chars.every((c) => c in SUP_DIGIT_MAP)) {
+    return chars.map((c) => SUP_DIGIT_MAP[c]).join('');
+  }
+  return `^(${expr})`;
 }
 
-export function computeUpdatedStreak(prev: ExploreLearningProgress, todayIso: string): { streakDays: number; lastStudyDate: string } {
-  if (prev.lastStudyDate === todayIso) {
-    return { streakDays: Math.max(1, prev.streakDays), lastStudyDate: todayIso };
+function toSubscript(expr: string): string {
+  const chars = Array.from(expr.trim());
+  if (chars.every((c) => c in SUB_DIGIT_MAP)) {
+    return chars.map((c) => SUB_DIGIT_MAP[c]).join('');
   }
-  if (!prev.lastStudyDate) {
-    return { streakDays: 1, lastStudyDate: todayIso };
-  }
-  const prevDate = new Date(`${prev.lastStudyDate}T00:00:00`);
-  const curDate = new Date(`${todayIso}T00:00:00`);
-  const diffDays = Math.round((curDate.getTime() - prevDate.getTime()) / 86400000);
-  if (diffDays === 1) {
-    return { streakDays: prev.streakDays + 1, lastStudyDate: todayIso };
-  }
-  return { streakDays: 1, lastStudyDate: todayIso };
+  return `_${expr}`;
 }
 
-export function computeMasteryLevel(attempts: number, correct: number, prevLevel?: MasteryLevel): MasteryLevel {
-  if (attempts <= 0) return prevLevel || 'unstarted';
-  const ratio = correct / attempts;
-  if (correct >= 3 && ratio >= 0.8) return 'mastered';
-  if (correct >= 2 && ratio >= 0.65) return 'proficient';
-  if (correct >= 1 || attempts >= 1) {
-    return prevLevel === 'mastered' ? 'mastered' : prevLevel === 'proficient' ? 'proficient' : 'familiar';
+export function formatMathExpression(raw: string): string {
+  if (!raw) return '';
+  let text = String(raw);
+
+  // Clean TeX delimiters $...$ or $$...$$ without corrupting currency $
+  text = text.replace(/\$\$([^$]+)\$\$/g, '$1');
+  text = text.replace(/\$([^$\n]{1,120})\$/g, '$1');
+
+  // Fractions: \frac{a}{b} -> (a/b) or compact a⁄b
+  for (let pass = 0; pass < 3; pass += 1) {
+    text = text.replace(/\\d?frac\{([^{}]+)\}\{([^{}]+)\}/g, (_, num: string, den: string) => {
+      const n = num.trim();
+      const d = den.trim();
+      const simpleN = /^[a-zA-Z0-9.+_-]+$/.test(n);
+      const simpleD = /^[a-zA-Z0-9.+_-]+$/.test(d);
+      return `${simpleN ? n : `(${n})`}⁄${simpleD ? d : `(${d})`}`;
+    });
   }
-  return 'unstarted';
+
+  // Roots
+  text = text.replace(/\\sqrt\[([^\]]+)\]\{([^{}]+)\}/g, '$1√($2)');
+  text = text.replace(/\\sqrt\{([^{}]+)\}/g, (_, inner: string) =>
+    inner.length <= 2 ? `√${inner}` : `√(${inner})`
+  );
+
+  // Common LaTeX symbols & operators
+  text = text
+    .replace(/\\times/g, '×')
+    .replace(/\\div/g, '÷')
+    .replace(/\\cdot/g, '·')
+    .replace(/\\pm/g, '±')
+    .replace(/\\mp/g, '∓')
+    .replace(/\\leq?/g, '≤')
+    .replace(/\\geq?/g, '≥')
+    .replace(/\\neq?/g, '≠')
+    .replace(/\\approx/g, '≈')
+    .replace(/\\equiv/g, '≡')
+    .replace(/\\propto/g, '∝')
+    .replace(/\\infty/g, '∞')
+    .replace(/\\pi/g, 'π')
+    .replace(/\\alpha/g, 'α')
+    .replace(/\\beta/g, 'β')
+    .replace(/\\gamma/g, 'γ')
+    .replace(/\\delta/g, 'δ')
+    .replace(/\\Delta/g, 'Δ')
+    .replace(/\\theta/g, 'θ')
+    .replace(/\\lambda/g, 'λ')
+    .replace(/\\mu/g, 'μ')
+    .replace(/\\omega/g, 'ω')
+    .replace(/\\Omega/g, 'Ω')
+    .replace(/\\rho/g, 'ρ')
+    .replace(/\\eta/g, 'η')
+    .replace(/\\angle/g, '∠')
+    .replace(/\\triangle/g, '△')
+    .replace(/\\perp/g, '⊥')
+    .replace(/\\parallel/g, '∥')
+    .replace(/\\because/g, '∵')
+    .replace(/\\therefore/g, '∴')
+    .replace(/\\circ/g, '°')
+    .replace(/\^\s*\\circ/g, '°')
+    .replace(/\\text\{([^{}]+)\}/g, '$1')
+    .replace(/\\mathrm\{([^{}]+)\}/g, '$1')
+    .replace(/\\left/g, '')
+    .replace(/\\right/g, '');
+
+  // Superscripts & subscripts
+  text = text.replace(/\^\{([^{}]+)\}/g, (_, exp: string) => toSuperscript(exp));
+  text = text.replace(/\^([0-9n])/g, (_, ch: string) => SUP_DIGIT_MAP[ch] || `^${ch}`);
+  text = text.replace(/_\{([^{}]+)\}/g, (_, sub: string) => toSubscript(sub));
+  text = text.replace(/_([0-9])/g, (_, ch: string) => SUB_DIGIT_MAP[ch] || `_${ch}`);
+
+  return text;
 }
+
+export function sanitizeInlineSvgFigure(raw?: string): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed.toLowerCase().startsWith('<svg')) return null;
+
+  const cleaned = trimmed
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/javascript:/gi, '')
+    .replace(/<svg\b([^>]*)>/i, (_, attrs: string) => {
+      const safeAttrs = attrs
+        .replace(/\bstyle\s*=\s*("[^"]*"|'[^']*')/gi, '')
+        .replace(/\bclass\s*=\s*("[^"]*"|'[^']*')/gi, '');
+      return `<svg${safeAttrs} class="max-w-full h-auto block mx-auto text-slate-900">`;
+    });
+
+  return cleaned;
+}
+
+// -------------------------------------------------------------
+// Unified Answer Normalization & Multi-Type Grading
+// -------------------------------------------------------------
 
 export function normalizeAnswerToken(raw: string): string {
   return String(raw || '')
@@ -412,14 +571,14 @@ export function normalizeAnswerToken(raw: string): string {
     .toLowerCase();
 }
 
-function tryParseNumericValue(raw: string): number | null {
-  const cleaned = normalizeAnswerToken(raw).replace(/%$/, '');
+export function tryParseNumericValue(raw: string): number | null {
+  const cleaned = normalizeAnswerToken(raw).replace(/%$/, '').trim();
   if (!cleaned) return null;
   if (/^-?\d+(\.\d+)?$/.test(cleaned)) {
     const n = Number(cleaned);
     return Number.isFinite(n) ? n : null;
   }
-  const frac = cleaned.match(/^(-?\d+)\s*\/\s*(\d+)$/);
+  const frac = cleaned.match(/^(-?\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)$/);
   if (frac) {
     const den = Number(frac[2]);
     if (den !== 0) return Number(frac[1]) / den;
@@ -434,41 +593,78 @@ export function checkQuestionAnswer(q: TaxonomyQuestion, userAnswer: string): bo
   if (userNorm === ansNorm) return true;
 
   if (q.type === 'choice') {
+    const choices = Array.isArray(q.choices) ? q.choices : [];
+    const resolveChoiceIndex = (token: string): number => {
+      const trimmed = token.trim();
+      if (/^[0-3]$/.test(trimmed)) return Number(trimmed);
+      const letterMatch = trimmed.match(/^([a-d])(?:\.|、|\)|$)/i);
+      if (letterMatch) {
+        const idx = letterMatch[1].toLowerCase().charCodeAt(0) - 97;
+        if (idx >= 0 && idx < choices.length) return idx;
+        return idx;
+      }
+      const keyIdx = choices.findIndex((c) => normalizeAnswerToken(c.key) === trimmed);
+      if (keyIdx >= 0) return keyIdx;
+      const textIdx = choices.findIndex((c) => normalizeAnswerToken(c.text) === trimmed);
+      if (textIdx >= 0) return textIdx;
+      return -1;
+    };
+
+    const userIdx = resolveChoiceIndex(userNorm);
+    const ansIdx = resolveChoiceIndex(ansNorm);
+    if (userIdx >= 0 && ansIdx >= 0 && userIdx === ansIdx) return true;
+
     const firstUser = userNorm.replace(/[^a-z]/g, '').slice(0, 1);
     const firstAns = ansNorm.replace(/[^a-z]/g, '').slice(0, 1);
     if (firstUser && firstAns && firstUser === firstAns) return true;
-    const matchedChoice = q.choices?.find((c) => normalizeAnswerToken(c.text) === userNorm);
+
+    const matchedChoice = choices.find((c) => normalizeAnswerToken(c.text) === userNorm);
     if (matchedChoice && normalizeAnswerToken(matchedChoice.key) === ansNorm) return true;
     return false;
   }
 
   if (q.type === 'numeric') {
-    const uNum = tryParseNumericValue(userAnswer);
-    const aNum = tryParseNumericValue(q.answer);
+    const rawUser = String(userAnswer || '').trim();
+    const rawAns = String(q.answer || '').trim();
+    if (q.percent || rawAns.endsWith('%')) {
+      const uPctStripped = rawUser.replace(/[%％\s]+$/g, '');
+      const aPctStripped = rawAns.replace(/[%％\s]+$/g, '');
+      const uNum = tryParseNumericValue(uPctStripped);
+      const aNum = tryParseNumericValue(aPctStripped);
+      if (uNum !== null && aNum !== null && Math.abs(uNum - aNum) < 1e-4) {
+        return true;
+      }
+    }
+    const uNum = tryParseNumericValue(rawUser);
+    const aNum = tryParseNumericValue(rawAns);
     if (uNum !== null && aNum !== null) {
       return Math.abs(uNum - aNum) < 1e-4;
     }
   }
 
-  // Strip common unit suffixes for numeric/short answers
-  const uCompact = userNorm.replace(/[个只本支元角分米厘米毫米千米克千克吨秒分时°℃%]/g, '').trim();
-  const aCompact = ansNorm.replace(/[个只本支元角分米厘米毫米千米克千克吨秒分时°℃%]/g, '').trim();
+  // Strip common unit suffixes for short answers
+  const uCompact = userNorm.replace(/[个只本支元角分米厘米毫米千米克千克吨秒分时°℃%％]/g, '').trim();
+  const aCompact = ansNorm.replace(/[个只本支元角分米厘米毫米千米克千克吨秒分时°℃%％]/g, '').trim();
   if (uCompact && aCompact && uCompact === aCompact) return true;
 
   return false;
 }
 
+// -------------------------------------------------------------
+// Local Prerequisite Graph & Cross-Subject mathLinks
+// -------------------------------------------------------------
+
 export interface LocalGraphNode {
   id: string;
   topic: TaxonomyTopic;
-  layer: number; // negative = prerequisites (-2, -1), 0 = center, positive = unlocked (+1)
+  layer: number; // -2, -1 upstream prereqs; 0 center; +1 downstream unlocks
   stage: EducationStage;
   isCenter: boolean;
 }
 
 export interface LocalGraphEdge {
-  from: string; // prerequisiteId
-  to: string; // topicId
+  from: string;
+  to: string;
   strength: 'hard' | 'soft';
   reason?: string;
 }
@@ -495,13 +691,12 @@ export function buildLocalPrerequisiteGraph(
   const nodeLayerMap = new Map<string, number>();
   nodeLayerMap.set(centerId, 0);
 
-  // BFS Upstream (prerequisites)
   const upQueue: Array<{ id: string; depth: number }> = [{ id: centerId, depth: 0 }];
   while (upQueue.length > 0) {
     const cur = upQueue.shift()!;
     if (cur.depth >= upDepth) continue;
     const prereqs = prereqsByTopic.get(cur.id) || [];
-    for (const dep of prereqs.slice(0, 10)) {
+    for (const dep of prereqs.slice(0, 8)) {
       if (!topicMap.has(dep.prerequisiteId)) continue;
       const nextLayer = -(cur.depth + 1);
       const prevLayer = nodeLayerMap.get(dep.prerequisiteId);
@@ -512,13 +707,12 @@ export function buildLocalPrerequisiteGraph(
     }
   }
 
-  // BFS Downstream (unlocks)
   const downQueue: Array<{ id: string; depth: number }> = [{ id: centerId, depth: 0 }];
   while (downQueue.length > 0) {
     const cur = downQueue.shift()!;
     if (cur.depth >= downDepth) continue;
     const deps = dependentsByTopic.get(cur.id) || [];
-    for (const dep of deps.slice(0, 10)) {
+    for (const dep of deps.slice(0, 8)) {
       if (!topicMap.has(dep.topicId)) continue;
       const nextLayer = cur.depth + 1;
       if (!nodeLayerMap.has(dep.topicId)) {
@@ -566,118 +760,585 @@ export function buildLocalPrerequisiteGraph(
   return { centerId, nodes, edges };
 }
 
-export interface DiagnosticEvaluationResult {
-  totalQuestions: number;
-  correctCount: number;
-  accuracyPct: number;
-  masteredTopics: TaxonomyTopic[];
-  unstableTopics: TaxonomyTopic[];
-  rootCauseTopics: Array<{
-    topic: TaxonomyTopic;
-    reason: string;
-    blockedTargetNames: string[];
-  }>;
-  learningPath: TaxonomyTopic[];
+// -------------------------------------------------------------
+// Adaptive Prerequisite Root-Cause Diagnostic Engine (Max 20 Qs)
+// -------------------------------------------------------------
+
+export type DiagnosticMode = 'grade_screen' | 'topic_trace' | 'blind_review';
+
+export const MAX_DIAGNOSTIC_QUESTIONS = 20;
+
+export interface DiagTopicRecord {
+  status: DiagTopicStatus;
+  attempts: number;
+  correct: number;
+  q1Correct?: boolean;
+  q2Correct?: boolean;
+  blockedByNames: string[];
 }
 
-export function evaluateDiagnosticResults(
-  answers: Array<{ question: TaxonomyQuestion; isCorrect: boolean }>,
+export interface DiagAnswerRecord {
+  stepIndex: number;
+  topicId: string;
+  question: TaxonomyQuestion;
+  userAnswer: string;
+  isCorrect: boolean;
+  phase: 1 | 2;
+}
+
+export interface DiagnosticStateSnapshot {
+  queue: string[];
+  visitedTopics: string[];
+  usedQuestionIds: string[];
+  topicResults: Record<string, DiagTopicRecord>;
+  answers: DiagAnswerRecord[];
+  currentTopicId: string | null;
+  currentQuestion: TaxonomyQuestion | null;
+  currentPhase: 1 | 2;
+  finished: boolean;
+}
+
+export interface DiagnosticSessionState {
+  id: string;
+  mode: DiagnosticMode;
+  subject: TaxonomySubject;
+  isDemoMode: boolean;
+  scopeTopicIds: string[];
+  queue: string[];
+  visitedTopics: Set<string>;
+  usedQuestionIds: Set<string>;
+  topicResults: Record<string, DiagTopicRecord>;
+  answers: DiagAnswerRecord[];
+  currentTopicId: string | null;
+  currentQuestion: TaxonomyQuestion | null;
+  currentPhase: 1 | 2;
+  finished: boolean;
+  historyStack: DiagnosticStateSnapshot[];
+}
+
+export interface DiagnosticBattleReport {
+  id: string;
+  createdAt: number;
+  subject: TaxonomySubject;
+  mode: DiagnosticMode;
+  isDemoMode: boolean;
+  answeredCount: number;
+  correctCount: number;
+  accuracyPct: number;
+  weakCount: number;
+  unstableCount: number;
+  masteredCount: number;
+  untestedCount: number;
+  weakTopics: Array<{ topic: TaxonomyTopic; isRootCause: boolean; reason: string; blockedTargets: string[] }>;
+  unstableTopics: TaxonomyTopic[];
+  masteredTopics: TaxonomyTopic[];
+  untestedTopics: TaxonomyTopic[];
+  rootCauseTopics: Array<{ topic: TaxonomyTopic; reason: string; blockedTargets: string[] }>;
+  remediationPath: TaxonomyTopic[];
+}
+
+function pickDiagnosticQuestionForTopic(
+  topicId: string,
+  phase: 1 | 2,
+  questionsByTopic: Map<string, TaxonomyQuestion[]>,
+  usedQuestionIds: Set<string>
+): TaxonomyQuestion | null {
+  const pool = (questionsByTopic.get(topicId) || []).filter(
+    (q) => q && q.type !== 'self' && !usedQuestionIds.has(q.id)
+  );
+  if (pool.length === 0) return null;
+
+  const scoreDiff = (d?: string) => {
+    if (d === 'basic') return 1;
+    if (d === 'standard' || d === 'medium') return 2;
+    return 3;
+  };
+  const sorted = [...pool].sort((a, b) => scoreDiff(a.difficulty) - scoreDiff(b.difficulty));
+  // Phase 2 prefers easiest available check on the same topic; Phase 1 picks first standard/basic
+  if (phase === 2) return sorted[0];
+  return sorted.find((q) => q.difficulty === 'basic' || q.difficulty === 'standard') || sorted[0];
+}
+
+function resolveUpstreamPrerequisiteIds(
+  topicId: string,
   topicMap: Map<string, TaxonomyTopic>,
-  prereqsByTopic: Map<string, TaxonomyDependency[]>
-): DiagnosticEvaluationResult {
-  const byTopic = new Map<string, { total: number; correct: number }>();
-  for (const item of answers) {
-    const prev = byTopic.get(item.question.topicId) || { total: 0, correct: 0 };
-    byTopic.set(item.question.topicId, {
-      total: prev.total + 1,
-      correct: prev.correct + (item.isCorrect ? 1 : 0),
-    });
+  prereqsByTopic: Map<string, TaxonomyDependency[]>,
+  idAliasesMap: Map<string, IdAliasEntry>,
+  visited: Set<string>
+): Array<{ id: string; reason: string }> {
+  const rawDeps = prereqsByTopic.get(topicId) || [];
+  const orderedDeps = [
+    ...rawDeps.filter((d) => d.strength === 'hard'),
+    ...rawDeps.filter((d) => d.strength !== 'hard'),
+  ];
+
+  const out: Array<{ id: string; reason: string }> = [];
+  const seen = new Set<string>();
+  const sourceTopic = topicMap.get(topicId);
+
+  for (const dep of orderedDeps) {
+    const resolvedIds = resolveAliasTopicIds(dep.prerequisiteId, idAliasesMap, topicMap);
+    for (const rid of resolvedIds) {
+      if (rid === topicId || visited.has(rid) || seen.has(rid)) continue;
+      const preTopic = topicMap.get(rid);
+      if (!preTopic) continue;
+      // Prefer upstream lower-or-equal grade prerequisites to trace root causes
+      if (sourceTopic && preTopic.grade > sourceTopic.grade) continue;
+      seen.add(rid);
+      out.push({
+        id: rid,
+        reason:
+          dep.reason ||
+          `掌握「${sourceTopic?.name || topicId}」需要先夯实前置基础「${preTopic.name}」。`,
+      });
+    }
   }
+  return out;
+}
 
-  const masteredTopics: TaxonomyTopic[] = [];
-  const unstableTopics: TaxonomyTopic[] = [];
-  const weakTopicIds = new Set<string>();
+function advanceQueueToNextQuestion(
+  queue: string[],
+  visitedTopics: Set<string>,
+  usedQuestionIds: Set<string>,
+  questionsByTopic: Map<string, TaxonomyQuestion[]>,
+  topicMap: Map<string, TaxonomyTopic>
+): { currentTopicId: string | null; currentQuestion: TaxonomyQuestion | null; nextQueue: string[] } {
+  const nextQueue = [...queue];
+  while (nextQueue.length > 0) {
+    const candidateId = nextQueue.shift()!;
+    if (!topicMap.has(candidateId) || visitedTopics.has(candidateId)) continue;
+    const q = pickDiagnosticQuestionForTopic(candidateId, 1, questionsByTopic, usedQuestionIds);
+    if (!q) continue;
+    visitedTopics.add(candidateId);
+    return {
+      currentTopicId: candidateId,
+      currentQuestion: q,
+      nextQueue,
+    };
+  }
+  return { currentTopicId: null, currentQuestion: null, nextQueue };
+}
 
-  byTopic.forEach((stat, tid) => {
-    const topic = topicMap.get(tid);
-    if (!topic) return;
-    if (stat.correct === stat.total) {
-      masteredTopics.push(topic);
-    } else if (stat.correct > 0) {
-      unstableTopics.push(topic);
-      weakTopicIds.add(tid);
-    } else {
-      weakTopicIds.add(tid);
-    }
-  });
+export function createDiagnosticSession(params: {
+  mode: DiagnosticMode;
+  subject: TaxonomySubject;
+  isDemoMode: boolean;
+  seedTopicIds: string[];
+  scopeTopicIds: string[];
+  questionsByTopic: Map<string, TaxonomyQuestion[]>;
+  topicMap: Map<string, TaxonomyTopic>;
+}): DiagnosticSessionState {
+  const visitedTopics = new Set<string>();
+  const usedQuestionIds = new Set<string>();
+  const validSeeds = Array.from(new Set(params.seedTopicIds)).filter((id) =>
+    params.topicMap.has(id)
+  );
 
-  // Trace upstream prerequisites for weak topics to pinpoint root causes
-  const rootCauseMap = new Map<string, { topic: TaxonomyTopic; reason: string; blockedTargetNames: Set<string> }>();
-  const pathCandidateIds = new Set<string>(weakTopicIds);
+  const first = advanceQueueToNextQuestion(
+    validSeeds,
+    visitedTopics,
+    usedQuestionIds,
+    params.questionsByTopic,
+    params.topicMap
+  );
 
-  weakTopicIds.forEach((weakId) => {
-    const weakTopic = topicMap.get(weakId);
-    if (!weakTopic) return;
-    const prereqs = prereqsByTopic.get(weakId) || [];
-    const hardPrereqs = prereqs.filter((d) => d.strength === 'hard' && topicMap.has(d.prerequisiteId));
-    const chosen = hardPrereqs.length > 0 ? hardPrereqs : prereqs.filter((d) => topicMap.has(d.prerequisiteId));
-
-    if (chosen.length === 0) {
-      const existing = rootCauseMap.get(weakId) || {
-        topic: weakTopic,
-        reason: '当前核心薄弱知识点，建议直接从基础概念与例题精讲入手。',
-        blockedTargetNames: new Set<string>(),
-      };
-      existing.blockedTargetNames.add(weakTopic.name);
-      rootCauseMap.set(weakId, existing);
-    } else {
-      for (const dep of chosen.slice(0, 2)) {
-        const preTopic = topicMap.get(dep.prerequisiteId)!;
-        pathCandidateIds.add(preTopic.id);
-        // Only treat prerequisite as root cause if not already mastered in this diagnostic
-        const preStat = byTopic.get(preTopic.id);
-        if (!preStat || preStat.correct < preStat.total) {
-          const existing = rootCauseMap.get(preTopic.id) || {
-            topic: preTopic,
-            reason: dep.reason || `掌握「${weakTopic.name}」需要先夯实前置基础「${preTopic.name}」。`,
-            blockedTargetNames: new Set<string>(),
-          };
-          existing.blockedTargetNames.add(weakTopic.name);
-          rootCauseMap.set(preTopic.id, existing);
-        }
-      }
-    }
-  });
-
-  // Topologically order learning path by grade ascending, then prerequisites first
-  const learningPath = Array.from(pathCandidateIds)
-    .map((id) => topicMap.get(id))
-    .filter((t): t is TaxonomyTopic => Boolean(t))
-    .sort((a, b) => {
-      if (a.grade !== b.grade) return a.grade - b.grade;
-      const aIsRoot = rootCauseMap.has(a.id) ? 0 : 1;
-      const bIsRoot = rootCauseMap.has(b.id) ? 0 : 1;
-      return aIsRoot - bIsRoot;
-    });
-
-  const correctCount = answers.filter((a) => a.isCorrect).length;
   return {
-    totalQuestions: answers.length,
-    correctCount,
-    accuracyPct: answers.length > 0 ? Math.round((correctCount / answers.length) * 100) : 0,
-    masteredTopics,
-    unstableTopics,
-    rootCauseTopics: Array.from(rootCauseMap.values()).map((entry) => ({
-      topic: entry.topic,
-      reason: entry.reason,
-      blockedTargetNames: Array.from(entry.blockedTargetNames),
-    })),
-    learningPath,
+    id: `diag-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    mode: params.mode,
+    subject: params.subject,
+    isDemoMode: params.isDemoMode,
+    scopeTopicIds: Array.from(new Set(params.scopeTopicIds)),
+    queue: first.nextQueue,
+    visitedTopics,
+    usedQuestionIds,
+    topicResults: {},
+    answers: [],
+    currentTopicId: first.currentTopicId,
+    currentQuestion: first.currentQuestion,
+    currentPhase: 1,
+    finished: !first.currentQuestion,
+    historyStack: [],
   };
 }
 
+function cloneDiagnosticSnapshot(s: DiagnosticSessionState): DiagnosticStateSnapshot {
+  const topicResultsCopy: Record<string, DiagTopicRecord> = {};
+  for (const [k, v] of Object.entries(s.topicResults)) {
+    topicResultsCopy[k] = { ...v, blockedByNames: [...v.blockedByNames] };
+  }
+  return {
+    queue: [...s.queue],
+    visitedTopics: Array.from(s.visitedTopics),
+    usedQuestionIds: Array.from(s.usedQuestionIds),
+    topicResults: topicResultsCopy,
+    answers: s.answers.map((a) => ({ ...a })),
+    currentTopicId: s.currentTopicId,
+    currentQuestion: s.currentQuestion,
+    currentPhase: s.currentPhase,
+    finished: s.finished,
+  };
+}
+
+export function undoDiagnosticAnswer(session: DiagnosticSessionState): DiagnosticSessionState {
+  if (session.historyStack.length === 0) return session;
+  const stackCopy = [...session.historyStack];
+  const prev = stackCopy.pop()!;
+  return {
+    ...session,
+    queue: [...prev.queue],
+    visitedTopics: new Set(prev.visitedTopics),
+    usedQuestionIds: new Set(prev.usedQuestionIds),
+    topicResults: prev.topicResults,
+    answers: prev.answers,
+    currentTopicId: prev.currentTopicId,
+    currentQuestion: prev.currentQuestion,
+    currentPhase: prev.currentPhase,
+    finished: prev.finished,
+    historyStack: stackCopy,
+  };
+}
+
+export function submitDiagnosticAnswer(params: {
+  session: DiagnosticSessionState;
+  userAnswer: string;
+  questionsByTopic: Map<string, TaxonomyQuestion[]>;
+  topicMap: Map<string, TaxonomyTopic>;
+  prereqsByTopic: Map<string, TaxonomyDependency[]>;
+  idAliasesMap: Map<string, IdAliasEntry>;
+}): { nextSession: DiagnosticSessionState; isCorrect: boolean } {
+  const { session, userAnswer, questionsByTopic, topicMap, prereqsByTopic, idAliasesMap } = params;
+  if (session.finished || !session.currentQuestion || !session.currentTopicId) {
+    return { nextSession: session, isCorrect: false };
+  }
+
+  const snapshot = cloneDiagnosticSnapshot(session);
+  const q = session.currentQuestion;
+  const tid = session.currentTopicId;
+  const isCorrect = checkQuestionAnswer(q, userAnswer);
+
+  const visitedTopics = new Set(session.visitedTopics);
+  const usedQuestionIds = new Set(session.usedQuestionIds);
+  usedQuestionIds.add(q.id);
+
+  const topicResults: Record<string, DiagTopicRecord> = {};
+  for (const [k, v] of Object.entries(session.topicResults)) {
+    topicResults[k] = { ...v, blockedByNames: [...v.blockedByNames] };
+  }
+
+  const prevRec: DiagTopicRecord = topicResults[tid] || {
+    status: 'untested',
+    attempts: 0,
+    correct: 0,
+    blockedByNames: [],
+  };
+
+  const answers: DiagAnswerRecord[] = [
+    ...session.answers,
+    {
+      stepIndex: session.answers.length,
+      topicId: tid,
+      question: q,
+      userAnswer,
+      isCorrect,
+      phase: session.currentPhase,
+    },
+  ];
+
+  let queue = [...session.queue];
+  let nextTopicId: string | null = null;
+  let nextQuestion: TaxonomyQuestion | null = null;
+  let nextPhase: 1 | 2 = 1;
+  let finished = answers.length >= MAX_DIAGNOSTIC_QUESTIONS;
+
+  if (session.currentPhase === 1) {
+    if (isCorrect) {
+      // Q1 right -> Mastered, stop upstream tracing for this topic
+      topicResults[tid] = {
+        ...prevRec,
+        status: 'mastered',
+        attempts: prevRec.attempts + 1,
+        correct: prevRec.correct + 1,
+        q1Correct: true,
+      };
+    } else {
+      // Q1 wrong -> push 2nd same-level/easier question on the SAME topic
+      const q2 = !finished
+        ? pickDiagnosticQuestionForTopic(tid, 2, questionsByTopic, usedQuestionIds)
+        : null;
+      if (q2) {
+        topicResults[tid] = {
+          ...prevRec,
+          status: 'unstable',
+          attempts: prevRec.attempts + 1,
+          q1Correct: false,
+        };
+        nextTopicId = tid;
+        nextQuestion = q2;
+        nextPhase = 2;
+      } else {
+        // No 2nd distinct question exists -> mark weak and trace upstream
+        topicResults[tid] = {
+          ...prevRec,
+          status: 'weak',
+          attempts: prevRec.attempts + 1,
+          q1Correct: false,
+        };
+        const prereqs = resolveUpstreamPrerequisiteIds(
+          tid,
+          topicMap,
+          prereqsByTopic,
+          idAliasesMap,
+          visitedTopics
+        );
+        const prereqIds = prereqs.map((p) => p.id);
+        const curName = topicMap.get(tid)?.name || tid;
+        for (const pid of prereqIds) {
+          const existingP = topicResults[pid] || {
+            status: 'untested' as DiagTopicStatus,
+            attempts: 0,
+            correct: 0,
+            blockedByNames: [],
+          };
+          if (!existingP.blockedByNames.includes(curName)) {
+            existingP.blockedByNames.push(curName);
+          }
+          topicResults[pid] = existingP;
+        }
+        queue = [...prereqIds.slice(0, 3), ...queue];
+      }
+    }
+  } else {
+    // Phase 2 check on the same topic
+    if (isCorrect) {
+      // Q1 wrong, Q2 right -> Unstable, stop tracing upstream
+      topicResults[tid] = {
+        ...prevRec,
+        status: 'unstable',
+        attempts: prevRec.attempts + 1,
+        correct: prevRec.correct + 1,
+        q2Correct: true,
+      };
+    } else {
+      // Q1 wrong, Q2 wrong -> Weak + recursively trace upstream prerequisites
+      topicResults[tid] = {
+        ...prevRec,
+        status: 'weak',
+        attempts: prevRec.attempts + 1,
+        q2Correct: false,
+      };
+      const prereqs = resolveUpstreamPrerequisiteIds(
+        tid,
+        topicMap,
+        prereqsByTopic,
+        idAliasesMap,
+        visitedTopics
+      );
+      const prereqIds = prereqs.map((p) => p.id);
+      const curName = topicMap.get(tid)?.name || tid;
+      for (const pid of prereqIds) {
+        const existingP = topicResults[pid] || {
+          status: 'untested' as DiagTopicStatus,
+          attempts: 0,
+          correct: 0,
+          blockedByNames: [],
+        };
+        if (!existingP.blockedByNames.includes(curName)) {
+          existingP.blockedByNames.push(curName);
+        }
+        topicResults[pid] = existingP;
+      }
+      queue = [...prereqIds.slice(0, 3), ...queue];
+    }
+  }
+
+  if (!finished && !nextQuestion) {
+    const advanced = advanceQueueToNextQuestion(
+      queue,
+      visitedTopics,
+      usedQuestionIds,
+      questionsByTopic,
+      topicMap
+    );
+    queue = advanced.nextQueue;
+    nextTopicId = advanced.currentTopicId;
+    nextQuestion = advanced.currentQuestion;
+    nextPhase = 1;
+    if (!nextQuestion) finished = true;
+  }
+
+  return {
+    isCorrect,
+    nextSession: {
+      ...session,
+      queue,
+      visitedTopics,
+      usedQuestionIds,
+      topicResults,
+      answers,
+      currentTopicId: nextTopicId,
+      currentQuestion: nextQuestion,
+      currentPhase: nextPhase,
+      finished,
+      historyStack: [...session.historyStack, snapshot],
+    },
+  };
+}
+
+export function buildDiagnosticBattleReport(
+  session: DiagnosticSessionState,
+  topicMap: Map<string, TaxonomyTopic>,
+  prereqsByTopic: Map<string, TaxonomyDependency[]>,
+  idAliasesMap: Map<string, IdAliasEntry>
+): DiagnosticBattleReport {
+  const weakTopicsRaw: TaxonomyTopic[] = [];
+  const unstableTopics: TaxonomyTopic[] = [];
+  const masteredTopics: TaxonomyTopic[] = [];
+  const weakIdSet = new Set<string>();
+  const testedIdSet = new Set<string>();
+
+  for (const [tid, rec] of Object.entries(session.topicResults)) {
+    const topic = topicMap.get(tid);
+    if (!topic) continue;
+    if (rec.attempts > 0) testedIdSet.add(tid);
+    if (rec.status === 'weak') {
+      weakTopicsRaw.push(topic);
+      weakIdSet.add(tid);
+    } else if (rec.status === 'unstable') {
+      unstableTopics.push(topic);
+    } else if (rec.status === 'mastered') {
+      masteredTopics.push(topic);
+    }
+  }
+
+  const untestedTopics: TaxonomyTopic[] = [];
+  for (const tid of session.scopeTopicIds) {
+    if (testedIdSet.has(tid)) continue;
+    const topic = topicMap.get(tid);
+    if (topic) untestedTopics.push(topic);
+  }
+
+  // Root-cause extraction: a topic marked 'weak' whose direct prerequisites are ALL NOT 'weak'
+  const weakTopics: DiagnosticBattleReport['weakTopics'] = [];
+  const rootCauseTopics: DiagnosticBattleReport['rootCauseTopics'] = [];
+
+  for (const topic of weakTopicsRaw) {
+    const deps = prereqsByTopic.get(topic.id) || [];
+    const directPrereqIds = new Set<string>();
+    for (const d of deps) {
+      resolveAliasTopicIds(d.prerequisiteId, idAliasesMap, topicMap).forEach((id) =>
+        directPrereqIds.add(id)
+      );
+    }
+
+    let hasWeakPrereq = false;
+    for (const pid of directPrereqIds) {
+      if (weakIdSet.has(pid)) {
+        hasWeakPrereq = true;
+        break;
+      }
+    }
+
+    const isRootCause = !hasWeakPrereq;
+    const rec = session.topicResults[topic.id];
+    const blockedTargets = rec?.blockedByNames || [];
+    const reason = isRootCause
+      ? topic.root_reason ||
+        (blockedTargets.length > 0
+          ? `未发现更前置的薄弱节点，它是卡住「${blockedTargets.join('、')}」的根因知识点。`
+          : '该知识点的直接前置均未失守，属于本轮诊断定位的源头薄弱根因。')
+      : '存在上游前置薄弱项，建议先攻克更低年级根因节点后再回溯巩固本节。';
+
+    weakTopics.push({ topic, isRootCause, reason, blockedTargets });
+    if (isRootCause) {
+      rootCauseTopics.push({ topic, reason, blockedTargets });
+    }
+  }
+
+  // Remediation path sorted by grade ascending, root causes first within same grade
+  const rootSet = new Set(rootCauseTopics.map((r) => r.topic.id));
+  const remediationPath = [...weakTopicsRaw, ...unstableTopics].sort((a, b) => {
+    if (a.grade !== b.grade) return a.grade - b.grade;
+    const ra = rootSet.has(a.id) ? 0 : 1;
+    const rb = rootSet.has(b.id) ? 0 : 1;
+    if (ra !== rb) return ra - rb;
+    const wa = weakIdSet.has(a.id) ? 0 : 1;
+    const wb = weakIdSet.has(b.id) ? 0 : 1;
+    return wa - wb;
+  });
+
+  const correctCount = session.answers.filter((a) => a.isCorrect).length;
+  const answeredCount = session.answers.length;
+
+  return {
+    id: session.id,
+    createdAt: Date.now(),
+    subject: session.subject,
+    mode: session.mode,
+    isDemoMode: session.isDemoMode,
+    answeredCount,
+    correctCount,
+    accuracyPct: answeredCount > 0 ? Math.round((correctCount / answeredCount) * 100) : 0,
+    weakCount: weakTopicsRaw.length,
+    unstableCount: unstableTopics.length,
+    masteredCount: masteredTopics.length,
+    untestedCount: untestedTopics.length,
+    weakTopics,
+    unstableTopics,
+    masteredTopics,
+    untestedTopics,
+    rootCauseTopics,
+    remediationPath,
+  };
+}
+
+export function build7DayStudyPlanFromReport(
+  report: DiagnosticBattleReport,
+  startDate = new Date()
+): StudyPlan7dRecord {
+  const candidates =
+    report.remediationPath.length > 0
+      ? report.remediationPath
+      : [...report.rootCauseTopics.map((r) => r.topic), ...report.unstableTopics];
+
+  const days: StudyPlanDayItem[] = [];
+  for (let i = 0; i < 7; i += 1) {
+    const d = new Date(startDate);
+    d.setDate(startDate.getDate() + i);
+    const dateStr = toDateString(d);
+    const bucketTopics: TaxonomyTopic[] = [];
+    if (candidates.length > 0) {
+      // Distribute evenly across 7 days, plus Day 7 comprehensive review if few items
+      candidates.forEach((t, idx) => {
+        if (idx % 7 === i) bucketTopics.push(t);
+      });
+      if (bucketTopics.length === 0) {
+        bucketTopics.push(candidates[i % candidates.length]);
+      }
+    }
+
+    days.push({
+      dateStr,
+      dayIndex: i + 1,
+      topicIds: bucketTopics.map((t) => t.id),
+      topicNames: bucketTopics.map((t) => t.name),
+      subject: report.subject,
+      completed: false,
+    });
+  }
+
+  return {
+    id: 'study_plan_7d',
+    subject: report.subject,
+    createdAt: Date.now(),
+    days,
+  };
+}
+
+// -------------------------------------------------------------
+// Core Dataset & Shard Loaders (100% Local ./k12-data/)
+// -------------------------------------------------------------
+
 export const TAXONOMY_DATASET_VERSION = 'v2026.11.27';
-export const TAXONOMY_DATASET_COMMIT = '4ca1854';
 
 export interface IdAliasEntry {
   name: string;
@@ -700,210 +1361,23 @@ export interface CoreTaxonomyDataset {
   questionsIndex: QuestionsIndexMeta;
 }
 
-export interface TextbookMappingSummary {
-  id: string;
+export interface HujiaoMathUnitEntry {
+  topicId: string;
+  topicName: string;
+  grade: number;
+  term: number;
+  unit: string;
+  note?: string;
+}
+
+export interface HujiaoMathVolumeGroup {
+  grade: number;
+  term: number;
   label: string;
-  subject: string;
-  stage?: string;
-  status: string;
-  entriesCount: number;
-  previewEntries: Array<{ unit: string; grade?: number; term?: string; topicNames: string[] }>;
-}
-
-export interface TaxonomySyncMeta {
-  versionLabel: string;
-  commitSha: string;
-  shortSha: string;
-  commitDate: string;
-  commitMessage?: string;
-  syncedAt: number;
-  source: 'builtin' | 'synced';
-  topicsCount: number;
-  depsCount: number;
-  questionsCount: number;
-  standardsCount: number;
-  mappingsCount: number;
-}
-
-export interface TaxonomyRemoteManifest {
-  ok: boolean;
-  repo: string;
-  branch: string;
-  commitSha: string;
-  shortSha: string;
-  commitDate: string;
-  commitMessage: string;
-  latestReleaseTag: string;
-  latestReleaseName: string;
-  questionsTotal: number;
-  questionsBySubject: Record<string, { file: string; count: number }>;
-  mappingFiles: string[];
-  checkedAt: number;
-  hasUpdate: boolean;
-}
-
-export interface TaxonomySyncProgress {
-  phase: string;
-  done: number;
-  total: number;
-  label: string;
-}
-
-const TAXONOMY_IDB_CORE_KEY = 'explore_taxonomy_core_v2026_11_27';
-const TAXONOMY_IDB_SUBJECT_PREFIX = 'explore_taxonomy_q_v2026_11_27_';
-const TAXONOMY_IDB_SYNCED_CORE_KEY = 'explore_taxonomy_core_synced';
-const TAXONOMY_IDB_SYNCED_SUBJECT_PREFIX = 'explore_taxonomy_q_synced_';
-const TAXONOMY_IDB_SYNCED_MAPPINGS_KEY = 'explore_taxonomy_mappings_synced';
-const TAXONOMY_SYNC_META_LS_KEY = 'explore_taxonomy_sync_meta_v1';
-
-interface CachedCorePayload {
-  topics: TaxonomyTopic[];
-  dependencies: TaxonomyDependency[];
-  allStandards: CurriculumStandardItem[];
-  englishDays: EnglishDailyLesson[];
-  idAliasesRaw?: unknown;
-  questionsIndex?: QuestionsIndexMeta;
-}
-
-interface RawSyncedMappingFile {
-  id: string;
-  fileName: string;
-  data: Record<string, unknown>;
-}
-
-export function createBuiltinTaxonomySyncMeta(): TaxonomySyncMeta {
-  return {
-    versionLabel: TAXONOMY_DATASET_VERSION,
-    commitSha: TAXONOMY_DATASET_COMMIT,
-    shortSha: TAXONOMY_DATASET_COMMIT,
-    commitDate: '2026-11-27T15:35:15Z',
-    commitMessage: '内置 v2026.11.27 离线知识图谱数据包',
-    syncedAt: 0,
-    source: 'builtin',
-    topicsCount: 4231,
-    depsCount: 6700,
-    questionsCount: 17071,
-    standardsCount: 1039,
-    mappingsCount: 4,
-  };
-}
-
-export function getActiveTaxonomySyncMeta(): TaxonomySyncMeta {
-  try {
-    if (typeof localStorage === 'undefined') return createBuiltinTaxonomySyncMeta();
-    const raw = localStorage.getItem(TAXONOMY_SYNC_META_LS_KEY);
-    if (!raw) return createBuiltinTaxonomySyncMeta();
-    const parsed = JSON.parse(raw) as Partial<TaxonomySyncMeta>;
-    if (parsed.source === 'synced' && parsed.commitSha && parsed.topicsCount && parsed.topicsCount >= 4000) {
-      return {
-        ...createBuiltinTaxonomySyncMeta(),
-        ...parsed,
-      };
-    }
-  } catch {}
-  return createBuiltinTaxonomySyncMeta();
-}
-
-function saveActiveTaxonomySyncMeta(meta: TaxonomySyncMeta): void {
-  try {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(TAXONOMY_SYNC_META_LS_KEY, JSON.stringify(meta));
-  } catch {}
-}
-
-function clearActiveTaxonomySyncMeta(): void {
-  try {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.removeItem(TAXONOMY_SYNC_META_LS_KEY);
-  } catch {}
-}
-
-function isSameCommitSha(a: string, b: string): boolean {
-  const ca = (a || '').trim().toLowerCase();
-  const cb = (b || '').trim().toLowerCase();
-  if (!ca || !cb) return false;
-  return ca === cb || ca.startsWith(cb) || cb.startsWith(ca);
-}
-
-async function readPackFromIdb<T>(id: string, expectedVersion: string = TAXONOMY_DATASET_VERSION): Promise<T | null> {
-  const db = await openAppDB();
-  if (!db) return null;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction('resource_packs', 'readonly');
-      const req = tx.objectStore('resource_packs').get(id);
-      req.onsuccess = () => {
-        const res = req.result as { version?: string; payload?: T } | undefined;
-        if (!res || (expectedVersion !== '*' && res.version !== expectedVersion)) {
-          resolve(null);
-          return;
-        }
-        resolve(res.payload ?? null);
-      };
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
-}
-
-async function writePackToIdb<T>(
-  id: string,
-  itemCount: number,
-  payload: T,
-  versionLabel: string = TAXONOMY_DATASET_VERSION
-): Promise<void> {
-  const db = await openAppDB();
-  if (!db) return;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction('resource_packs', 'readwrite');
-      tx.objectStore('resource_packs').put({
-        id,
-        version: versionLabel,
-        updatedAt: Date.now(),
-        itemCount,
-        payload,
-      });
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
-}
-
-async function purgeLegacyTaxonomyIdbKeys(): Promise<void> {
-  const db = await openAppDB();
-  if (!db) return;
-  try {
-    const tx = db.transaction('resource_packs', 'readwrite');
-    const store = tx.objectStore('resource_packs');
-    store.delete('explore_taxonomy_core_v1');
-    for (const subj of SUBJECT_CATALOG) {
-      store.delete(`explore_taxonomy_q_v1_${subj.id}`);
-    }
-  } catch {}
-}
-
-async function purgeSyncedTaxonomyIdbKeys(): Promise<void> {
-  const db = await openAppDB();
-  if (!db) return;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction('resource_packs', 'readwrite');
-      const store = tx.objectStore('resource_packs');
-      store.delete(TAXONOMY_IDB_SYNCED_CORE_KEY);
-      store.delete(TAXONOMY_IDB_SYNCED_MAPPINGS_KEY);
-      for (const subj of SUBJECT_CATALOG) {
-        store.delete(`${TAXONOMY_IDB_SYNCED_SUBJECT_PREFIX}${subj.id}`);
-      }
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
+  units: Array<{
+    unit: string;
+    entries: HujiaoMathUnitEntry[];
+  }>;
 }
 
 function parseIdAliasesPayload(raw: unknown): Map<string, IdAliasEntry> {
@@ -973,7 +1447,6 @@ function flattenStandardsPayload(raw: Record<string, unknown>): CurriculumStanda
         if (it && typeof it === 'object') pushItem(it as Record<string, unknown>, key, String(obj.stage || ''));
       });
     }
-    // Check nested section / senior arrays
     for (const subVal of Object.values(obj)) {
       if (Array.isArray(subVal)) {
         subVal.forEach((it) => {
@@ -988,621 +1461,366 @@ function flattenStandardsPayload(raw: Record<string, unknown>): CurriculumStanda
 }
 
 let inMemoryCoreCache: CoreTaxonomyDataset | null = null;
-const inMemorySubjectQuestions = new Map<TaxonomySubject, TaxonomyQuestion[]>();
-
-async function importSubjectQuestionsModule(subject: TaxonomySubject): Promise<TaxonomyQuestion[]> {
-  switch (subject) {
-    case 'math':
-      return (await import('../data/cn-math-taxonomy/questions/math.json')).default as TaxonomyQuestion[];
-    case 'chinese':
-      return (await import('../data/cn-math-taxonomy/questions/chinese.json')).default as TaxonomyQuestion[];
-    case 'english':
-      return (await import('../data/cn-math-taxonomy/questions/english.json')).default as TaxonomyQuestion[];
-    case 'physics':
-      return (await import('../data/cn-math-taxonomy/questions/physics.json')).default as TaxonomyQuestion[];
-    case 'chemistry':
-      return (await import('../data/cn-math-taxonomy/questions/chemistry.json')).default as TaxonomyQuestion[];
-    case 'biology':
-      return (await import('../data/cn-math-taxonomy/questions/biology.json')).default as TaxonomyQuestion[];
-    case 'history':
-      return (await import('../data/cn-math-taxonomy/questions/history.json')).default as TaxonomyQuestion[];
-    case 'geography':
-      return (await import('../data/cn-math-taxonomy/questions/geography.json')).default as TaxonomyQuestion[];
-    case 'morality':
-      return (await import('../data/cn-math-taxonomy/questions/morality.json')).default as TaxonomyQuestion[];
-    case 'science':
-      return (await import('../data/cn-math-taxonomy/questions/science.json')).default as TaxonomyQuestion[];
-    case 'politics':
-      return (await import('../data/cn-math-taxonomy/questions/politics.json')).default as TaxonomyQuestion[];
-  }
-}
-
-function hydrateCoreDataset(version: string, cached: CachedCorePayload): CoreTaxonomyDataset {
-  const standardsMap = new Map<string, CurriculumStandardItem>();
-  cached.allStandards.forEach((s) => standardsMap.set(s.id, s));
-  return {
-    version,
-    topics: cached.topics,
-    dependencies: cached.dependencies,
-    allStandards: cached.allStandards,
-    standardsMap,
-    englishDays: cached.englishDays || [],
-    idAliasesMap: parseIdAliasesPayload(cached.idAliasesRaw),
-    questionsIndex: cached.questionsIndex || { total: 17071, subjects: {} },
-  };
-}
 
 export async function loadExploreCoreDataset(): Promise<CoreTaxonomyDataset> {
   if (inMemoryCoreCache) return inMemoryCoreCache;
 
-  void purgeLegacyTaxonomyIdbKeys();
+  const [rawTopics, dependencies, rawStandards, englishDays, idAliasesRaw, questionsIndex] =
+    await Promise.all([
+      loadLocalJson<Array<Omit<TaxonomyTopic, 'subject'> & { subject?: string }>>('topics.json'),
+      loadLocalJson<TaxonomyDependency[]>('dependencies.json'),
+      loadLocalJson<Record<string, unknown>>('cn-curriculum-standards.json'),
+      loadLocalJson<EnglishDailyLesson[]>('english/days.json'),
+      loadLocalJson<unknown>('id-aliases.json'),
+      loadLocalJson<QuestionsIndexMeta>('questions/index.json'),
+    ]);
 
-  const activeMeta = getActiveTaxonomySyncMeta();
-  if (activeMeta.source === 'synced') {
-    const syncedCore = await readPackFromIdb<CachedCorePayload>(
-      TAXONOMY_IDB_SYNCED_CORE_KEY,
-      activeMeta.commitSha
-    );
-    if (syncedCore && syncedCore.topics?.length >= 4000 && syncedCore.questionsIndex?.total) {
-      inMemoryCoreCache = hydrateCoreDataset(activeMeta.versionLabel, syncedCore);
-      return inMemoryCoreCache;
-    }
-    // Synced pack missing in IDB -> restore builtin metadata gracefully
-    clearActiveTaxonomySyncMeta();
-  }
+  const topics: TaxonomyTopic[] = (Array.isArray(rawTopics) ? rawTopics : []).map((t) => ({
+    ...t,
+    // Normalize math's omitted `subject` field while ensuring locked 11 subjects
+    subject: resolveTopicSubject({ id: t.id, subject: t.subject || 'math' }),
+  }));
 
-  const cachedIdb = await readPackFromIdb<CachedCorePayload>(TAXONOMY_IDB_CORE_KEY);
-  if (cachedIdb && cachedIdb.topics?.length >= 4200 && cachedIdb.questionsIndex?.total) {
-    inMemoryCoreCache = hydrateCoreDataset(TAXONOMY_DATASET_VERSION, cachedIdb);
-    return inMemoryCoreCache;
-  }
+  const allStandards = flattenStandardsPayload(rawStandards || {});
+  const standardsMap = new Map<string, CurriculumStandardItem>();
+  allStandards.forEach((s) => standardsMap.set(s.id, s));
 
-  const [topicsMod, depsMod, stdsMod, daysMod, aliasesMod, qIndexMod] = await Promise.all([
-    import('../data/cn-math-taxonomy/topics.json'),
-    import('../data/cn-math-taxonomy/dependencies.json'),
-    import('../data/cn-math-taxonomy/cn-curriculum-standards.json'),
-    import('../data/cn-math-taxonomy/english/days.json'),
-    import('../data/cn-math-taxonomy/id-aliases.json'),
-    import('../data/cn-math-taxonomy/questions/index.json'),
-  ]);
-
-  const topics = topicsMod.default as TaxonomyTopic[];
-  const dependencies = depsMod.default as TaxonomyDependency[];
-  const rawStandards = stdsMod.default as Record<string, unknown>;
-  const englishDays = daysMod.default as EnglishDailyLesson[];
-  const idAliasesRaw = aliasesMod.default;
-  const questionsIndex = qIndexMod.default as QuestionsIndexMeta;
-
-  const allStandards = flattenStandardsPayload(rawStandards);
-  const payload: CachedCorePayload = {
+  inMemoryCoreCache = {
+    version: TAXONOMY_DATASET_VERSION,
     topics,
-    dependencies,
+    dependencies: Array.isArray(dependencies) ? dependencies : [],
     allStandards,
+    standardsMap,
     englishDays: Array.isArray(englishDays) ? englishDays : [],
-    idAliasesRaw,
-    questionsIndex,
+    idAliasesMap: parseIdAliasesPayload(idAliasesRaw),
+    questionsIndex: questionsIndex || { total: 17071, subjects: {} },
   };
-
-  inMemoryCoreCache = hydrateCoreDataset(TAXONOMY_DATASET_VERSION, payload);
-  void writePackToIdb(TAXONOMY_IDB_CORE_KEY, topics.length, payload, TAXONOMY_DATASET_VERSION);
 
   return inMemoryCoreCache;
 }
 
+/**
+ * Loads ONLY the requested subject's sharded question file from `./k12-data/questions/${subject}.json`.
+ * Strictly locked to the 11 subjects; never touches monolithic `questions.json`.
+ */
 export async function loadSubjectQuestions(subject: TaxonomySubject): Promise<TaxonomyQuestion[]> {
-  const mem = inMemorySubjectQuestions.get(subject);
-  if (mem) return mem;
-
-  const activeMeta = getActiveTaxonomySyncMeta();
-  if (activeMeta.source === 'synced') {
-    const syncedQs = await readPackFromIdb<TaxonomyQuestion[]>(
-      `${TAXONOMY_IDB_SYNCED_SUBJECT_PREFIX}${subject}`,
-      activeMeta.commitSha
-    );
-    if (syncedQs && syncedQs.length > 0) {
-      inMemorySubjectQuestions.set(subject, syncedQs);
-      return syncedQs;
-    }
-  }
-
-  const idbKey = `${TAXONOMY_IDB_SUBJECT_PREFIX}${subject}`;
-  const cached = await readPackFromIdb<TaxonomyQuestion[]>(idbKey);
-  if (cached && cached.length > 0) {
-    inMemorySubjectQuestions.set(subject, cached);
-    return cached;
-  }
-
-  const questions = await importSubjectQuestionsModule(subject);
-  inMemorySubjectQuestions.set(subject, questions);
-  void writePackToIdb(idbKey, questions.length, questions, TAXONOMY_DATASET_VERSION);
-  return questions;
+  const safeSubject: TaxonomySubject = isLockedSubject(subject) ? subject : 'math';
+  const rows = await loadLocalJson<TaxonomyQuestion[]>(`questions/${safeSubject}.json`);
+  return Array.isArray(rows) ? rows : [];
 }
 
-export async function getCachedSubjectsSet(): Promise<Set<TaxonomySubject>> {
-  const result = new Set<TaxonomySubject>();
-  const activeMeta = getActiveTaxonomySyncMeta();
-  const useSynced = activeMeta.source === 'synced';
-  for (const subj of SUBJECT_CATALOG) {
-    if (inMemorySubjectQuestions.has(subj.id)) {
-      result.add(subj.id);
-      continue;
-    }
-    const idbKey = useSynced
-      ? `${TAXONOMY_IDB_SYNCED_SUBJECT_PREFIX}${subj.id}`
-      : `${TAXONOMY_IDB_SUBJECT_PREFIX}${subj.id}`;
-    const expectedVer = useSynced ? activeMeta.commitSha : TAXONOMY_DATASET_VERSION;
-    const cached = await readPackFromIdb<TaxonomyQuestion[]>(idbKey, expectedVer);
-    if (cached && cached.length > 0) {
-      inMemorySubjectQuestions.set(subj.id, cached);
-      result.add(subj.id);
-    }
+/**
+ * Loads 沪教版 (上海教育出版社) Elementary Math mapping from `./k12-data/mappings/hujiao-math.json`.
+ */
+export async function loadHujiaoMathVolumes(
+  topicMap: Map<string, TaxonomyTopic>
+): Promise<{ volumes: HujiaoMathVolumeGroup[]; entryByTopicId: Map<string, HujiaoMathUnitEntry> }> {
+  const raw = await loadLocalJson<{
+    entries?: Record<string, { grade?: number; term?: number; unit?: string; note?: string }>;
+  }>('mappings/hujiao-math.json');
+
+  const entriesDict = raw?.entries && typeof raw.entries === 'object' ? raw.entries : {};
+  const entryByTopicId = new Map<string, HujiaoMathUnitEntry>();
+  const volMap = new Map<string, Map<string, HujiaoMathUnitEntry[]>>();
+
+  for (const [tid, info] of Object.entries(entriesDict)) {
+    if (!info || typeof info !== 'object') continue;
+    const grade = Number(info.grade || 1);
+    const term = Number(info.term || 1);
+    const unit = String(info.unit || '未分单元');
+    const topic = topicMap.get(tid);
+    const entry: HujiaoMathUnitEntry = {
+      topicId: tid,
+      topicName: topic?.name || tid,
+      grade,
+      term,
+      unit,
+      note: typeof info.note === 'string' ? info.note : undefined,
+    };
+    entryByTopicId.set(tid, entry);
+
+    const volKey = `${grade}-${term}`;
+    if (!volMap.has(volKey)) volMap.set(volKey, new Map());
+    const unitMap = volMap.get(volKey)!;
+    const arr = unitMap.get(unit) || [];
+    arr.push(entry);
+    unitMap.set(unit, arr);
   }
-  return result;
-}
 
-export async function cacheAllSubjectsOffline(
-  onProgress?: (done: number, total: number, currentName: string) => void
-): Promise<number> {
-  await loadExploreCoreDataset();
-  let done = 0;
-  const total = SUBJECT_CATALOG.length;
-  for (const subj of SUBJECT_CATALOG) {
-    onProgress?.(done, total, subj.name);
-    await loadSubjectQuestions(subj.id);
-    done += 1;
-    onProgress?.(done, total, subj.name);
-  }
-  return done;
-}
-
-function parseMappingJsonToSummary(
-  id: string,
-  defaultLabel: string,
-  defaultSubject: string,
-  data: Record<string, unknown>,
-  topicMap?: Map<string, TaxonomyTopic>
-): TextbookMappingSummary {
-  const rawEntries = data.entries;
-  let entriesCount = 0;
-  const previewEntries: Array<{ unit: string; grade?: number; term?: string; topicNames: string[] }> = [];
-
-  if (Array.isArray(rawEntries)) {
-    const arr = rawEntries as Array<Record<string, unknown>>;
-    entriesCount = arr.length;
-    const byUnit = new Map<string, { grade?: number; term?: string; topics: string[] }>();
-    for (const item of arr) {
-      const unit = String(item.unit || item.chapter || '单元');
-      const tid = String(item.topicId || '');
-      const tName = topicMap?.get(tid)?.name || tid;
-      const bucket = byUnit.get(unit) || {
-        grade: typeof item.grade === 'number' ? item.grade : undefined,
-        term: item.term !== undefined ? String(item.term) : undefined,
-        topics: [],
+  const gradeChinese = ['', '一', '二', '三', '四', '五', '六'];
+  const volumes: HujiaoMathVolumeGroup[] = Array.from(volMap.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([volKey, unitMap]) => {
+      const [gStr, tStr] = volKey.split('-');
+      const grade = Number(gStr);
+      const term = Number(tStr);
+      const units = Array.from(unitMap.entries())
+        .sort((a, b) => a[0].localeCompare(b[0], 'zh-CN', { numeric: true }))
+        .map(([unit, entries]) => ({ unit, entries }));
+      return {
+        grade,
+        term,
+        label: `沪教版 ${gradeChinese[grade] || grade}年级${term === 1 ? '上' : '下'}册`,
+        units,
       };
-      if (tName && !bucket.topics.includes(tName)) bucket.topics.push(tName);
-      byUnit.set(unit, bucket);
-    }
-    Array.from(byUnit.entries())
-      .slice(0, 6)
-      .forEach(([unit, meta]) => {
-        previewEntries.push({
-          unit,
-          grade: meta.grade,
-          term: meta.term,
-          topicNames: meta.topics.slice(0, 4),
-        });
-      });
-  } else if (rawEntries && typeof rawEntries === 'object') {
-    const dict = rawEntries as Record<string, Record<string, unknown>>;
-    const pairs = Object.entries(dict);
-    entriesCount = pairs.length;
-    const byUnit = new Map<string, { grade?: number; term?: string; topics: string[] }>();
-    for (const [tid, item] of pairs) {
-      if (!item || typeof item !== 'object') continue;
-      const unit = String(item.unit || item.chapter || '单元');
-      const tName = topicMap?.get(tid)?.name || tid;
-      const bucket = byUnit.get(unit) || {
-        grade: typeof item.grade === 'number' ? item.grade : undefined,
-        term: item.term !== undefined ? String(item.term) : undefined,
-        topics: [],
-      };
-      if (tName && !bucket.topics.includes(tName)) bucket.topics.push(tName);
-      byUnit.set(unit, bucket);
-    }
-    Array.from(byUnit.entries())
-      .slice(0, 6)
-      .forEach(([unit, meta]) => {
-        previewEntries.push({
-          unit,
-          grade: meta.grade,
-          term: meta.term,
-          topicNames: meta.topics.slice(0, 4),
-        });
-      });
-  }
-
-  return {
-    id,
-    label: String(data.label || defaultLabel),
-    subject: String(data.subject || defaultSubject),
-    stage: data.stage ? String(data.stage) : undefined,
-    status: String(data.status || 'built-in'),
-    entriesCount,
-    previewEntries,
-  };
-}
-
-export async function loadTextbookMappingsSummary(
-  topicMap?: Map<string, TaxonomyTopic>
-): Promise<TextbookMappingSummary[]> {
-  const activeMeta = getActiveTaxonomySyncMeta();
-  if (activeMeta.source === 'synced') {
-    const syncedMappings = await readPackFromIdb<RawSyncedMappingFile[]>(
-      TAXONOMY_IDB_SYNCED_MAPPINGS_KEY,
-      activeMeta.commitSha
-    );
-    if (syncedMappings && syncedMappings.length > 0) {
-      return syncedMappings.map((item) =>
-        parseMappingJsonToSummary(item.id, item.fileName.replace(/\.json$/i, ''), '', item.data, topicMap)
-      );
-    }
-  }
-
-  const specs = [
-    {
-      id: 'hujiao-math',
-      defaultLabel: '沪教版（上海教育出版社）数学 · 小学',
-      defaultSubject: 'math',
-      loader: async () => (await import('../data/cn-math-taxonomy/mappings/hujiao-math.json')).default as Record<string, unknown>,
-    },
-    {
-      id: 'sujiao-math',
-      defaultLabel: '苏教版（江苏凤凰教育出版社）数学',
-      defaultSubject: 'math',
-      loader: async () => (await import('../data/cn-math-taxonomy/mappings/sujiao_math.json')).default as Record<string, unknown>,
-    },
-    {
-      id: 'sd54-math',
-      defaultLabel: '山东五四制·数学（青岛出版社）',
-      defaultSubject: 'math',
-      loader: async () => (await import('../data/cn-math-taxonomy/mappings/sd54_math.json')).default as Record<string, unknown>,
-    },
-    {
-      id: 'yilin-english',
-      defaultLabel: '译林版（译林出版社）英语',
-      defaultSubject: 'english',
-      loader: async () => (await import('../data/cn-math-taxonomy/mappings/yilin_english.json')).default as Record<string, unknown>,
-    },
-  ];
-
-  const summaries: TextbookMappingSummary[] = [];
-  for (const spec of specs) {
-    try {
-      const data = await spec.loader();
-      summaries.push(parseMappingJsonToSummary(spec.id, spec.defaultLabel, spec.defaultSubject, data, topicMap));
-    } catch {}
-  }
-  return summaries;
-}
-
-const TAXONOMY_GITHUB_OWNER_REPO = 'xiaoyang111222/cn-math-taxonomy';
-
-function selectActiveMappingFiles(rawFiles: string[]): string[] {
-  const set = new Set(rawFiles);
-  return rawFiles
-    .filter((f) => {
-      if (!f.endsWith('.json')) return false;
-      if (f.includes('example')) return false;
-      // Prefer active hujiao-math.json over early draft hujiao_math.json per repo docs
-      if (f === 'hujiao_math.json' && set.has('hujiao-math.json')) return false;
-      return true;
-    })
-    .sort();
-}
-
-export async function checkTaxonomyRemoteManifest(force = false): Promise<TaxonomyRemoteManifest> {
-  const currentMeta = getActiveTaxonomySyncMeta();
-  const cb = force ? `?force=1&_t=${Date.now()}` : '';
-
-  // Primary path: local backend proxy (handles rate limits / headers cleanly)
-  if (typeof window !== 'undefined' && window.location?.protocol?.startsWith('http')) {
-    try {
-      const resp = await fetchWithTimeout(`/api/offline-pack/taxonomy-manifest${cb}`, { cache: 'no-store' }, 9000);
-      if (resp.ok) {
-        const json = (await resp.json()) as Partial<TaxonomyRemoteManifest>;
-        if (json.ok && (json.commitSha || json.questionsTotal)) {
-          const sha = String(json.commitSha || '');
-          const shortSha = sha ? sha.slice(0, 7) : String(json.shortSha || '');
-          const mappingFiles = selectActiveMappingFiles(Array.isArray(json.mappingFiles) ? json.mappingFiles : []);
-          return {
-            ok: true,
-            repo: String(json.repo || TAXONOMY_GITHUB_OWNER_REPO),
-            branch: String(json.branch || 'main'),
-            commitSha: sha,
-            shortSha,
-            commitDate: String(json.commitDate || ''),
-            commitMessage: String(json.commitMessage || ''),
-            latestReleaseTag: String(json.latestReleaseTag || ''),
-            latestReleaseName: String(json.latestReleaseName || ''),
-            questionsTotal: Number(json.questionsTotal || 0),
-            questionsBySubject: json.questionsBySubject || {},
-            mappingFiles,
-            checkedAt: Number(json.checkedAt || Date.now()),
-            hasUpdate: sha ? !isSameCommitSha(sha, currentMeta.commitSha) : false,
-          };
-        }
-      }
-    } catch {}
-  }
-
-  // Fallback path: direct CORS * GitHub REST + raw.githubusercontent.com
-  const [commitRes, releasesRes, qIdxRes, mappingsRes] = await Promise.all([
-    fetchWithTimeout(`https://api.github.com/repos/${TAXONOMY_GITHUB_OWNER_REPO}/commits/main`, { cache: 'no-store' }, 8000).catch(() => null),
-    fetchWithTimeout(`https://api.github.com/repos/${TAXONOMY_GITHUB_OWNER_REPO}/releases?per_page=1`, { cache: 'no-store' }, 8000).catch(() => null),
-    fetchWithTimeout(`https://raw.githubusercontent.com/${TAXONOMY_GITHUB_OWNER_REPO}/main/data/questions/index.json`, { cache: 'no-store' }, 8000).catch(() => null),
-    fetchWithTimeout(`https://api.github.com/repos/${TAXONOMY_GITHUB_OWNER_REPO}/contents/data/mappings?ref=main`, { cache: 'no-store' }, 8000).catch(() => null),
-  ]);
-
-  let commitSha = '';
-  let commitDate = '';
-  let commitMessage = '';
-  if (commitRes?.ok) {
-    const c = (await commitRes.json()) as {
-      sha?: string;
-      commit?: { committer?: { date?: string }; author?: { date?: string }; message?: string };
-    };
-    commitSha = String(c.sha || '');
-    commitDate = String(c.commit?.committer?.date || c.commit?.author?.date || '');
-    commitMessage = String(c.commit?.message || '').split('\n')[0];
-  }
-
-  let latestReleaseTag = '';
-  let latestReleaseName = '';
-  if (releasesRes?.ok) {
-    const arr = (await releasesRes.json()) as Array<{ tag_name?: string; name?: string }>;
-    if (Array.isArray(arr) && arr[0]) {
-      latestReleaseTag = String(arr[0].tag_name || '');
-      latestReleaseName = String(arr[0].name || '');
-    }
-  }
-
-  let questionsTotal = 0;
-  let questionsBySubject: Record<string, { file: string; count: number }> = {};
-  if (qIdxRes?.ok) {
-    const idx = (await qIdxRes.json()) as {
-      total?: number;
-      subjects?: Record<string, { file: string; count: number }>;
-    };
-    questionsTotal = Number(idx.total || 0);
-    if (idx.subjects && typeof idx.subjects === 'object') {
-      questionsBySubject = idx.subjects;
-    }
-  }
-
-  let mappingFiles: string[] = [];
-  if (mappingsRes?.ok) {
-    const arr = (await mappingsRes.json()) as Array<{ name?: string; type?: string }>;
-    if (Array.isArray(arr)) {
-      mappingFiles = selectActiveMappingFiles(
-        arr.filter((x) => x.type === 'file' && typeof x.name === 'string').map((x) => String(x.name))
-      );
-    }
-  }
-
-  if (!commitSha && questionsTotal === 0) {
-    throw new Error('当前处于离线或网络受限状态，无法连接数据源检查更新。');
-  }
-
-  const shortSha = commitSha ? commitSha.slice(0, 7) : '';
-  return {
-    ok: true,
-    repo: TAXONOMY_GITHUB_OWNER_REPO,
-    branch: 'main',
-    commitSha,
-    shortSha,
-    commitDate,
-    commitMessage,
-    latestReleaseTag,
-    latestReleaseName,
-    questionsTotal,
-    questionsBySubject,
-    mappingFiles,
-    checkedAt: Date.now(),
-    hasUpdate: commitSha ? !isSameCommitSha(commitSha, currentMeta.commitSha) : false,
-  };
-}
-
-async function fetchTaxonomyJsonFile<T>(relPath: string, ref: string): Promise<T> {
-  if (typeof window !== 'undefined' && window.location?.protocol?.startsWith('http')) {
-    try {
-      const proxyUrl = `/api/offline-pack/taxonomy-file?path=${encodeURIComponent(relPath)}&ref=${encodeURIComponent(ref)}`;
-      const resp = await fetchWithTimeout(proxyUrl, { cache: 'no-store' }, 24000);
-      if (resp.ok) {
-        return (await resp.json()) as T;
-      }
-    } catch {}
-  }
-
-  const rawUrl = `https://raw.githubusercontent.com/${TAXONOMY_GITHUB_OWNER_REPO}/${encodeURIComponent(ref)}/${relPath}`;
-  const resp = await fetchWithTimeout(rawUrl, { cache: 'no-store' }, 24000);
-  if (!resp.ok) {
-    throw new Error(`同步文件失败 (${resp.status}): ${relPath}`);
-  }
-  return (await resp.json()) as T;
-}
-
-export async function syncLatestTaxonomyOffline(
-  onProgress?: (p: TaxonomySyncProgress) => void,
-  forceSync = false
-): Promise<{
-  updated: boolean;
-  manifest: TaxonomyRemoteManifest;
-  syncMeta: TaxonomySyncMeta;
-  coreDataset: CoreTaxonomyDataset;
-}> {
-  onProgress?.({ phase: 'manifest', done: 0, total: 1, label: '正在检查最新数据版本...' });
-  const manifest = await checkTaxonomyRemoteManifest(true);
-  const currentMeta = getActiveTaxonomySyncMeta();
-
-  if (!forceSync && !manifest.hasUpdate && inMemoryCoreCache) {
-    return {
-      updated: false,
-      manifest,
-      syncMeta: currentMeta,
-      coreDataset: inMemoryCoreCache,
-    };
-  }
-
-  const ref = manifest.commitSha || 'main';
-  const mappingFileNames =
-    manifest.mappingFiles.length > 0
-      ? manifest.mappingFiles
-      : ['hujiao-math.json', 'sujiao_math.json', 'sd54_math.json', 'yilin_english.json'];
-
-  const totalSteps = 6 + SUBJECT_CATALOG.length + mappingFileNames.length + 1;
-  let doneSteps = 0;
-  const step = (phase: string, label: string) => {
-    doneSteps += 1;
-    onProgress?.({ phase, done: Math.min(doneSteps, totalSteps), total: totalSteps, label });
-  };
-
-  onProgress?.({ phase: 'core', done: 0, total: totalSteps, label: '同步知识点与先修图谱...' });
-
-  const [topics, dependencies, rawStandards, englishDays, idAliasesRaw, questionsIndex] = await Promise.all([
-    fetchTaxonomyJsonFile<TaxonomyTopic[]>('data/topics.json', ref).then((d) => {
-      step('core', '知识点库');
-      return d;
-    }),
-    fetchTaxonomyJsonFile<TaxonomyDependency[]>('data/dependencies.json', ref).then((d) => {
-      step('core', '先修关系图谱');
-      return d;
-    }),
-    fetchTaxonomyJsonFile<Record<string, unknown>>('data/cn-curriculum-standards.json', ref).then((d) => {
-      step('core', '课程标准条文');
-      return d;
-    }),
-    fetchTaxonomyJsonFile<EnglishDailyLesson[]>('data/english/days.json', ref).then((d) => {
-      step('core', '每日英语精读');
-      return d;
-    }),
-    fetchTaxonomyJsonFile<unknown>('data/id-aliases.json', ref).then((d) => {
-      step('core', 'ID 别名映射');
-      return d;
-    }),
-    fetchTaxonomyJsonFile<QuestionsIndexMeta>('data/questions/index.json', ref).then((d) => {
-      step('core', '题库索引');
-      return d;
-    }),
-  ]);
-
-  if (!Array.isArray(topics) || topics.length < 4000 || !Array.isArray(dependencies)) {
-    throw new Error('下载的核心知识图谱数据格式校验失败，已保留原有本地离线包。');
-  }
-
-  // Fetch all 11 subjects in small batches to avoid saturating connections
-  const downloadedSubjects = new Map<TaxonomySubject, TaxonomyQuestion[]>();
-  for (let i = 0; i < SUBJECT_CATALOG.length; i += 3) {
-    const batch = SUBJECT_CATALOG.slice(i, i + 3);
-    const results = await Promise.all(
-      batch.map(async (subj) => {
-        const qs = await fetchTaxonomyJsonFile<TaxonomyQuestion[]>(`data/questions/${subj.questionFile}`, ref);
-        if (!Array.isArray(qs)) {
-          throw new Error(`学科题库校验失败：${subj.name}`);
-        }
-        step('questions', `${subj.name}题库 (${qs.length} 题)`);
-        return { subject: subj.id, questions: qs };
-      })
-    );
-    results.forEach((r) => downloadedSubjects.set(r.subject, r.questions));
-  }
-
-  // Fetch all textbook mappings
-  const downloadedMappings: RawSyncedMappingFile[] = [];
-  for (let i = 0; i < mappingFileNames.length; i += 4) {
-    const batch = mappingFileNames.slice(i, i + 4);
-    const results = await Promise.all(
-      batch.map(async (fileName) => {
-        try {
-          const data = await fetchTaxonomyJsonFile<Record<string, unknown>>(`data/mappings/${fileName}`, ref);
-          step('mappings', `教材映射 (${fileName})`);
-          return {
-            id: fileName.replace(/\.json$/i, ''),
-            fileName,
-            data,
-          };
-        } catch {
-          step('mappings', `跳过 ${fileName}`);
-          return null;
-        }
-      })
-    );
-    results.forEach((r) => {
-      if (r) downloadedMappings.push(r);
     });
-  }
 
-  const allStandards = flattenStandardsPayload(rawStandards);
-  const commitDateShort = manifest.commitDate ? manifest.commitDate.slice(0, 10) : new Date().toISOString().slice(0, 10);
-  const versionLabel = isSameCommitSha(ref, TAXONOMY_DATASET_COMMIT)
-    ? TAXONOMY_DATASET_VERSION
-    : `${commitDateShort}@${manifest.shortSha || ref.slice(0, 7)}`;
+  return { volumes, entryByTopicId };
+}
 
-  const corePayload: CachedCorePayload = {
-    topics,
-    dependencies,
-    allStandards,
-    englishDays: Array.isArray(englishDays) ? englishDays : [],
-    idAliasesRaw,
-    questionsIndex,
-  };
+// -------------------------------------------------------------
+// Unified openAppDB() Learning State Persistence & Migration
+// -------------------------------------------------------------
 
-  const commitVersionKey = manifest.commitSha || ref;
-  const writePromises: Array<Promise<void>> = [
-    writePackToIdb(TAXONOMY_IDB_SYNCED_CORE_KEY, topics.length, corePayload, commitVersionKey),
-    writePackToIdb(TAXONOMY_IDB_SYNCED_MAPPINGS_KEY, downloadedMappings.length, downloadedMappings, commitVersionKey),
-  ];
-  downloadedSubjects.forEach((qs, subjId) => {
-    writePromises.push(
-      writePackToIdb(`${TAXONOMY_IDB_SYNCED_SUBJECT_PREFIX}${subjId}`, qs.length, qs, commitVersionKey)
-    );
-  });
-  await Promise.all(writePromises);
+export interface TopicMasteryEntry {
+  level: MasteryLevel;
+  attempts: number;
+  correct: number;
+  lastPracticedAt: number;
+}
 
-  const totalQs = Array.from(downloadedSubjects.values()).reduce((sum, arr) => sum + arr.length, 0);
-  const syncMeta: TaxonomySyncMeta = {
-    versionLabel,
-    commitSha: commitVersionKey,
-    shortSha: manifest.shortSha || commitVersionKey.slice(0, 7),
-    commitDate: manifest.commitDate || new Date().toISOString(),
-    commitMessage: manifest.commitMessage || undefined,
-    syncedAt: Date.now(),
-    source: 'synced',
-    topicsCount: topics.length,
-    depsCount: dependencies.length,
-    questionsCount: totalQs || questionsIndex.total,
-    standardsCount: allStandards.length,
-    mappingsCount: downloadedMappings.length,
-  };
-  saveActiveTaxonomySyncMeta(syncMeta);
+export type MistakeRecord = MistakeBookRow;
 
-  // Swap hot in-memory caches cleanly
-  inMemorySubjectQuestions.clear();
-  downloadedSubjects.forEach((qs, subjId) => inMemorySubjectQuestions.set(subjId, qs));
-  inMemoryCoreCache = hydrateCoreDataset(versionLabel, corePayload);
-  step('done', '离线缓存更新完成');
+export interface ExploreLearningProgress {
+  xp: number;
+  streakDays: number;
+  lastStudyDate: string;
+  selectedSubject: TaxonomySubject;
+  masteryMap: Record<string, TopicMasteryEntry>;
+  mistakes: MistakeRecord[];
+  recentTopicIds: string[];
+  diagnosticReports: DiagnosticBattleReport[];
+  englishCheckedDays: number[];
+  studyPlan7d: StudyPlan7dRecord | null;
+}
 
+const LEGACY_PROGRESS_STORAGE_KEY = 'explore_khan_progress_v1';
+const LEARNING_PROFILE_ROW_ID = 'profile:default';
+const ENGLISH_CHECKIN_ROW_ID = 'english_checkin:default';
+
+export function createDefaultLearningProgress(): ExploreLearningProgress {
   return {
-    updated: true,
-    manifest,
-    syncMeta,
-    coreDataset: inMemoryCoreCache,
+    xp: 0,
+    streakDays: 0,
+    lastStudyDate: '',
+    selectedSubject: 'math',
+    masteryMap: {},
+    mistakes: [],
+    recentTopicIds: [],
+    diagnosticReports: [],
+    englishCheckedDays: [],
+    studyPlan7d: null,
   };
 }
 
-export async function resetTaxonomyToBuiltinOffline(): Promise<CoreTaxonomyDataset> {
-  clearActiveTaxonomySyncMeta();
-  await purgeSyncedTaxonomyIdbKeys();
-  inMemoryCoreCache = null;
-  inMemorySubjectQuestions.clear();
-  return loadExploreCoreDataset();
+export async function loadLearningProgressFromIdb(): Promise<ExploreLearningProgress> {
+  const base = createDefaultLearningProgress();
+  try {
+    const [records, mistakes, studyPlan] = await Promise.all([
+      loadAllLearningRecordsIdb(),
+      loadAllMistakeBookIdb(),
+      loadStudyPlan7dIdb(),
+    ]);
+
+    if (records.length === 0 && mistakes.length === 0 && typeof localStorage !== 'undefined') {
+      // One-time lossless migration from legacy localStorage cache if present
+      try {
+        const legacyRaw = localStorage.getItem(LEGACY_PROGRESS_STORAGE_KEY);
+        if (legacyRaw) {
+          const parsed = JSON.parse(legacyRaw) as Partial<{
+            xp: number;
+            streakDays: number;
+            lastStudyDate: string;
+            selectedSubject: TaxonomySubject;
+            masteryMap: Record<string, TopicMasteryEntry>;
+            mistakes: MistakeRecord[];
+            recentTopicIds: string[];
+          }>;
+          const migrated: ExploreLearningProgress = {
+            ...base,
+            xp: Number(parsed.xp || 0),
+            streakDays: Number(parsed.streakDays || 0),
+            lastStudyDate: String(parsed.lastStudyDate || ''),
+            selectedSubject: isLockedSubject(parsed.selectedSubject) ? parsed.selectedSubject : 'math',
+            masteryMap: parsed.masteryMap || {},
+            mistakes: Array.isArray(parsed.mistakes) ? parsed.mistakes : [],
+            recentTopicIds: Array.isArray(parsed.recentTopicIds) ? parsed.recentTopicIds : [],
+            studyPlan7d: studyPlan,
+          };
+          const rowsToPut: LearningRecordRow[] = [
+            {
+              id: LEARNING_PROFILE_ROW_ID,
+              kind: 'profile',
+              subject: migrated.selectedSubject,
+              updatedAt: Date.now(),
+              payload: {
+                xp: migrated.xp,
+                streakDays: migrated.streakDays,
+                lastStudyDate: migrated.lastStudyDate,
+                selectedSubject: migrated.selectedSubject,
+                recentTopicIds: migrated.recentTopicIds,
+              },
+            },
+          ];
+          for (const [tid, entry] of Object.entries(migrated.masteryMap)) {
+            rowsToPut.push({
+              id: `mastery:${tid}`,
+              kind: 'mastery',
+              topicId: tid,
+              subject: resolveTopicSubject({ id: tid }),
+              updatedAt: entry.lastPracticedAt || Date.now(),
+              payload: entry,
+            });
+          }
+          await putLearningRecordsBatchIdb(rowsToPut);
+          for (const m of migrated.mistakes) {
+            await putMistakeBookEntryIdb(m);
+          }
+          return migrated;
+        }
+      } catch {}
+    }
+
+    const masteryMap: Record<string, TopicMasteryEntry> = {};
+    const diagnosticReports: DiagnosticBattleReport[] = [];
+    let englishCheckedDays: number[] = [];
+
+    for (const r of records) {
+      if (r.kind === 'profile' && r.payload && typeof r.payload === 'object') {
+        const p = r.payload as Record<string, unknown>;
+        base.xp = typeof p.xp === 'number' ? p.xp : 0;
+        base.streakDays = typeof p.streakDays === 'number' ? p.streakDays : 0;
+        base.lastStudyDate = typeof p.lastStudyDate === 'string' ? p.lastStudyDate : '';
+        base.selectedSubject = isLockedSubject(p.selectedSubject) ? p.selectedSubject : 'math';
+        base.recentTopicIds = Array.isArray(p.recentTopicIds)
+          ? p.recentTopicIds.map(String).slice(0, 20)
+          : [];
+      } else if (r.kind === 'mastery' && r.topicId && r.payload && typeof r.payload === 'object') {
+        masteryMap[r.topicId] = r.payload as TopicMasteryEntry;
+      } else if (r.kind === 'diag_report' && r.payload && typeof r.payload === 'object') {
+        diagnosticReports.push(r.payload as DiagnosticBattleReport);
+      } else if (r.kind === 'english_checkin' && Array.isArray(r.payload)) {
+        englishCheckedDays = r.payload.filter((d): d is number => typeof d === 'number');
+      }
+    }
+
+    diagnosticReports.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+    return {
+      ...base,
+      masteryMap,
+      mistakes,
+      diagnosticReports: diagnosticReports.slice(0, 15),
+      englishCheckedDays,
+      studyPlan7d: studyPlan,
+    };
+  } catch {
+    return base;
+  }
+}
+
+export async function persistLearningProfileIdb(progress: ExploreLearningProgress): Promise<void> {
+  await putLearningRecordIdb({
+    id: LEARNING_PROFILE_ROW_ID,
+    kind: 'profile',
+    subject: progress.selectedSubject,
+    updatedAt: Date.now(),
+    payload: {
+      xp: progress.xp,
+      streakDays: progress.streakDays,
+      lastStudyDate: progress.lastStudyDate,
+      selectedSubject: progress.selectedSubject,
+      recentTopicIds: progress.recentTopicIds,
+    },
+  });
+}
+
+export async function persistTopicMasteryIdb(
+  topicId: string,
+  subject: TaxonomySubject,
+  entry: TopicMasteryEntry
+): Promise<void> {
+  await putLearningRecordIdb({
+    id: `mastery:${topicId}`,
+    kind: 'mastery',
+    topicId,
+    subject,
+    updatedAt: entry.lastPracticedAt || Date.now(),
+    payload: entry,
+  });
+}
+
+export async function persistDiagnosticReportIdb(report: DiagnosticBattleReport): Promise<void> {
+  if (report.isDemoMode) return; // Strict sandbox guard
+  await putLearningRecordIdb({
+    id: `diag:${report.id}`,
+    kind: 'diag_report',
+    subject: report.subject,
+    updatedAt: report.createdAt || Date.now(),
+    payload: report,
+  });
+}
+
+export async function persistMistakeIdb(mistake: MistakeRecord): Promise<void> {
+  await putMistakeBookEntryIdb(mistake);
+}
+
+export async function removeMistakeIdb(questionId: string): Promise<void> {
+  await deleteMistakeBookEntryIdb(questionId);
+}
+
+export async function clearAllMistakesIdb(): Promise<void> {
+  await clearMistakeBookStoreIdb();
+}
+
+export async function persistEnglishCheckedDaysIdb(days: number[]): Promise<void> {
+  await putLearningRecordIdb({
+    id: ENGLISH_CHECKIN_ROW_ID,
+    kind: 'english_checkin',
+    subject: 'english',
+    updatedAt: Date.now(),
+    payload: Array.from(new Set(days)).sort((a, b) => a - b),
+  });
+}
+
+export async function persistStudyPlan7dIdb(plan: StudyPlan7dRecord): Promise<boolean> {
+  return saveStudyPlan7dIdb(plan);
+}
+
+export async function toggleStudyPlanDayIdb(dateStr: string): Promise<StudyPlan7dRecord | null> {
+  return toggleStudyPlanDayCompleteIdb(dateStr);
+}
+
+export function computeUpdatedStreak(
+  prev: Pick<ExploreLearningProgress, 'streakDays' | 'lastStudyDate'>,
+  todayIso: string
+): { streakDays: number; lastStudyDate: string } {
+  if (prev.lastStudyDate === todayIso) {
+    return { streakDays: Math.max(1, prev.streakDays), lastStudyDate: todayIso };
+  }
+  if (!prev.lastStudyDate) {
+    return { streakDays: 1, lastStudyDate: todayIso };
+  }
+  const prevDate = new Date(`${prev.lastStudyDate}T00:00:00`);
+  const curDate = new Date(`${todayIso}T00:00:00`);
+  const diffDays = Math.round((curDate.getTime() - prevDate.getTime()) / 86400000);
+  if (diffDays === 1) {
+    return { streakDays: prev.streakDays + 1, lastStudyDate: todayIso };
+  }
+  return { streakDays: 1, lastStudyDate: todayIso };
+}
+
+export function computeMasteryLevel(
+  attempts: number,
+  correct: number,
+  prevLevel?: MasteryLevel
+): MasteryLevel {
+  if (attempts <= 0) return prevLevel || 'unstarted';
+  const ratio = correct / attempts;
+  if (correct >= 3 && ratio >= 0.8) return 'mastered';
+  if (correct >= 2 && ratio >= 0.65) return 'proficient';
+  if (correct >= 1 || attempts >= 1) {
+    return prevLevel === 'mastered' ? 'mastered' : prevLevel === 'proficient' ? 'proficient' : 'familiar';
+  }
+  return 'unstarted';
 }

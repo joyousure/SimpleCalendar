@@ -2,6 +2,8 @@ import { Language } from '../types/calendar';
 import { fetchWithTimeout } from './network';
 import {
   MACRO_OFFLINE_ARCHIVE,
+  MACRO_BASELINE_2016_2026,
+  MACRO_BASELINE_VERSION,
   mapRecordToHistory,
   getArchiveLatestEntry,
   getArchiveMonthlySeriesMap,
@@ -10,7 +12,18 @@ import {
   syncAndLoadMacroArchiveIdb,
   saveLiveMacroSnapshotIdb,
   loadLiveMacroSnapshotIdb,
+  loadAllMacroIndicatorsIdb,
+  seedMacroBaselineIdb,
+  upsertMacroIndicatorsIdb,
+  MacroIndicatorRecord,
+  MacroIndicatorOrigin,
 } from './offlineDb';
+import {
+  type ForexDeskMeta,
+  fetchFourSourceForexDesk,
+  loadOfflineForexDeskSnapshot,
+  fetchFawazSampledHistoryPoints,
+} from './forexDeskService';
 
 export type MarketCategory = 'index' | 'energy' | 'metal';
 export type MarketRegion = 'cn' | 'eu' | 'asia' | 'us';
@@ -81,6 +94,8 @@ export type ForexProviderCode = 'er_api' | 'ecb' | 'fawaz' | 'cache';
 export interface LiveForexSnapshot {
   base: string;
   rates: Record<string, number>;
+  cnyRates?: Record<string, number>;
+  deskMeta?: ForexDeskMeta;
   updatedAt: string;
   rateDate?: string;
   sourceName?: string;
@@ -1960,6 +1975,24 @@ function parseProviderUtcDate(rawUtc: unknown, fallbackIso: string): string {
   return fallbackIso.slice(0, 10);
 }
 
+export async function loadOfflineCachedForexSnapshot(): Promise<LiveForexSnapshot | null> {
+  const idbSnap = await loadOfflineForexDeskSnapshot();
+  if (!idbSnap) return null;
+  return {
+    base: 'USD',
+    rates: { ...DEFAULT_FOREX.rates, ...idbSnap.usdRates },
+    cnyRates: idbSnap.cnyRates,
+    deskMeta: { ...idbSnap.deskMeta, isOfflineSnapshot: true },
+    updatedAt: idbSnap.updatedAt,
+    rateDate: idbSnap.quoteDate,
+    sourceName: idbSnap.sourceName,
+    providerCode: 'cache',
+    fetchedAtUtc: idbSnap.deskMeta.snapshotTimestamp,
+    utcIso: new Date(idbSnap.deskMeta.snapshotTimestamp).toISOString(),
+    isLive: false,
+  };
+}
+
 export async function fetchLiveForexRates(forceRefresh: boolean = false): Promise<LiveForexSnapshot> {
   const cached = loadCachedForexRates();
   const nowUtc = Date.now();
@@ -1972,6 +2005,30 @@ export async function fetchLiveForexRates(forceRefresh: boolean = false): Promis
     minute: '2-digit',
     second: '2-digit',
   });
+
+  // Primary: 4-Source Authoritative FX Desk Matrix (Sina FX / CFETS / BOC / ER-API CNY)
+  try {
+    const desk = await fetchFourSourceForexDesk(forceRefresh, cached.rates);
+    if (desk) {
+      const snapshot: LiveForexSnapshot = {
+        base: 'USD',
+        rates: { ...DEFAULT_FOREX.rates, ...desk.usdRates },
+        cnyRates: desk.cnyRates,
+        deskMeta: desk.deskMeta,
+        updatedAt: desk.updatedAt || nowStr,
+        rateDate: desk.quoteDate || utcIso.slice(0, 10),
+        sourceName: desk.sourceName,
+        providerCode: desk.providerCode,
+        fetchedAtUtc: nowUtc,
+        utcIso,
+        isLive: true,
+      };
+      try {
+        localStorage.setItem(FOREX_CACHE_KEY, JSON.stringify(snapshot));
+      } catch {}
+      return snapshot;
+    }
+  } catch {}
 
   try {
     const res = await fetchWithTimeout(`https://open.er-api.com/v6/latest/USD${cbInit}`, { cache: 'no-store' }, 5500);
@@ -2057,7 +2114,16 @@ export async function fetchLiveForexRates(forceRefresh: boolean = false): Promis
     }
   } catch {}
 
-  return cached;
+  const idbFallback = await loadOfflineCachedForexSnapshot();
+  if (idbFallback) return idbFallback;
+
+  return {
+    ...cached,
+    isLive: false,
+    deskMeta: cached.deskMeta
+      ? { ...cached.deskMeta, isOfflineSnapshot: true }
+      : undefined,
+  };
 }
 
 export type ForexPairTimeframe = '7D' | '1M' | '3M' | '1Y';
@@ -2108,13 +2174,14 @@ export async function fetchForexPairSeries(
   const endStr = endDt.toISOString().slice(0, 10);
 
   if (fromCode !== toCode && ECB_SUPPORTED_CODES.has(fromCode) && ECB_SUPPORTED_CODES.has(toCode)) {
-    try {
-      const res = await fetchWithTimeout(
-        `https://api.frankfurter.dev/v1/${startStr}..${endStr}?from=${encodeURIComponent(fromCode)}&to=${encodeURIComponent(toCode)}`,
-        { cache: 'no-store' },
-        5500
-      );
-      if (res.ok) {
+    const ecbUrls = [
+      `https://api.frankfurter.app/${startStr}..${endStr}?from=${encodeURIComponent(fromCode)}&to=${encodeURIComponent(toCode)}`,
+      `https://api.frankfurter.dev/v1/${startStr}..${endStr}?from=${encodeURIComponent(fromCode)}&to=${encodeURIComponent(toCode)}`,
+    ];
+    for (const url of ecbUrls) {
+      try {
+        const res = await fetchWithTimeout(url, { cache: 'no-store' }, 5500);
+        if (!res.ok) continue;
         const data = await res.json();
         const ratesObj = data?.rates as Record<string, Record<string, number>> | undefined;
         if (ratesObj && typeof ratesObj === 'object') {
@@ -2144,18 +2211,50 @@ export async function fetchForexPairSeries(
               periodHigh: Math.max(...vals),
               periodLow: Math.min(...vals),
               changePct: first > 0 ? Number((((last - first) / first) * 100).toFixed(2)) : 0,
-              sourceName: '欧洲央行 ECB (Frankfurter 历史汇率)',
+              sourceName: '欧洲央行 ECB',
               isLiveHistory: true,
             };
             FOREX_PAIR_MEM_CACHE.set(cacheKey, { ts: Date.now(), series });
             return series;
           }
         }
+      } catch {}
+    }
+  }
+
+  // Non-ECB currencies (e.g., TWD 新台币) or Frankfurter fallback:
+  // Concurrent <=16 equidistant node sampling via Promise.allSettled
+  if (fromCode !== toCode) {
+    try {
+      const fawazPts = await fetchFawazSampledHistoryPoints(
+        fromCode,
+        toCode,
+        startDt,
+        endDt,
+        timeframe
+      );
+      if (fawazPts.length >= 2) {
+        const vals = fawazPts.map((p) => p.rate);
+        const first = vals[0];
+        const last = vals[vals.length - 1];
+        const series: ForexPairSeries = {
+          from: fromCode,
+          to: toCode,
+          timeframe,
+          points: fawazPts,
+          periodHigh: Math.max(...vals),
+          periodLow: Math.min(...vals),
+          changePct: first > 0 ? Number((((last - first) / first) * 100).toFixed(2)) : 0,
+          sourceName: 'CurrencyAPI 历史镜像',
+          isLiveHistory: true,
+        };
+        FOREX_PAIR_MEM_CACHE.set(cacheKey, { ts: Date.now(), series });
+        return series;
       }
     } catch {}
   }
 
-  // Fallback reference points anchored to spotRate for non-ECB pairs (e.g. TWD) or offline mode
+  // Offline reference points anchored to spotRate
   const ptCount = 10;
   const points: ForexPairPoint[] = [];
   for (let i = ptCount - 1; i >= 0; i--) {
@@ -2175,7 +2274,7 @@ export async function fetchForexPairSeries(
     periodHigh: safeSpot,
     periodLow: safeSpot,
     changePct: 0,
-    sourceName: '实时中间价基准',
+    sourceName: '离线中间价基准',
     isLiveHistory: false,
   };
 }
@@ -2699,7 +2798,9 @@ export type MacroIndicatorId =
   | 'imports'
   | 're_dev_inv'
   | 'housing_starts'
-  | 'home_sales';
+  | 'home_sales'
+  | 'm1_row'
+  | 'cn1y_row';
 
 export type MacroTimeframeKey = '6M' | '1Y' | '2Y' | '5Y' | 'MAX';
 
@@ -4722,7 +4823,8 @@ function buildMacroFallbackSeries(
       ? MACRO_OFFLINE_ARCHIVE.core.rscgYoY
       : indicator.id === 'unemployment'
       ? MACRO_OFFLINE_ARCHIVE.core.youthUnemp
-      : MACRO_OFFLINE_ARCHIVE.majorMacroSeries[indicator.id];
+      : MACRO_BASELINE_2016_2026.series[indicator.id] ||
+        MACRO_OFFLINE_ARCHIVE.majorMacroSeries[indicator.id];
 
   const mergedMap = new Map<string, number>();
   if (archiveFallbackRecord) {
@@ -4836,9 +4938,19 @@ export async function fetchMacroChartSeries(
   let points: MacroChartPoint[] = [];
   let isLive = indicator.isLive;
 
-  if (indicator.id === 'cn10y' || indicator.id === 'us10y') {
-    const field = indicator.id === 'cn10y' ? 'EMM00166466' : 'EMG00001310';
-    const secField = indicator.id === 'cn10y' ? 'EMG00001310' : 'EMM00166466';
+  if (indicator.id === 'cn10y' || indicator.id === 'us10y' || indicator.id === 'cn1y_row') {
+    const field =
+      indicator.id === 'cn1y_row'
+        ? 'EMM00588704'
+        : indicator.id === 'cn10y'
+        ? 'EMM00166466'
+        : 'EMG00001310';
+    const secField =
+      indicator.id === 'cn1y_row'
+        ? 'EMM00166466'
+        : indicator.id === 'cn10y'
+        ? 'EMG00001310'
+        : 'EMM00166466';
     const dayCount =
       timeframe === '6M'
         ? 130
@@ -4867,8 +4979,18 @@ export async function fetchMacroChartSeries(
         if (validRows.length >= 2) {
           const firstLiveDate = validRows[0] ? String(validRows[0].SOLAR_DATE || '').slice(0, 7) : '2026-11';
           const needsArchiveBackfill = (timeframe === '5Y' || timeframe === 'MAX') && firstLiveDate > '2021-06';
-          const archiveRec = indicator.id === 'cn10y' ? MACRO_OFFLINE_ARCHIVE.core.cn10y : MACRO_OFFLINE_ARCHIVE.core.us10y;
-          const secArchiveRec = indicator.id === 'cn10y' ? MACRO_OFFLINE_ARCHIVE.core.us10y : MACRO_OFFLINE_ARCHIVE.core.cn10y;
+          const archiveRec =
+            indicator.id === 'cn1y_row'
+              ? MACRO_BASELINE_2016_2026.series.cn1y_row || {}
+              : indicator.id === 'cn10y'
+              ? MACRO_OFFLINE_ARCHIVE.core.cn10y
+              : MACRO_OFFLINE_ARCHIVE.core.us10y;
+          const secArchiveRec =
+            indicator.id === 'cn1y_row'
+              ? MACRO_BASELINE_2016_2026.series.cn10y_row || MACRO_OFFLINE_ARCHIVE.core.cn10y
+              : indicator.id === 'cn10y'
+              ? MACRO_OFFLINE_ARCHIVE.core.us10y
+              : MACRO_OFFLINE_ARCHIVE.core.cn10y;
           const archivePts: MacroChartPoint[] = needsArchiveBackfill
             ? Object.entries(archiveRec)
                 .filter(([pk, val]) => pk >= '2016-01' && pk < firstLiveDate && typeof val === 'number' && Number.isFinite(val))
@@ -5070,6 +5192,49 @@ export async function fetchMacroChartSeries(
         if (liveTsf || triEnvelope?.channels?.some((c) => c.ok)) {
           isLive = true;
         }
+      }
+    } catch {}
+  } else if (indicator.id === 'm1_row') {
+    try {
+      const m1Res = await fetchWithTimeout(
+        `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_ECONOMY_CURRENCY_SUPPLY&columns=REPORT_DATE,TIME,CURRENCY_SAME&pageSize=${Math.max(140, pageSize)}&sortColumns=REPORT_DATE&sortTypes=-1${cbQuery}`,
+        { cache: 'no-store' },
+        6500
+      );
+      if (m1Res.ok) {
+        const json = await m1Res.json();
+        const rows = Array.isArray(json?.result?.data) ? json.result.data : [];
+        const pointByPeriod = new Map<string, MacroChartPoint>();
+        const m1Baseline = MACRO_BASELINE_2016_2026.series.m1_row || {};
+        Object.entries(m1Baseline).forEach(([pk, val]) => {
+          if (pk >= '2016-01' && typeof val === 'number' && Number.isFinite(val)) {
+            const [y, m] = pk.split('-');
+            pointByPeriod.set(pk, {
+              timeLabel: `${y.slice(2)}/${m}`,
+              fullTimeLabel: `${y}年${m}月`,
+              value: Number(val.toFixed(1)),
+            });
+          }
+        });
+        [...rows]
+          .reverse()
+          .forEach((r: Record<string, unknown>) => {
+            const rawDate = String(r.REPORT_DATE || '').slice(0, 7);
+            const v = parsePublishedMacroNumber(r.CURRENCY_SAME);
+            if (rawDate >= '2016-01' && v !== null) {
+              const [y, m] = rawDate.split('-');
+              pointByPeriod.set(rawDate, {
+                timeLabel: y && m ? `${y.slice(2)}/${m}` : rawDate,
+                fullTimeLabel: formatChineseMonth(String(r.REPORT_DATE || ''), String(r.TIME || '')),
+                value: Number(v.toFixed(1)),
+              });
+            }
+          });
+        const sortedAll = Array.from(pointByPeriod.entries())
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([, pt]) => pt);
+        points = timeframe === 'MAX' ? sortedAll : sortedAll.slice(-Math.max(2, pageSize));
+        if (points.length >= 2) isLive = true;
       }
     } catch {}
   }
@@ -6281,11 +6446,46 @@ export interface MajorMacroGroup {
   rows: MajorMacroRow[];
 }
 
+export type MacroMatrixSpan =
+  | 'trailing13m'
+  | '2026'
+  | '2025'
+  | '2024'
+  | '2023'
+  | '2022'
+  | '2021'
+  | '2020'
+  | '2019'
+  | '2018'
+  | '2017'
+  | '2016';
+
+export const MACRO_MATRIX_SPANS: Array<{
+  value: MacroMatrixSpan;
+  labelZh: string;
+  labelEn: string;
+}> = [
+  { value: 'trailing13m', labelZh: '近一年(13个月)', labelEn: '1Y Trailing' },
+  { value: '2026', labelZh: '2026年', labelEn: '2026' },
+  { value: '2025', labelZh: '2025年', labelEn: '2025' },
+  { value: '2024', labelZh: '2024年', labelEn: '2024' },
+  { value: '2023', labelZh: '2023年', labelEn: '2023' },
+  { value: '2022', labelZh: '2022年', labelEn: '2022' },
+  { value: '2021', labelZh: '2021年', labelEn: '2021' },
+  { value: '2020', labelZh: '2020年', labelEn: '2020' },
+  { value: '2019', labelZh: '2019年', labelEn: '2019' },
+  { value: '2018', labelZh: '2018年', labelEn: '2018' },
+  { value: '2017', labelZh: '2017年', labelEn: '2017' },
+  { value: '2016', labelZh: '2016年', labelEn: '2016' },
+];
+
 export interface MajorMacroMatrixDataset {
   sourceLine: string;
   headlineNote: string;
   regimeSummary: string;
   ruleNote: string;
+  activeSpan?: MacroMatrixSpan;
+  intlHeadlineNote?: string;
   yearGroups: Array<{ year: string; colSpan: number }>;
   columns: string[];
   periodKeys: string[];
@@ -6296,7 +6496,10 @@ export interface MajorMacroMatrixDataset {
   groups: MajorMacroGroup[];
 }
 
-const MAJOR_MACRO_MATRIX_CACHE_KEY = 'major_macro_matrix_v6';
+const MAJOR_MACRO_MATRIX_CACHE_KEY = 'major_macro_matrix_v8';
+const EXPECTED_MACRO_ROW_COUNT = 20;
+const ANNUAL_STANDARD_COLUMNS = ['1-2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月'];
+const ANNUAL_STANDARD_MONTH_SUFFIXES = ['01~02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'];
 
 function getFiniteRowValues(values: (number | null)[]): number[] {
   return values.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
@@ -6321,10 +6524,14 @@ function computeTrailingBadge(row: MajorMacroRow): 'high' | 'low' | undefined {
   return undefined;
 }
 
-function buildMatrixEvaluation(dataset: MajorMacroMatrixDataset): {
+function buildMatrixEvaluation(
+  dataset: MajorMacroMatrixDataset,
+  span: MacroMatrixSpan = 'trailing13m'
+): {
   headlineNote: string;
   regimeSummary: string;
 } {
+  const spanLabel = span === 'trailing13m' ? '近一年' : `${span}年`;
   const lastNonNullIndices: number[] = [];
   dataset.groups.forEach((grp) => {
     grp.rows.forEach((row) => {
@@ -6380,11 +6587,11 @@ function buildMatrixEvaluation(dataset: MajorMacroMatrixDataset): {
 
   const highDesc =
     highs.length > 0
-      ? `${highs.map((h) => `${h.name}(${h.val})`).join('、')}升至近一年新高`
+      ? `${highs.slice(0, 3).map((h) => `${h.name}(${h.val})`).join('、')}${highs.length > 3 ? `等${highs.length}项` : ''}升至${spanLabel}新高`
       : `工业增加值(+${indLatest.toFixed(1)}%)运行平稳`;
   const lowDesc =
     lows.length > 0
-      ? `${lows.length >= 4 ? `投资与核心CPI/地产等${lows.length}项` : lows.map((l) => l.name).join('、')}创近一年新低`
+      ? `${lows.length >= 4 ? `投资与消费/地产等${lows.length}项` : lows.map((l) => l.name).join('、')}创${spanLabel}新低`
       : '各分项整体延续分化修复';
 
   const headlineNote = `单位：%，PMI为指数；截至${latestColName}，${highDesc}，${lowDesc}`;
@@ -6392,21 +6599,23 @@ function buildMatrixEvaluation(dataset: MajorMacroMatrixDataset): {
   const demandProfile =
     exportsLatest > 15 && importsLatest > 15
       ? '外贸景气显著领先'
+      : exportsLatest < 0
+      ? '外需面临阶段性承压'
       : '外需保持韧性';
   const supplyProfile =
     pmiLatest >= 50
-      ? `制造业PMI(${pmiLatest.toFixed(1)})重返扩张区间`
-      : `工业生产(+${indLatest.toFixed(1)}%)平稳、PMI(${pmiLatest.toFixed(1)})临近荣枯线`;
+      ? `制造业PMI(${pmiLatest.toFixed(1)})处于扩张区间`
+      : `工业生产(${indLatest >= 0 ? '+' : ''}${indLatest.toFixed(1)}%)平稳、PMI(${pmiLatest.toFixed(1)})临近荣枯线`;
   const priceProfile =
     ppiLatest > cpiLatest
-      ? `PPI(+${ppiLatest.toFixed(1)}%)领涨带动上下游价差走阔`
-      : `物价延续温和修复(CPI ${cpiLatest >= 0 ? '+' : ''}${cpiLatest.toFixed(1)}%)`;
+      ? `PPI(${ppiLatest >= 0 ? '+' : ''}${ppiLatest.toFixed(1)}%)走势偏强`
+      : `物价延续温和格局(CPI ${cpiLatest >= 0 ? '+' : ''}${cpiLatest.toFixed(1)}%)`;
   const dragProfile =
     faiLatest < 0 || reLatest < -10
-      ? `固定资产投资(${faiLatest.toFixed(1)}%)与地产(${reLatest.toFixed(1)}%)仍处探底筑底阶段`
-      : `消费(${retailLatest >= 0 ? '+' : ''}${retailLatest.toFixed(1)}%)与投资协同改善`;
+      ? `固定资产投资(${faiLatest.toFixed(1)}%)与地产(${reLatest.toFixed(1)}%)处于磨底修复阶段`
+      : `消费(${retailLatest >= 0 ? '+' : ''}${retailLatest.toFixed(1)}%)与投资(${faiLatest >= 0 ? '+' : ''}${faiLatest.toFixed(1)}%)协同改善`;
 
-  const regimeSummary = `近一年宏观格局总评：${demandProfile}，${supplyProfile}，${priceProfile}；内需中${dragProfile}。`;
+  const regimeSummary = `${spanLabel}宏观格局总评：${demandProfile}，${supplyProfile}，${priceProfile}；内需中${dragProfile}。`;
 
   return { headlineNote, regimeSummary };
 }
@@ -6520,8 +6729,12 @@ export function evaluateMajorMacroRow(
       '商品房销售面积累计同比仍在低位震荡，核心城市政策宽松对成交脉冲效应有待向二三线持续扩散。',
     tsf_row:
       '政府债券发行与企业中长期信贷共同支撑社融存量稳健扩张，同比增速保持在7%上方合理区间；可点击下方“住户贷款”深入查看居民信贷结构。',
+    m1_row:
+      '狭义货币M1同比增速反映实体企业活期资金活跃度与流动性转化效率；注：2025年1月起央行启用新口径（纳入个人活期存款及非银支付机构客户备付金），1-2月合并列取2月月末值对齐。',
     cn10y_row:
       '中国10年期国债到期收益率处于历史低位区间运行，反映货币政策适度宽松与无风险利率中枢下移格局。',
+    cn1y_row:
+      '中国1年期国债到期收益率锚定银行间短端流动性与货币政策预期，与10年期共同刻画期限利差结构；1-2月合并列取2月月末值对齐。',
   };
 
   const fallbackMsg = `${group.title}分项最新读数${
@@ -6740,7 +6953,7 @@ const BASE_MAJOR_MACRO_GROUPS: MajorMacroGroup[] = [
   {
     id: 'social_fin',
     title: '社融',
-    cadence: '存量同比',
+    cadence: '月末同比',
     accentHex: '#0F766E',
     rows: [
       {
@@ -6750,6 +6963,14 @@ const BASE_MAJOR_MACRO_GROUPS: MajorMacroGroup[] = [
         signed: true,
         decimals: 1,
         momDelta: 0.1,
+      },
+      {
+        id: 'm1_row',
+        name: 'M1同比',
+        values: [6.2, 4.9, 3.8, 5.9, 5.1, 5.0, 5.5, 4.0, 4.0, 4.1, 3.2, 4.4],
+        signed: true,
+        decimals: 1,
+        momDelta: 1.2,
       },
     ],
   },
@@ -6768,6 +6989,14 @@ const BASE_MAJOR_MACRO_GROUPS: MajorMacroGroup[] = [
         momDelta: -0.03,
         badge: 'low',
       },
+      {
+        id: 'cn1y_row',
+        name: '1年期国债',
+        values: [1.40, 1.42, 1.36, 1.36, 1.27, 1.26, 1.23, 1.25, 1.26, 1.25, 1.27, 1.25],
+        signed: false,
+        decimals: 2,
+        momDelta: -0.02,
+      },
     ],
   },
 ];
@@ -6777,7 +7006,8 @@ export const MAJOR_MACRO_MATRIX_DATA: MajorMacroMatrixDataset = (() => {
     sourceLine: '数据来源：国家统计局 · 央行 · 海关总署 · 中债',
     headlineNote: '单位：%，PMI为指数；10月PPI和进口升至13个月新高，投资四项与核心CPI/国债收益率创新低',
     regimeSummary: '',
-    ruleNote: '色阶按各指标自身走势着色，失业率越低越偏红；外贸按人民币计；1-2月合并',
+    ruleNote: '色阶按自身走势着色，失业率越低越偏红；M1自2025年起为央行新口径；M1与国债1-2月取2月值',
+    activeSpan: 'trailing13m',
     yearGroups: [
       { year: '2025年', colSpan: 3 },
       { year: '2026年', colSpan: 9 },
@@ -6802,29 +7032,277 @@ export const MAJOR_MACRO_MATRIX_DATA: MajorMacroMatrixDataset = (() => {
     liveSyncedRowIds: [],
     groups: BASE_MAJOR_MACRO_GROUPS,
   };
-  const evalResult = buildMatrixEvaluation(draft);
+  const evalResult = buildMatrixEvaluation(draft, 'trailing13m');
   draft.headlineNote = evalResult.headlineNote;
   draft.regimeSummary = evalResult.regimeSummary;
   return draft;
 })();
 
+function cloneMatrixSkeletonDataset(): MajorMacroMatrixDataset {
+  return JSON.parse(JSON.stringify(MAJOR_MACRO_MATRIX_DATA)) as MajorMacroMatrixDataset;
+}
+
+function getBaselineValueForMatrixPeriod(rowId: string, periodKey: string, decimals: number): number | null {
+  const s = MACRO_BASELINE_2016_2026.series[rowId];
+  if (!s) return null;
+  const resolvedKey = periodKey.includes('~02') ? `${periodKey.slice(0, 4)}-02` : periodKey;
+  const v = s[resolvedKey];
+  if (typeof v === 'number' && Number.isFinite(v)) {
+    return Number(v.toFixed(decimals));
+  }
+  return null;
+}
+
+function recomputeMatrixRowDerivedFields(
+  groups: MajorMacroGroup[],
+  spanPrevTailByRow?: Map<string, number | null>
+): void {
+  groups.forEach((grp) => {
+    grp.rows.forEach((row) => {
+      const finite = getFiniteRowValues(row.values);
+      if (finite.length >= 2) {
+        row.momDelta = Number((finite[finite.length - 1] - finite[finite.length - 2]).toFixed(row.decimals));
+      } else if (finite.length === 1 && spanPrevTailByRow) {
+        const prev = spanPrevTailByRow.get(row.id);
+        row.momDelta =
+          typeof prev === 'number' && Number.isFinite(prev)
+            ? Number((finite[0] - prev).toFixed(row.decimals))
+            : null;
+      } else {
+        row.momDelta = null;
+      }
+      row.badge = computeTrailingBadge(row);
+    });
+  });
+}
+
+/**
+ * Schema-safe anti-dirty-data normalization:
+ * Always maps incoming/cached payloads onto the canonical 20-indicator dictionary skeleton,
+ * healing missing rows (e.g. m1_row / cn1y_row) or corrupt/null cells from the 2016-2026 baseline.
+ */
+export function normalizeMajorMacroDataset(raw: unknown): MajorMacroMatrixDataset {
+  const skeleton = cloneMatrixSkeletonDataset();
+  if (!raw || typeof raw !== 'object') return skeleton;
+  const candidate = raw as Partial<MajorMacroMatrixDataset>;
+
+  const validPeriodKeys =
+    Array.isArray(candidate.periodKeys) &&
+    candidate.periodKeys.length === 12 &&
+    candidate.periodKeys.every((pk) => typeof pk === 'string' && /^\d{4}-\d{2}(~02)?$/.test(pk))
+      ? candidate.periodKeys
+      : skeleton.periodKeys;
+
+  const incomingRowMap = new Map<string, MajorMacroRow>();
+  if (Array.isArray(candidate.groups)) {
+    candidate.groups.forEach((grp) => {
+      if (!grp || !Array.isArray(grp.rows)) return;
+      grp.rows.forEach((r) => {
+        if (r && typeof r.id === 'string' && Array.isArray(r.values)) {
+          incomingRowMap.set(r.id, r);
+        }
+      });
+    });
+  }
+
+  skeleton.periodKeys = [...validPeriodKeys];
+  skeleton.columns = validPeriodKeys.map(formatMatrixMonthCol);
+  skeleton.yearGroups = buildYearGroupsFromPeriodKeys(validPeriodKeys);
+  skeleton.highlightColIndex =
+    typeof candidate.highlightColIndex === 'number' &&
+    candidate.highlightColIndex >= 0 &&
+    candidate.highlightColIndex < validPeriodKeys.length
+      ? candidate.highlightColIndex
+      : validPeriodKeys.length - 1;
+
+  skeleton.groups.forEach((grp) => {
+    grp.rows.forEach((row) => {
+      const incoming = incomingRowMap.get(row.id);
+      row.values = validPeriodKeys.map((pk, idx) => {
+        const candVal = incoming?.values?.[idx];
+        if (typeof candVal === 'number' && Number.isFinite(candVal)) {
+          return Number(candVal.toFixed(row.decimals));
+        }
+        const baseVal = getBaselineValueForMatrixPeriod(row.id, pk, row.decimals);
+        if (baseVal !== null) return baseVal;
+        const skelIdx = MAJOR_MACRO_MATRIX_DATA.periodKeys.indexOf(pk);
+        if (skelIdx >= 0) {
+          const fallback = row.values[skelIdx];
+          return typeof fallback === 'number' && Number.isFinite(fallback) ? fallback : null;
+        }
+        return null;
+      });
+    });
+  });
+
+  recomputeMatrixRowDerivedFields(skeleton.groups);
+  const evalRes = buildMatrixEvaluation(skeleton, 'trailing13m');
+  skeleton.headlineNote = evalRes.headlineNote;
+  skeleton.regimeSummary = evalRes.regimeSummary;
+  if (typeof candidate.sourceLine === 'string' && candidate.sourceLine.trim()) {
+    skeleton.sourceLine = candidate.sourceLine;
+  }
+  if (typeof candidate.intlHeadlineNote === 'string' && candidate.intlHeadlineNote.trim()) {
+    skeleton.intlHeadlineNote = candidate.intlHeadlineNote;
+  }
+  if (typeof candidate.syncedAt === 'string') {
+    skeleton.syncedAt = candidate.syncedAt;
+  }
+  skeleton.isLive = Boolean(candidate.isLive);
+  skeleton.liveSyncedRowIds = Array.isArray(candidate.liveSyncedRowIds)
+    ? candidate.liveSyncedRowIds.filter((id): id is string => typeof id === 'string')
+    : [];
+
+  return skeleton;
+}
+
 export function loadCachedMajorMacroMatrix(): MajorMacroMatrixDataset {
   try {
     const raw = localStorage.getItem(MAJOR_MACRO_MATRIX_CACHE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as MajorMacroMatrixDataset;
-      if (
-        parsed &&
-        Array.isArray(parsed.groups) &&
-        parsed.groups.length === MAJOR_MACRO_MATRIX_DATA.groups.length &&
-        Array.isArray(parsed.columns) &&
-        parsed.columns.length === 12
-      ) {
-        return parsed;
+      const parsed = JSON.parse(raw);
+      const normalized = normalizeMajorMacroDataset(parsed);
+      const totalRows = normalized.groups.reduce((sum, g) => sum + g.rows.length, 0);
+      if (totalRows === EXPECTED_MACRO_ROW_COUNT) {
+        return normalized;
       }
     }
   } catch {}
-  return MAJOR_MACRO_MATRIX_DATA;
+  return normalizeMajorMacroDataset(MAJOR_MACRO_MATRIX_DATA);
+}
+
+export function buildMajorMacroMatrixForSpan(
+  span: MacroMatrixSpan,
+  idbRecords?: Record<string, MacroIndicatorRecord>,
+  liveDataset?: MajorMacroMatrixDataset | null
+): MajorMacroMatrixDataset {
+  if (span === 'trailing13m') {
+    const base = normalizeMajorMacroDataset(liveDataset || loadCachedMajorMacroMatrix());
+    base.activeSpan = 'trailing13m';
+    if (idbRecords && Object.keys(idbRecords).length > 0) {
+      base.groups.forEach((grp) => {
+        grp.rows.forEach((row) => {
+          base.periodKeys.forEach((pk, idx) => {
+            const lookupPk = pk.includes('~02') ? `${pk.slice(0, 4)}-02` : pk;
+            const rec = idbRecords[`${row.id}__${lookupPk}`];
+            if (rec && typeof rec.value === 'number' && Number.isFinite(rec.value)) {
+              const cur = row.values[idx];
+              if (rec.origin !== 'baseline' || cur === null || cur === undefined) {
+                row.values[idx] = Number(rec.value.toFixed(row.decimals));
+              }
+            }
+          });
+        });
+      });
+      recomputeMatrixRowDerivedFields(base.groups);
+      const evalRes = buildMatrixEvaluation(base, 'trailing13m');
+      base.headlineNote = evalRes.headlineNote;
+      base.regimeSummary = evalRes.regimeSummary;
+    }
+    return base;
+  }
+
+  const yrNum = parseInt(span, 10) || 2026;
+  const prevYearStr = String(yrNum - 1);
+  const skeleton = cloneMatrixSkeletonDataset();
+  const periodKeys = ANNUAL_STANDARD_MONTH_SUFFIXES.map((sfx) => `${span}-${sfx}`);
+  const prevTailMap = new Map<string, number | null>();
+
+  const livePeriodLookup = new Map<string, Map<string, number>>();
+  if (liveDataset) {
+    liveDataset.groups.forEach((grp) => {
+      grp.rows.forEach((r) => {
+        const m = new Map<string, number>();
+        liveDataset.periodKeys.forEach((pk, idx) => {
+          const v = r.values[idx];
+          if (typeof v === 'number' && Number.isFinite(v)) {
+            m.set(pk.includes('~02') ? `${pk.slice(0, 4)}-02` : pk, v);
+          }
+        });
+        livePeriodLookup.set(r.id, m);
+      });
+    });
+  }
+
+  let maxPublishedColIdx = 0;
+
+  skeleton.activeSpan = span;
+  skeleton.periodKeys = periodKeys;
+  skeleton.columns = [...ANNUAL_STANDARD_COLUMNS];
+  skeleton.yearGroups = [{ year: `${span}年`, colSpan: 11 }];
+
+  skeleton.groups.forEach((grp) => {
+    grp.rows.forEach((row) => {
+      const annualPreset = MACRO_BASELINE_2016_2026.annualTables[row.id]?.[span];
+      const liveRowMap = livePeriodLookup.get(row.id);
+
+      const prevDecRec = idbRecords?.[`${row.id}__${prevYearStr}-12`];
+      const prevDecBase = MACRO_BASELINE_2016_2026.series[row.id]?.[`${prevYearStr}-12`];
+      prevTailMap.set(
+        row.id,
+        prevDecRec && Number.isFinite(prevDecRec.value)
+          ? Number(prevDecRec.value.toFixed(row.decimals))
+          : typeof prevDecBase === 'number' && Number.isFinite(prevDecBase)
+          ? Number(prevDecBase.toFixed(row.decimals))
+          : null
+      );
+
+      row.values = periodKeys.map((pk, idx) => {
+        const canonicalMonthKey = pk.includes('~02') ? `${span}-02` : pk;
+        const idbRec = idbRecords?.[`${row.id}__${canonicalMonthKey}`];
+        const liveVal = liveRowMap?.get(canonicalMonthKey);
+
+        // Live/IDB non-baseline readings override static baseline cleanly (never overwrite valid with null)
+        if (idbRec && idbRec.origin !== 'baseline' && Number.isFinite(idbRec.value)) {
+          if (idx > maxPublishedColIdx) maxPublishedColIdx = idx;
+          return Number(idbRec.value.toFixed(row.decimals));
+        }
+        if (typeof liveVal === 'number' && Number.isFinite(liveVal)) {
+          if (idx > maxPublishedColIdx) maxPublishedColIdx = idx;
+          return Number(liveVal.toFixed(row.decimals));
+        }
+        const presetVal = annualPreset?.[idx];
+        if (typeof presetVal === 'number' && Number.isFinite(presetVal)) {
+          if (idx > maxPublishedColIdx) maxPublishedColIdx = idx;
+          return Number(presetVal.toFixed(row.decimals));
+        }
+        if (idbRec && Number.isFinite(idbRec.value)) {
+          if (idx > maxPublishedColIdx) maxPublishedColIdx = idx;
+          return Number(idbRec.value.toFixed(row.decimals));
+        }
+        return null;
+      });
+    });
+  });
+
+  // Highlight last broad published column in that year
+  const colNonNullCounts = periodKeys.map((_, idx) =>
+    skeleton.groups.reduce(
+      (sum, grp) =>
+        sum +
+        grp.rows.filter((r) => typeof r.values[idx] === 'number' && Number.isFinite(r.values[idx])).length,
+      0
+    )
+  );
+  let bestHighlight = maxPublishedColIdx;
+  for (let i = colNonNullCounts.length - 1; i >= 0; i--) {
+    if (colNonNullCounts[i] >= Math.max(8, Math.floor(EXPECTED_MACRO_ROW_COUNT * 0.5))) {
+      bestHighlight = i;
+      break;
+    }
+  }
+  skeleton.highlightColIndex = bestHighlight;
+
+  recomputeMatrixRowDerivedFields(skeleton.groups, prevTailMap);
+  const evalRes = buildMatrixEvaluation(skeleton, span);
+  skeleton.headlineNote = evalRes.headlineNote;
+  skeleton.regimeSummary = evalRes.regimeSummary;
+  if (liveDataset?.sourceLine) skeleton.sourceLine = liveDataset.sourceLine;
+  if (liveDataset?.intlHeadlineNote) skeleton.intlHeadlineNote = liveDataset.intlHeadlineNote;
+  if (liveDataset?.syncedAt) skeleton.syncedAt = liveDataset.syncedAt;
+  skeleton.isLive = Boolean(liveDataset?.isLive);
+  skeleton.liveSyncedRowIds = liveDataset?.liveSyncedRowIds ? [...liveDataset.liveSyncedRowIds] : [];
+  return skeleton;
 }
 
 function buildYearGroupsFromPeriodKeys(keys: string[]): Array<{ year: string; colSpan: number }> {
@@ -6855,16 +7333,91 @@ function nextStatisticalPeriodKey(lastKey: string): string {
   return `${y}-${String(nextM).padStart(2, '0')}`;
 }
 
+interface CrossBorderMacroPayload {
+  ok?: boolean;
+  syncedAt?: number;
+  sourcesUsed?: string[];
+  series?: Record<string, Array<{ period: string; value: number }>>;
+  headlines?: Array<{ media?: string; title?: string; pubDate?: string }>;
+}
+
+async function fetchCloudJsonDirect(url: string, timeoutMs = 6000): Promise<CrossBorderMacroPayload | null> {
+  try {
+    const w = window as unknown as {
+      Capacitor?: {
+        isNativePlatform?: () => boolean;
+        Plugins?: {
+          CapacitorHttp?: {
+            request?: (opts: {
+              method: string;
+              url: string;
+              headers?: Record<string, string>;
+              responseType?: 'text' | 'json';
+              connectTimeout?: number;
+              readTimeout?: number;
+            }) => Promise<{ status?: number; data?: unknown }>;
+          };
+        };
+      };
+    };
+    const nativeReq = w.Capacitor?.isNativePlatform?.() ? w.Capacitor?.Plugins?.CapacitorHttp?.request : undefined;
+    if (typeof nativeReq === 'function') {
+      const resp = await nativeReq({
+        method: 'GET',
+        url,
+        headers: { Accept: 'application/json' },
+        responseType: 'json',
+        connectTimeout: timeoutMs,
+        readTimeout: timeoutMs,
+      });
+      if (resp && resp.status && resp.status >= 200 && resp.status < 300 && resp.data) {
+        return (typeof resp.data === 'string' ? JSON.parse(resp.data) : resp.data) as CrossBorderMacroPayload;
+      }
+    }
+    const res = await fetchWithTimeout(url, { cache: 'no-store' }, timeoutMs);
+    if (!res.ok) return null;
+    return (await res.json()) as CrossBorderMacroPayload;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchCrossBorderMacroJson(forceRefresh: boolean): Promise<CrossBorderMacroPayload | null> {
+  const q = forceRefresh ? `?_t=${Date.now()}` : `?_t=${Math.floor(Date.now() / 60000)}`;
+  const primary = await fetchCloudJsonDirect(
+    `https://cdn.jsdelivr.net/gh/joyousure/SimpleCalendar@data/macro.json${q}`,
+    5500
+  );
+  if (primary && (primary.ok || primary.series || primary.headlines)) {
+    return primary;
+  }
+  const fallback = await fetchCloudJsonDirect(
+    `https://raw.githubusercontent.com/joyousure/SimpleCalendar/data/macro.json${q}`,
+    6500
+  );
+  if (fallback && (fallback.ok || fallback.series || fallback.headlines)) {
+    return fallback;
+  }
+  return null;
+}
+
 /**
- * Real-time collection & synchronization for Major Macro Economic Indicators (trailing 1 year).
- * Pulls live monthly datasets from Eastmoney DataCenter (NBS CPI/PPI/PMI/Retail + Customs/FAI period sync),
- * updates trailing 1-year columns cleanly, rolls forward if a newer statistical month is released,
- * recalculates MoM deltas and 1Y high/low tags, and regenerates analytical evaluation commentary.
+ * Multi-source concurrent incremental calibration & priority-guarded IDB merge:
+ * Priority ① Official sources (NBS / PBOC / ChinaBond via triEnvelope + direct Eastmoney statistical mirrors)
+ * Priority ② Domestic financial media mirrors (Eastmoney DataCenter / Sina)
+ * Priority ③ Cloud cross-border calibration JSON (jsDelivr -> raw.githubusercontent macro.json / Reuters / Bloomberg / WSJ)
+ * Only finite numbers overwrite/update; never overwrites valid official data with empty/null/stale values.
  */
 export async function fetchLiveMajorMacroMatrix(
   forceRefresh: boolean = false
 ): Promise<MajorMacroMatrixDataset> {
-  const base = JSON.parse(JSON.stringify(MAJOR_MACRO_MATRIX_DATA)) as MajorMacroMatrixDataset;
+  // Ensure 2016-2026 baseline is seeded in openAppDB() without blocking live fetches
+  const seedPromise = seedMacroBaselineIdb(
+    MACRO_BASELINE_VERSION,
+    MACRO_BASELINE_2016_2026.series
+  );
+
+  const base = normalizeMajorMacroDataset(MAJOR_MACRO_MATRIX_DATA);
   const nowUtc = Date.now();
   const cbQuery = forceRefresh ? `&_utc=${nowUtc}` : '';
   const liveSynced = new Set<string>();
@@ -6874,15 +7427,18 @@ export async function fetchLiveMajorMacroMatrix(
   const pmiMap = new Map<string, number>();
   const retailMap = new Map<string, number>();
   const indVaMap = new Map<string, number>();
+  const m1Map = new Map<string, number>();
   const cn10yMap = new Map<string, number>();
+  const cn1yMap = new Map<string, number>();
 
-  const [triEnvelope] = await Promise.all([
+  const [triEnvelope, cloudMacro] = await Promise.all([
     fetchTriSourceMacroEnvelope(forceRefresh),
+    fetchCrossBorderMacroJson(forceRefresh),
     Promise.allSettled([
       (async () => {
         try {
           const res = await fetchWithTimeout(
-            `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_ECONOMY_CPI&columns=REPORT_DATE,NATIONAL_SAME&pageSize=18&sortColumns=REPORT_DATE&sortTypes=-1${cbQuery}`,
+            `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_ECONOMY_CPI&columns=REPORT_DATE,NATIONAL_SAME&pageSize=24&sortColumns=REPORT_DATE&sortTypes=-1${cbQuery}`,
             { cache: 'no-store' },
             6500
           );
@@ -6893,8 +7449,9 @@ export async function fetchLiveMajorMacroMatrix(
             const pk = String(r.REPORT_DATE || '').slice(0, 7);
             const v = parsePublishedMacroNumber(r.NATIONAL_SAME);
             if (pk && v !== null) {
-              cpiMap.set(pk, Number(v.toFixed(1)));
-              if (pk.endsWith('-02')) cpiMap.set(`${pk.slice(0, 4)}-01~02`, Number(v.toFixed(1)));
+              const rounded = Number(v.toFixed(1));
+              cpiMap.set(pk, rounded);
+              if (pk.endsWith('-02')) cpiMap.set(`${pk.slice(0, 4)}-01~02`, rounded);
             }
           });
         } catch {}
@@ -6902,7 +7459,7 @@ export async function fetchLiveMajorMacroMatrix(
       (async () => {
         try {
           const res = await fetchWithTimeout(
-            `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_ECONOMY_PPI&columns=REPORT_DATE,BASE_SAME&pageSize=18&sortColumns=REPORT_DATE&sortTypes=-1${cbQuery}`,
+            `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_ECONOMY_PPI&columns=REPORT_DATE,BASE_SAME&pageSize=24&sortColumns=REPORT_DATE&sortTypes=-1${cbQuery}`,
             { cache: 'no-store' },
             6500
           );
@@ -6913,8 +7470,9 @@ export async function fetchLiveMajorMacroMatrix(
             const pk = String(r.REPORT_DATE || '').slice(0, 7);
             const v = parsePublishedMacroNumber(r.BASE_SAME);
             if (pk && v !== null) {
-              ppiMap.set(pk, Number(v.toFixed(1)));
-              if (pk.endsWith('-02')) ppiMap.set(`${pk.slice(0, 4)}-01~02`, Number(v.toFixed(1)));
+              const rounded = Number(v.toFixed(1));
+              ppiMap.set(pk, rounded);
+              if (pk.endsWith('-02')) ppiMap.set(`${pk.slice(0, 4)}-01~02`, rounded);
             }
           });
         } catch {}
@@ -6922,7 +7480,7 @@ export async function fetchLiveMajorMacroMatrix(
       (async () => {
         try {
           const res = await fetchWithTimeout(
-            `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_ECONOMY_PMI&columns=REPORT_DATE,MAKE_INDEX&pageSize=18&sortColumns=REPORT_DATE&sortTypes=-1${cbQuery}`,
+            `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_ECONOMY_PMI&columns=REPORT_DATE,MAKE_INDEX&pageSize=24&sortColumns=REPORT_DATE&sortTypes=-1${cbQuery}`,
             { cache: 'no-store' },
             6500
           );
@@ -6933,8 +7491,9 @@ export async function fetchLiveMajorMacroMatrix(
             const pk = String(r.REPORT_DATE || '').slice(0, 7);
             const v = parsePublishedMacroNumber(r.MAKE_INDEX);
             if (pk && v !== null) {
-              pmiMap.set(pk, Number(v.toFixed(1)));
-              if (pk.endsWith('-02')) pmiMap.set(`${pk.slice(0, 4)}-01~02`, Number(v.toFixed(1)));
+              const rounded = Number(v.toFixed(1));
+              pmiMap.set(pk, rounded);
+              if (pk.endsWith('-02')) pmiMap.set(`${pk.slice(0, 4)}-01~02`, rounded);
             }
           });
         } catch {}
@@ -6942,7 +7501,7 @@ export async function fetchLiveMajorMacroMatrix(
       (async () => {
         try {
           const res = await fetchWithTimeout(
-            `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_ECONOMY_TOTAL_RETAIL&columns=REPORT_DATE,RETAIL_TOTAL_SAME&pageSize=18&sortColumns=REPORT_DATE&sortTypes=-1${cbQuery}`,
+            `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_ECONOMY_TOTAL_RETAIL&columns=REPORT_DATE,RETAIL_TOTAL_SAME&pageSize=24&sortColumns=REPORT_DATE&sortTypes=-1${cbQuery}`,
             { cache: 'no-store' },
             6500
           );
@@ -6953,8 +7512,9 @@ export async function fetchLiveMajorMacroMatrix(
             const pk = String(r.REPORT_DATE || '').slice(0, 7);
             const v = parsePublishedMacroNumber(r.RETAIL_TOTAL_SAME);
             if (pk && v !== null) {
-              retailMap.set(pk, Number(v.toFixed(1)));
-              if (pk.endsWith('-02')) retailMap.set(`${pk.slice(0, 4)}-01~02`, Number(v.toFixed(1)));
+              const rounded = Number(v.toFixed(1));
+              retailMap.set(pk, rounded);
+              if (pk.endsWith('-02')) retailMap.set(`${pk.slice(0, 4)}-01~02`, rounded);
             }
           });
         } catch {}
@@ -6962,7 +7522,7 @@ export async function fetchLiveMajorMacroMatrix(
       (async () => {
         try {
           const res = await fetchWithTimeout(
-            `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_ECONOMY_INDUS_GROW&columns=REPORT_DATE,BASE_SAME&pageSize=18&sortColumns=REPORT_DATE&sortTypes=-1${cbQuery}`,
+            `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_ECONOMY_INDUS_GROW&columns=REPORT_DATE,BASE_SAME&pageSize=24&sortColumns=REPORT_DATE&sortTypes=-1${cbQuery}`,
             { cache: 'no-store' },
             6500
           );
@@ -6973,8 +7533,9 @@ export async function fetchLiveMajorMacroMatrix(
             const pk = String(r.REPORT_DATE || '').slice(0, 7);
             const v = parsePublishedMacroNumber(r.BASE_SAME);
             if (pk && v !== null) {
-              indVaMap.set(pk, Number(v.toFixed(1)));
-              if (pk.endsWith('-02')) indVaMap.set(`${pk.slice(0, 4)}-01~02`, Number(v.toFixed(1)));
+              const rounded = Number(v.toFixed(1));
+              indVaMap.set(pk, rounded);
+              if (pk.endsWith('-02')) indVaMap.set(`${pk.slice(0, 4)}-01~02`, rounded);
             }
           });
         } catch {}
@@ -6982,22 +7543,56 @@ export async function fetchLiveMajorMacroMatrix(
       (async () => {
         try {
           const res = await fetchWithTimeout(
-            `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPTA_WEB_TREASURYYIELD&columns=SOLAR_DATE,EMM00166466&pageSize=300&sortColumns=SOLAR_DATE&sortTypes=-1${cbQuery}`,
+            `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_ECONOMY_CURRENCY_SUPPLY&columns=REPORT_DATE,CURRENCY_SAME&pageSize=24&sortColumns=REPORT_DATE&sortTypes=-1${cbQuery}`,
             { cache: 'no-store' },
             6500
           );
           if (!res.ok) return;
           const json = await res.json();
           const rows = Array.isArray(json?.result?.data) ? json.result.data : [];
-          [...rows].reverse().forEach((r: Record<string, unknown>) => {
-            const pk = String(r.SOLAR_DATE || '').slice(0, 7);
-            const v = parsePublishedMacroNumber(r.EMM00166466);
-            if (pk >= '2016-01' && v !== null && v > 0.5 && v < 6.0) {
-              const rounded = Number(v.toFixed(2));
-              cn10yMap.set(pk, rounded);
-              if (pk.endsWith('-02')) cn10yMap.set(`${pk.slice(0, 4)}-01~02`, rounded);
+          rows.forEach((r: Record<string, unknown>) => {
+            const pk = String(r.REPORT_DATE || '').slice(0, 7);
+            const v = parsePublishedMacroNumber(r.CURRENCY_SAME);
+            if (pk && v !== null) {
+              const rounded = Number(v.toFixed(1));
+              m1Map.set(pk, rounded);
+              if (pk.endsWith('-02')) m1Map.set(`${pk.slice(0, 4)}-01~02`, rounded);
             }
           });
+        } catch {}
+      })(),
+      (async () => {
+        try {
+          const res = await fetchWithTimeout(
+            `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPTA_WEB_TREASURYYIELD&columns=SOLAR_DATE,EMM00166466,EMM00588704&pageSize=360&sortColumns=SOLAR_DATE&sortTypes=-1${cbQuery}`,
+            { cache: 'no-store' },
+            6500
+          );
+          if (!res.ok) return;
+          const json = await res.json();
+          const rows = Array.isArray(json?.result?.data) ? json.result.data : [];
+          // Ascending order so month-end trading day wins cleanly
+          rows
+            .slice()
+            .sort((a: Record<string, unknown>, b: Record<string, unknown>) =>
+              String(a.SOLAR_DATE || '').localeCompare(String(b.SOLAR_DATE || ''))
+            )
+            .forEach((r: Record<string, unknown>) => {
+              const pk = String(r.SOLAR_DATE || '').slice(0, 7);
+              if (pk < '2016-01') return;
+              const v10 = parsePublishedMacroNumber(r.EMM00166466);
+              if (v10 !== null && v10 > 0.5 && v10 < 6.0) {
+                const rounded = Number(v10.toFixed(2));
+                cn10yMap.set(pk, rounded);
+                if (pk.endsWith('-02')) cn10yMap.set(`${pk.slice(0, 4)}-01~02`, rounded);
+              }
+              const v1 = parsePublishedMacroNumber(r.EMM00588704);
+              if (v1 !== null && v1 > 0.2 && v1 < 6.0) {
+                const rounded1 = Number(v1.toFixed(2));
+                cn1yMap.set(pk, rounded1);
+                if (pk.endsWith('-02')) cn1yMap.set(`${pk.slice(0, 4)}-01~02`, rounded1);
+              }
+            });
         } catch {}
       })(),
     ]),
@@ -7005,54 +7600,117 @@ export async function fetchLiveMajorMacroMatrix(
 
   const tsfMap = new Map<string, number>();
 
+  // Collect priority-staged updates for openAppDB() macro_indicators store
+  const idbBatch: Array<{
+    indicatorId: string;
+    periodKey: string;
+    value: number;
+    origin: MacroIndicatorOrigin;
+    sourceLabel?: string;
+  }> = [];
+
+  const pushMapToBatch = (
+    indicatorId: string,
+    map: Map<string, number>,
+    origin: MacroIndicatorOrigin,
+    sourceLabel: string
+  ) => {
+    map.forEach((value, pk) => {
+      if (/^\d{4}-\d{2}$/.test(pk) && Number.isFinite(value)) {
+        idbBatch.push({ indicatorId, periodKey: pk, value, origin, sourceLabel });
+      }
+    });
+  };
+
+  // Tier 3 (Cloud macro.json fallback — lowest live tier, never overwrites domestic/official)
+  if (cloudMacro?.series && typeof cloudMacro.series === 'object') {
+    const cloudMapPairs: Array<[string, string, Map<string, number>, number]> = [
+      ['cn_cpi_yoy', 'cpi_row', cpiMap, 1],
+      ['cn_10y_yield', 'cn10y_row', cn10yMap, 2],
+      ['cn_1y_yield', 'cn1y_row', cn1yMap, 2],
+      ['cn_m1_yoy', 'm1_row', m1Map, 1],
+    ];
+    cloudMapPairs.forEach(([cloudKey, rowId, targetMap, dec]) => {
+      const pts = cloudMacro.series?.[cloudKey];
+      if (!Array.isArray(pts)) return;
+      pts.forEach((pt) => {
+        const pk = String(pt?.period || '').slice(0, 7);
+        const val = parsePublishedMacroNumber(pt?.value);
+        if (/^\d{4}-\d{2}$/.test(pk) && val !== null) {
+          const rounded = Number(val.toFixed(dec));
+          idbBatch.push({
+            indicatorId: rowId,
+            periodKey: pk,
+            value: rounded,
+            origin: 'cloud_macro',
+            sourceLabel: 'Cloud FRED/Macro Mirror',
+          });
+          if (!targetMap.has(pk)) {
+            targetMap.set(pk, rounded);
+            if (pk.endsWith('-02')) targetMap.set(`${pk.slice(0, 4)}-01~02`, rounded);
+          }
+        }
+      });
+    });
+  }
+
+  // Tier 2 (Eastmoney DataCenter mirrors)
+  pushMapToBatch('ind_va', indVaMap, 'domestic_mirror', '东财/国家统计局');
+  pushMapToBatch('cpi_row', cpiMap, 'domestic_mirror', '东财/国家统计局');
+  pushMapToBatch('ppi_row', ppiMap, 'domestic_mirror', '东财/国家统计局');
+  pushMapToBatch('mfg_pmi', pmiMap, 'domestic_mirror', '东财/国家统计局');
+  pushMapToBatch('retail_sales', retailMap, 'domestic_mirror', '东财/国家统计局');
+  pushMapToBatch('m1_row', m1Map, 'domestic_mirror', '东财/中国人民银行');
+  pushMapToBatch('cn10y_row', cn10yMap, 'domestic_mirror', '东财/中债估值中心');
+  pushMapToBatch('cn1y_row', cn1yMap, 'domestic_mirror', '东财/中债估值中心');
+
+  // Tier 1 (Official triEnvelope)
   if (triEnvelope) {
-    if (cpiMap.size === 0 && triEnvelope.cpi?.history) {
-      triEnvelope.cpi.history.forEach((pt) => {
-        cpiMap.set(pt.period, pt.value);
-        if (pt.period.endsWith('-02')) cpiMap.set(`${pt.period.slice(0, 4)}-01~02`, pt.value);
+    const ingestTriHistory = (
+      rowId: string,
+      targetMap: Map<string, number>,
+      pts: Array<{ period: string; value: number }> | undefined,
+      dec: number,
+      sourceLabel: string
+    ) => {
+      if (!Array.isArray(pts)) return;
+      pts.forEach((pt) => {
+        if (/^\d{4}-\d{2}$/.test(pt.period) && Number.isFinite(pt.value)) {
+          const rounded = Number(pt.value.toFixed(dec));
+          targetMap.set(pt.period, rounded);
+          if (pt.period.endsWith('-02')) targetMap.set(`${pt.period.slice(0, 4)}-01~02`, rounded);
+          idbBatch.push({ indicatorId: rowId, periodKey: pt.period, value: rounded, origin: 'official', sourceLabel });
+        }
       });
-    }
-    if (ppiMap.size === 0 && triEnvelope.ppi?.history) {
-      triEnvelope.ppi.history.forEach((pt) => {
-        ppiMap.set(pt.period, pt.value);
-        if (pt.period.endsWith('-02')) ppiMap.set(`${pt.period.slice(0, 4)}-01~02`, pt.value);
-      });
-    }
-    if (pmiMap.size === 0 && triEnvelope.pmi?.history) {
-      triEnvelope.pmi.history.forEach((pt) => {
-        pmiMap.set(pt.period, pt.value);
-        if (pt.period.endsWith('-02')) pmiMap.set(`${pt.period.slice(0, 4)}-01~02`, pt.value);
-      });
-    }
-    if (retailMap.size === 0 && triEnvelope.rscg?.history) {
-      triEnvelope.rscg.history.forEach((pt) => {
-        retailMap.set(pt.period, pt.value);
-        if (pt.period.endsWith('-02')) retailMap.set(`${pt.period.slice(0, 4)}-01~02`, pt.value);
-      });
-    }
-    if (indVaMap.size === 0 && triEnvelope.indVa?.history) {
-      triEnvelope.indVa.history.forEach((pt) => {
-        indVaMap.set(pt.period, pt.value);
-        if (pt.period.endsWith('-02')) indVaMap.set(`${pt.period.slice(0, 4)}-01~02`, pt.value);
-      });
-    }
-    if (triEnvelope.tsf?.history) {
-      triEnvelope.tsf.history.forEach((pt) => {
-        tsfMap.set(pt.period, Number(pt.value.toFixed(1)));
-        if (pt.period.endsWith('-02')) tsfMap.set(`${pt.period.slice(0, 4)}-01~02`, Number(pt.value.toFixed(1)));
-      });
-    }
-    if (triEnvelope.tsf?.period && typeof triEnvelope.tsf.yoy === 'number') {
-      tsfMap.set(triEnvelope.tsf.period, Number(triEnvelope.tsf.yoy.toFixed(1)));
-    }
-    if (cn10yMap.size === 0 && triEnvelope.cn10y?.history) {
-      triEnvelope.cn10y.history.forEach((pt) => {
-        cn10yMap.set(pt.period, Number(pt.value.toFixed(2)));
-        if (pt.period.endsWith('-02')) cn10yMap.set(`${pt.period.slice(0, 4)}-01~02`, Number(pt.value.toFixed(2)));
+    };
+
+    ingestTriHistory('cpi_row', cpiMap, triEnvelope.cpi?.history, 1, '国家统计局');
+    ingestTriHistory('ppi_row', ppiMap, triEnvelope.ppi?.history, 1, '国家统计局');
+    ingestTriHistory('mfg_pmi', pmiMap, triEnvelope.pmi?.history, 1, '国家统计局');
+    ingestTriHistory('retail_sales', retailMap, triEnvelope.rscg?.history, 1, '国家统计局');
+    ingestTriHistory('ind_va', indVaMap, triEnvelope.indVa?.history, 1, '国家统计局');
+    ingestTriHistory('tsf_row', tsfMap, triEnvelope.tsf?.history, 1, '中国人民银行');
+    ingestTriHistory('cn10y_row', cn10yMap, triEnvelope.cn10y?.history, 2, '中债估值中心');
+
+    if (triEnvelope.tsf?.period && typeof triEnvelope.tsf.yoy === 'number' && Number.isFinite(triEnvelope.tsf.yoy)) {
+      const rounded = Number(triEnvelope.tsf.yoy.toFixed(1));
+      tsfMap.set(triEnvelope.tsf.period, rounded);
+      idbBatch.push({
+        indicatorId: 'tsf_row',
+        periodKey: triEnvelope.tsf.period,
+        value: rounded,
+        origin: 'official',
+        sourceLabel: '中国人民银行',
       });
     }
     base.sourceLine = `数据来源：${buildReconciledSourceLabel('国家统计局 · 央行 · 海关总署 · 中债', triEnvelope.channels || [])}`;
   }
+
+  await seedPromise;
+  if (idbBatch.length > 0) {
+    await upsertMacroIndicatorsIdb(idbBatch);
+  }
+  const mergedIdbRecords = await loadAllMacroIndicatorsIdb();
 
   // Check if official NBS/Customs indicators have published a newer month beyond base ('2026-10')
   const latestPublished = Array.from(
@@ -7073,16 +7731,31 @@ export async function fetchLiveMajorMacroMatrix(
       base.periodKeys = [...base.periodKeys.slice(1), nextKey];
       base.groups.forEach((grp) => {
         grp.rows.forEach((row) => {
-          row.values = [...row.values.slice(1), null];
+          const carried = getBaselineValueForMatrixPeriod(row.id, nextKey, row.decimals);
+          row.values = [...row.values.slice(1), carried];
         });
       });
       cursor = checkKey;
     }
     base.columns = base.periodKeys.map(formatMatrixMonthCol);
     base.yearGroups = buildYearGroupsFromPeriodKeys(base.periodKeys);
+    base.highlightColIndex = base.periodKeys.length - 1;
   }
 
-  // Merge exact live readings across the 12 trailing-1-year columns
+  // Merge calibrated IDB values & exact live readings across the 12 trailing columns
+  base.groups.forEach((grp) => {
+    grp.rows.forEach((row) => {
+      base.periodKeys.forEach((pk, idx) => {
+        const canonicalMonth = pk.includes('~02') ? `${pk.slice(0, 4)}-02` : pk;
+        const idbHit = mergedIdbRecords[`${row.id}__${canonicalMonth}`];
+        if (idbHit && Number.isFinite(idbHit.value)) {
+          row.values[idx] = Number(idbHit.value.toFixed(row.decimals));
+          if (idbHit.origin !== 'baseline') liveSynced.add(row.id);
+        }
+      });
+    });
+  });
+
   const applySeriesMap = (rowId: string, map: Map<string, number>) => {
     if (map.size === 0) return;
     for (const grp of base.groups) {
@@ -7092,7 +7765,7 @@ export async function fetchLiveMajorMacroMatrix(
       base.periodKeys.forEach((pk, idx) => {
         const hit = map.get(pk);
         if (typeof hit === 'number' && Number.isFinite(hit)) {
-          row.values[idx] = hit;
+          row.values[idx] = Number(hit.toFixed(row.decimals));
           changed = true;
         }
       });
@@ -7106,24 +7779,21 @@ export async function fetchLiveMajorMacroMatrix(
   applySeriesMap('mfg_pmi', pmiMap);
   applySeriesMap('retail_sales', retailMap);
   applySeriesMap('tsf_row', tsfMap);
+  applySeriesMap('m1_row', m1Map);
   applySeriesMap('cn10y_row', cn10yMap);
+  applySeriesMap('cn1y_row', cn1yMap);
 
-  // Recompute MoM deltas & trailing-1-year High/Low badges dynamically across all 18 rows
-  base.groups.forEach((grp) => {
-    grp.rows.forEach((row) => {
-      const finite = getFiniteRowValues(row.values);
-      if (finite.length >= 2) {
-        row.momDelta = Number((finite[finite.length - 1] - finite[finite.length - 2]).toFixed(row.decimals));
-      } else {
-        row.momDelta = null;
-      }
-      row.badge = computeTrailingBadge(row);
-    });
-  });
+  recomputeMatrixRowDerivedFields(base.groups);
 
-  const evalResult = buildMatrixEvaluation(base);
+  const evalResult = buildMatrixEvaluation(base, 'trailing13m');
   base.headlineNote = evalResult.headlineNote;
   base.regimeSummary = evalResult.regimeSummary;
+  if (cloudMacro?.headlines && cloudMacro.headlines.length > 0) {
+    const topHead = cloudMacro.headlines[0];
+    if (topHead?.title) {
+      base.intlHeadlineNote = `${topHead.media || 'Macro'}: ${topHead.title}`;
+    }
+  }
   base.isLive = liveSynced.size > 0;
   base.liveSyncedRowIds = Array.from(liveSynced);
   base.syncedAt = new Date(nowUtc).toLocaleTimeString([], {
@@ -7222,7 +7892,9 @@ const MAJOR_MACRO_YEAR_ANCHORS: Record<string, Record<number, number>> = {
   housing_starts: { 2016: 8.1, 2017: 7.0, 2018: 17.2, 2019: 8.5, 2020: -1.2, 2021: -11.4, 2022: -39.4, 2023: -20.4, 2024: -23.0, 2025: -20.2 },
   home_sales: { 2016: 22.5, 2017: 7.7, 2018: 1.3, 2019: -0.1, 2020: 2.6, 2021: 1.9, 2022: -24.3, 2023: -8.5, 2024: -12.9, 2025: -7.8 },
   tsf_row: { 2016: 12.8, 2017: 13.4, 2018: 10.3, 2019: 10.7, 2020: 13.3, 2021: 10.3, 2022: 9.6, 2023: 9.5, 2024: 8.0, 2025: 8.4 },
+  m1_row: { 2016: 21.4, 2017: 11.8, 2018: 1.5, 2019: 4.4, 2020: 8.6, 2021: 3.5, 2022: 3.7, 2023: 1.3, 2024: 1.2, 2025: 3.8 },
   cn10y_row: { 2016: 2.84, 2017: 3.58, 2018: 3.62, 2019: 3.18, 2020: 2.94, 2021: 3.03, 2022: 2.77, 2023: 2.67, 2024: 2.15, 2025: 1.75 },
+  cn1y_row: { 2016: 2.40, 2017: 3.38, 2018: 3.06, 2019: 2.70, 2020: 2.38, 2021: 2.58, 2022: 2.23, 2023: 2.29, 2024: 1.62, 2025: 1.42 },
 };
 
 const MONTH_EN_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -7247,7 +7919,11 @@ function resolveMajorMacroRowPointMap(
 
 function getLatestMatrixMonthKey(dataset: MajorMacroMatrixDataset): string {
   const lastRaw = dataset.periodKeys[dataset.periodKeys.length - 1] || '2026-10';
-  return lastRaw.includes('~02') ? `${lastRaw.slice(0, 4)}-02` : lastRaw;
+  const normalizedLast = lastRaw.includes('~02') ? `${lastRaw.slice(0, 4)}-02` : lastRaw;
+  if (dataset.activeSpan && dataset.activeSpan !== 'trailing13m') {
+    return normalizedLast > '2026-11' ? normalizedLast : '2026-11';
+  }
+  return normalizedLast;
 }
 
 export function buildMajorMacroDetailSeries(
@@ -7257,7 +7933,9 @@ export function buildMajorMacroDetailSeries(
 ): MajorMacroDetailSeries {
   const archiveMap = getArchiveMonthlySeriesMap(row.id);
   const liveMap = resolveMajorMacroRowPointMap(row, dataset);
-  const latestKey = getLatestMatrixMonthKey(dataset);
+  const archiveMaxKey = Array.from(archiveMap.keys()).sort().pop() || '2026-10';
+  const matrixMaxKey = getLatestMatrixMonthKey(dataset);
+  const latestKey = archiveMaxKey > matrixMaxKey ? archiveMaxKey : matrixMaxKey;
   const latestYear = parseInt(latestKey.slice(0, 4), 10) || 2026;
   const isMergedJanFeb = NBS_MERGED_JAN_FEB_ROW_IDS.has(row.id);
   const anchors = MAJOR_MACRO_YEAR_ANCHORS[row.id] || {};
@@ -7348,13 +8026,39 @@ export function buildMajorMacroDetailSeries(
   }
 
   const isTrade = group.id === 'trade';
+  const isBond = group.id === 'bond_yield';
+  const isSocialFin = group.id === 'social_fin';
   return {
     row,
     group,
-    sourceZh: isTrade ? '海关总署' : '国家统计局',
-    sourceEn: isTrade ? 'General Administration of Customs' : 'National Bureau of Statistics',
-    unitZh: row.id === 'mfg_pmi' ? '指数 (荣枯线50)' : `${group.cadence} (%)`,
-    unitEn: row.id === 'mfg_pmi' ? 'Index (50 threshold)' : 'YoY (%)',
+    sourceZh: isTrade
+      ? '海关总署'
+      : isBond
+      ? '中债估值中心'
+      : isSocialFin
+      ? '中国人民银行'
+      : '国家统计局',
+    sourceEn: isTrade
+      ? 'General Administration of Customs'
+      : isBond
+      ? 'ChinaBond Valuation Center'
+      : isSocialFin
+      ? "People's Bank of China (PBOC)"
+      : 'National Bureau of Statistics',
+    unitZh:
+      row.id === 'mfg_pmi'
+        ? '指数 (荣枯线50)'
+        : row.id === 'm1_row'
+        ? '月末同比 (%) · 2025年起央行新口径'
+        : isBond
+        ? '月末到期收益率 (%)'
+        : `${group.cadence} (%)`,
+    unitEn:
+      row.id === 'mfg_pmi'
+        ? 'Index (50 threshold)'
+        : isBond
+        ? 'Month-End Yield (%)'
+        : 'YoY (%)',
     points,
   };
 }
@@ -7635,6 +8339,24 @@ const MATRIX_INDICATOR_META: Record<
     publishDay: '次月中旬发布',
     benchmarkValue: 0,
     benchmarkLabel: '零增长轴',
+    unitSuffix: '%',
+  },
+  m1_row: {
+    officialName: '中国狭义货币供应量 M1 同比 (2025年起央行新口径)',
+    code: 'M1 Money Supply (YoY · New PBOC Scope 2025+)',
+    source: '中国人民银行 · 2025年起新口径',
+    publishDay: '次月中旬发布',
+    benchmarkValue: 0,
+    benchmarkLabel: '零增长轴',
+    unitSuffix: '%',
+  },
+  cn1y_row: {
+    officialName: '中国1年期国债到期收益率 (月末收盘)',
+    code: 'China 1Y Treasury Yield (%)',
+    source: '中债估值中心',
+    publishDay: '每日/月末收盘发布',
+    benchmarkValue: 1.5,
+    benchmarkLabel: '短端资金锚',
     unitSuffix: '%',
   },
 };

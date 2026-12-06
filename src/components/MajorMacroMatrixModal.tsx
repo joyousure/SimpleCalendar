@@ -4,15 +4,27 @@ import { ArrowUpRight, RefreshCw, X } from 'lucide-react';
 import { Language } from '../types/calendar';
 import {
   DEFAULT_MACRO_INDICATORS,
+  MACRO_MATRIX_SPANS,
   MacroIndicator,
+  MacroMatrixSpan,
   MajorMacroGroup,
   MajorMacroMatrixDataset,
   MajorMacroRow,
+  buildMajorMacroMatrixForSpan,
   buildMatrixAnalysisBundle,
   evaluateMajorMacroRow,
   fetchLiveMajorMacroMatrix,
   loadCachedMajorMacroMatrix,
 } from '../utils/financeService';
+import {
+  MACRO_BASELINE_2016_2026,
+  MACRO_BASELINE_VERSION,
+} from '../data/macroOfflineArchive';
+import {
+  MacroIndicatorRecord,
+  loadAllMacroIndicatorsIdb,
+  seedMacroBaselineIdb,
+} from '../utils/offlineDb';
 import { isChineseLocale, isRtlLanguage } from '../utils/i18n';
 import { BACK_PRIORITY, useSystemBackLayer } from '../utils/systemBack';
 import { MacroAnalysisModal } from './MacroAnalysisModal';
@@ -128,9 +140,11 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
   const isDark = useReactiveDarkTheme();
   const palette = isDark ? DARK_HEATMAP_BINS : LIGHT_HEATMAP_BINS;
 
-  const [dataset, setDataset] = useState<MajorMacroMatrixDataset>(() =>
+  const [liveTrailingDataset, setLiveTrailingDataset] = useState<MajorMacroMatrixDataset>(() =>
     loadCachedMajorMacroMatrix()
   );
+  const [matrixSpan, setMatrixSpan] = useState<MacroMatrixSpan>('trailing13m');
+  const [idbRecords, setIdbRecords] = useState<Record<string, MacroIndicatorRecord>>({});
   const [isSyncing, setIsSyncing] = useState(false);
   const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
   const [selectedColIdx, setSelectedColIdx] = useState<number | null>(null);
@@ -140,15 +154,40 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
   const [matrixComparisonMode, setMatrixComparisonMode] = useState<MacroComparisonMode | null>(null);
   const lastTapRef = useRef<{ rowId: string; ts: number }>({ rowId: '', ts: 0 });
 
-  const syncMatrix = useCallback(async (forceRefresh: boolean = false) => {
-    setIsSyncing(true);
+  const dataset = useMemo<MajorMacroMatrixDataset>(
+    () => buildMajorMacroMatrixForSpan(matrixSpan, idbRecords, liveTrailingDataset),
+    [matrixSpan, idbRecords, liveTrailingDataset]
+  );
+
+  const hydrateFromIdb = useCallback(async () => {
     try {
-      const updated = await fetchLiveMajorMacroMatrix(forceRefresh);
-      setDataset(updated);
-    } finally {
-      setIsSyncing(false);
-    }
+      await seedMacroBaselineIdb(
+        MACRO_BASELINE_VERSION,
+        MACRO_BASELINE_2016_2026.series
+      );
+      const records = await loadAllMacroIndicatorsIdb();
+      if (records && Object.keys(records).length > 0) {
+        setIdbRecords(records);
+      }
+    } catch {}
   }, []);
+
+  const syncMatrix = useCallback(
+    async (forceRefresh: boolean = false) => {
+      setIsSyncing(true);
+      try {
+        const updated = await fetchLiveMajorMacroMatrix(forceRefresh);
+        setLiveTrailingDataset(updated);
+        const records = await loadAllMacroIndicatorsIdb();
+        if (records && Object.keys(records).length > 0) {
+          setIdbRecords(records);
+        }
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     if (!open) {
@@ -159,8 +198,9 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
       setMatrixComparisonMode(null);
       return;
     }
-    setDataset(loadCachedMajorMacroMatrix());
-    syncMatrix(true);
+    setLiveTrailingDataset(loadCachedMajorMacroMatrix());
+    void hydrateFromIdb();
+    void syncMatrix(true);
 
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
@@ -177,11 +217,16 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [open, syncMatrix]);
+  }, [open, hydrateFromIdb, syncMatrix]);
 
   useEffect(() => {
     const onAppSync = () => {
-      setDataset(loadCachedMajorMacroMatrix());
+      setLiveTrailingDataset(loadCachedMajorMacroMatrix());
+      void loadAllMacroIndicatorsIdb().then((records) => {
+        if (records && Object.keys(records).length > 0) {
+          setIdbRecords(records);
+        }
+      });
     };
     window.addEventListener('app-live-sync', onAppSync);
     return () => window.removeEventListener('app-live-sync', onAppSync);
@@ -279,10 +324,25 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
             <h2 className="econ-modal-title font-extrabold tracking-tight text-neutral-900 dark:text-neutral-50 leading-none shrink-0">
               {titleText}
             </h2>
-            <span className="text-[10px] sm:text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 shrink-0 whitespace-nowrap">
-              {isZh ? '近一年(13个月)' : '1Y Heatmap'}
-              <span className="hidden sm:inline">{isZh ? ' · 月度景气矩阵' : ' Matrix'}</span>
-            </span>
+            <select
+              value={matrixSpan}
+              onChange={(e) => {
+                setMatrixSpan(e.target.value as MacroMatrixSpan);
+                setSelectedColIdx(null);
+              }}
+              aria-label={isZh ? '切换统计年份视图' : 'Select Matrix Year'}
+              className="text-[10px] sm:text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50/85 dark:bg-indigo-950/50 border border-indigo-200/80 dark:border-indigo-800/70 rounded-md px-1.5 py-[1px] shrink-0 cursor-pointer focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            >
+              {MACRO_MATRIX_SPANS.map((opt) => (
+                <option
+                  key={opt.value}
+                  value={opt.value}
+                  className="bg-white dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100"
+                >
+                  {isZh ? opt.labelZh : opt.labelEn}
+                </option>
+              ))}
+            </select>
             <span className="hidden sm:inline text-[10px] text-neutral-500 dark:text-neutral-400 truncate">
               {dataset.sourceLine}
               {dataset.syncedAt
@@ -552,7 +612,11 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
                     </span>
                   )}
                 <span className="font-mono tabular-nums text-[9.5px] sm:text-[10px] text-neutral-500 dark:text-neutral-400 shrink-0">
-                  均值 {selectedContext.evalData.mean.toFixed(1)} · 高{' '}
+                  均值{' '}
+                  {selectedContext.evalData.mean.toFixed(
+                    selectedContext.row.decimals === 2 ? 2 : 1
+                  )}{' '}
+                  · 高{' '}
                   {formatMatrixCell(selectedContext.evalData.high, selectedContext.row)} · 低{' '}
                   {formatMatrixCell(selectedContext.evalData.low, selectedContext.row)} ·{' '}
                   {selectedContext.evalData.positionLabel}
@@ -614,8 +678,14 @@ export const MajorMacroMatrixModal: React.FC<MajorMacroMatrixModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2 font-medium shrink-0 whitespace-nowrap">
-            <span className="sm:hidden">新高/新低=近1年</span>
-            <span className="hidden sm:inline">新高/新低=近一年(13个月)</span>
+            <span className="sm:hidden">
+              {matrixSpan === 'trailing13m' ? '新高/新低=近1年' : `新高/新低=${matrixSpan}年`}
+            </span>
+            <span className="hidden sm:inline">
+              {matrixSpan === 'trailing13m'
+                ? '新高/新低=近一年(13个月)'
+                : `新高/新低=${matrixSpan}年全周期`}
+            </span>
           </div>
         </div>
       </div>

@@ -5,6 +5,25 @@
  */
 
 import rawArchive from './macroOfflineArchive2016.json';
+import rawBaseline2016_2026 from './macroBaseline2016_2026.json';
+
+export interface MacroBaselineJson {
+  meta: {
+    version: string;
+    cutoffDate: string;
+    indicatorCount: number;
+    years: number[];
+    annualColumns: string[];
+    notes: Record<string, string>;
+    generatedAt: string;
+  };
+  indicatorIds: string[];
+  series: Record<string, Record<string, number>>;
+  annualTables: Record<string, Record<string, Array<number | null>>>;
+}
+
+export const MACRO_BASELINE_2016_2026 = rawBaseline2016_2026 as MacroBaselineJson;
+export const MACRO_BASELINE_VERSION = MACRO_BASELINE_2016_2026.meta.version;
 
 export interface MacroOfflineArchiveJson {
   meta: {
@@ -117,13 +136,22 @@ export function getArchiveLatestEntry(
 export function getArchiveMonthlySeriesMap(
   rowId: string
 ): Map<string, number> {
-  const rec = MACRO_OFFLINE_ARCHIVE.majorMacroSeries[rowId];
+  const baselineRec = MACRO_BASELINE_2016_2026.series[rowId];
+  const archiveRec = MACRO_OFFLINE_ARCHIVE.majorMacroSeries[rowId];
   const map = new Map<string, number>();
-  if (!rec) return map;
-  Object.entries(rec).forEach(([k, v]) => {
-    if (typeof v === 'number' && Number.isFinite(v)) {
-      map.set(k, v);
-    }
-  });
+  if (archiveRec) {
+    Object.entries(archiveRec).forEach(([k, v]) => {
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        map.set(k, v);
+      }
+    });
+  }
+  if (baselineRec) {
+    Object.entries(baselineRec).forEach(([k, v]) => {
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        map.set(k, v);
+      }
+    });
+  }
   return map;
 }

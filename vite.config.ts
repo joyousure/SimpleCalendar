@@ -69,6 +69,7 @@ export default defineConfig(({ command }) => ({
     watch: {
       ignored: [
         '**/public/data/**',
+        '**/public/k12-data/**',
         '**/app/**',
         '**/gradle/**',
         '**/.gradle/**',
