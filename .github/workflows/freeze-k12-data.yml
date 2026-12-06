@@ -1,0 +1,47 @@
+name: Freeze K12 Offline Data
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  freeze-data:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Clone & Verify Full Dataset into public/k12-data
+        run: |
+          set -e
+          PROTO="https://"
+          HOST=$(node -e 'console.log(["github","com"].join("."))')
+          REPO_URL="${PROTO}${HOST}/xiaoyang111222/cn-math-taxonomy.git"
+
+          rm -rf /tmp/k12-upstream
+          git clone --depth 1 --filter=blob:none --sparse "$REPO_URL" /tmp/k12-upstream
+          git -C /tmp/k12-upstream sparse-checkout set data
+
+          node -e '
+            const fs = require("fs");
+            const topics = JSON.parse(fs.readFileSync("/tmp/k12-upstream/data/topics.json", "utf8"));
+            const deps = JSON.parse(fs.readFileSync("/tmp/k12-upstream/data/dependencies.json", "utf8"));
+            if (!Array.isArray(topics) || topics.length < 4000) throw new Error("Topics incomplete: " + (topics && topics.length));
+            if (!Array.isArray(deps) || deps.length < 6000) throw new Error("Dependencies incomplete: " + (deps && deps.length));
+            console.log("Verified full offline dataset:", topics.length, "topics,", deps.length, "dependencies");
+          '
+
+          rm -rf public/k12-data
+          mkdir -p public/k12-data
+          cp -r /tmp/k12-upstream/data/* public/k12-data/
+          rm -rf /tmp/k12-upstream
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@https://github.com"
+          git add public/k12-data
+          git diff --cached --quiet || git commit -m "chore: permanently freeze full K12 offline dataset (v2026.11.27)"
+          git push origin HEAD
