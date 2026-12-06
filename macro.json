@@ -1,0 +1,87 @@
+{
+  "ok": false,
+  "syncedAt": 1796576254150,
+  "sourcesUsed": [
+    "Reuters",
+    "Bloomberg",
+    "WSJ"
+  ],
+  "series": {},
+  "headlines": [
+    {
+      "media": "Reuters",
+      "title": "China’s Economic Activity Remained Subdued in November - WSJ",
+      "pubDate": "2026-11-30"
+    },
+    {
+      "media": "Reuters",
+      "title": "China's factory activity contracts for a second month in November as economy falters - CNBC",
+      "pubDate": "2026-11-30"
+    },
+    {
+      "media": "Reuters",
+      "title": "China's factory sector stays in reverse, contracts for fourth time in five months - Reuters",
+      "pubDate": "2026-11-30"
+    },
+    {
+      "media": "Reuters",
+      "title": "China manufacturing contracts as weak domestic spending offsets export demand - AP News",
+      "pubDate": "2026-11-30"
+    },
+    {
+      "media": "Reuters",
+      "title": "China’s Factory Activity Slump Comes With New Deflationary Fears - Bloomberg.com",
+      "pubDate": "2026-11-30"
+    },
+    {
+      "media": "Bloomberg",
+      "title": "The 12 Global Economic Indicators to Watch - Bloomberg.com",
+      "pubDate": "2026-12-02"
+    },
+    {
+      "media": "Bloomberg",
+      "title": "Forecast 2027 - The US-China Business Council",
+      "pubDate": "2026-12-02"
+    },
+    {
+      "media": "Bloomberg",
+      "title": "China 2027: What to Watch - Asia Society",
+      "pubDate": "2026-12-01"
+    },
+    {
+      "media": "Bloomberg",
+      "title": "We’re Closer to a Recession Than I Thought: MacroScope - Bloomberg.com",
+      "pubDate": "2026-12-01"
+    },
+    {
+      "media": "Bloomberg",
+      "title": "Week Ahead: Spanish Election Results; Cyber Monday; RBI Meeting; U.S. and Canada Jobs Reports; Eurozone and SK CPIs; China PMIs; NVDA Hearing; OECD Economic Outlook - www.christophe-barraud.com",
+      "pubDate": "2026-11-29"
+    },
+    {
+      "media": "WSJ",
+      "title": "Stocks Sink in Broad AI Rout Sparked by China's DeepSeek",
+      "pubDate": "2025-01-27"
+    },
+    {
+      "media": "WSJ",
+      "title": "Comex Gold, Silver Settle Lower",
+      "pubDate": "2025-01-27"
+    },
+    {
+      "media": "WSJ",
+      "title": "DeepSeek Won't Sink U.S. AI Titans",
+      "pubDate": "2025-01-27"
+    },
+    {
+      "media": "WSJ",
+      "title": "Financial Services Roundup: Market Talk",
+      "pubDate": "2025-01-27"
+    },
+    {
+      "media": "WSJ",
+      "title": "Arabica Coffee Prices Hit Record on U.S., Colombia Tariff Spat",
+      "pubDate": "2025-01-27"
+    }
+  ]
+}
